@@ -76,8 +76,12 @@ func main() {
 	internalVisionAPIKey := bootstrap.GetEnv("CHAT_VISION_INTERNAL_API_KEY", "")
 	// chatVision decrypts CaptionAPIKey live per chat turn -- see
 	// bootstrap.DecryptingChatVisionStore's doc comment for why this can't
-	// just be repo directly, unlike ChatEndpoints below.
+	// just be repo directly.
 	chatVision := bootstrap.NewDecryptingChatVisionStore(repo, settingsEncryptionKey)
+	// chatEndpoints decrypts the chat endpoint's APIKey live per chat turn
+	// -- the admin API seals it on save, so ChatService reading repo directly
+	// would send the ciphertext as the Bearer token.
+	chatEndpoints := bootstrap.NewDecryptingChatEndpointStore(repo, settingsEncryptionKey)
 	// gpuMode decrypts ControlAPIKey live on every call -- same reasoning
 	// as chatVision above.
 	gpuMode := bootstrap.NewDecryptingGPUModeStore(repo, settingsEncryptionKey)
@@ -105,7 +109,7 @@ func main() {
 		EmbeddingRepo:        repo,
 		Embedders:            embedders,
 		InternalVisionAPIKey: internalVisionAPIKey,
-		Chat:                 application.NewChatService(repo, httpchat.New(), repo, mcpclient.New(), repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey}),
+		Chat:                 application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey}),
 		GPUModeService:       gpuModeService,
 	})
 

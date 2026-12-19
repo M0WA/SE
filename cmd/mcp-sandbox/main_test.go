@@ -85,7 +85,7 @@ func TestRunPythonTool_Success(t *testing.T) {
 
 func TestRunGoTool_Success(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, false, nil)
 	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_go",

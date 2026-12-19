@@ -56,7 +56,7 @@ func TestRun_Python_NonZeroExitCodeSurfaced(t *testing.T) {
 
 func TestRun_Go_CapturesStdout(t *testing.T) {
 	requireDockerTests(t)
-	r := New(Limits{})
+	r := New(Limits{Timeout: 60 * time.Second})
 	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hello from go\")\n}\n"
 	res, err := r.Run(context.Background(), RunOptions{Language: Go, Code: code})
 	if err != nil {
