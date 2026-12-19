@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
+	"searchengine/internal/adapters/settingscrypto"
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
@@ -143,5 +144,45 @@ func TestHandleAdminComfyProxy_UnauthenticatedRedirectsToLogin(t *testing.T) {
 	h.RoutesAdmin().ServeHTTP(rec, req)
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("expected a 303 redirect to /login, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandleAdminComfyProxy_DecryptsStoredControlAPIKey is the regression
+// for the 401 "invalid or missing internal token" every /admin/comfy/
+// request got: the admin API stores ControlAPIKey sealed, and the proxy
+// used to forward that ciphertext instead of the real token.
+func TestHandleAdminComfyProxy_DecryptsStoredControlAPIKey(t *testing.T) {
+	var gotToken string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Internal-Token")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	key, err := settingscrypto.ParseKey(testSettingsEncryptionKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := settingscrypto.Encrypt(key, "real-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &fakeGPUModeStore{settings: domain.GPUModeSettings{
+		Enabled: true, ControlBaseURL: upstream.URL, ControlAPIKey: sealed,
+	}}
+	h, cookie := adminAuthedHandlerFromConfig(t, restapi.Config{
+		Admin: &fakeAdminRepo{}, Debug: &fakeDebugSearch{}, GPUMode: store,
+		SettingsEncryptionKey: key,
+	})
+	req := httptest.NewRequest(http.MethodGet, "/admin/comfy/queue", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if gotToken != "real-token" {
+		t.Fatalf("expected the decrypted token forwarded, upstream saw %q", gotToken)
 	}
 }

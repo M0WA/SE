@@ -60,12 +60,18 @@ func (h *Handler) handleAdminComfyProxy(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// The admin API stores ControlAPIKey sealed (resolveUpdatedAPIKey), and
+	// cmd/admin hands this handler the raw store, so unseal it here --
+	// forwarding the stored ciphertext as X-Internal-Token is rejected by
+	// cmd/gpu-control with a 401.
+	controlToken := h.decryptAPIKey(cfg.ControlAPIKey)
+
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	baseDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		baseDirector(req)
 		req.URL.Path = "/gpu/comfy" + strings.TrimPrefix(req.URL.Path, adminComfyProxyPrefix)
-		req.Header.Set("X-Internal-Token", cfg.ControlAPIKey)
+		req.Header.Set("X-Internal-Token", controlToken)
 	}
 	proxy.ErrorHandler = func(w http.ResponseWriter, _ *http.Request, err error) {
 		log.Printf("admin comfy proxy: %v", err)

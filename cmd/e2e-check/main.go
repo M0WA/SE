@@ -175,6 +175,7 @@ func main() {
 	run(c.buildMCPConnectivityChecks())
 	run(c.buildAdminReadOnlyChecks())
 	run([]check{
+		{"admin: comfyui proxy authenticates to gpu-control", c.checkAdminComfyProxyAuth},
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
@@ -2650,6 +2651,26 @@ func (c *client) buildAdminReadOnlyChecks() []check {
 		}})
 	}
 	return checks
+}
+
+// checkAdminComfyProxyAuth proves /admin/comfy/ authenticates to
+// cmd/gpu-control with the real (decrypted) control token. ComfyUI itself
+// only runs in Vision mode, so the status is not asserted to be 200 -- only
+// that gpu-control did not reject the token (401, the regression where the
+// proxy forwarded the sealed ciphertext). 404 means GPU mode is disabled on
+// this deployment, which is nothing to check.
+func (c *client) checkAdminComfyProxyAuth() error {
+	status, body, err := c.getJSONRaw("/admin/comfy/")
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusNotFound:
+		return skip("gpu mode is not enabled on this deployment")
+	case http.StatusUnauthorized:
+		return fmt.Errorf("gpu-control rejected the proxy's token (401): %s", truncate(body, 200))
+	}
+	return nil
 }
 
 // checkAdminEmbeddingEndpointsList is read-only (structural only): no
