@@ -159,3 +159,62 @@ func TestChatService_ModelOverride_LeakedToolCallRetry(t *testing.T) {
 	}
 	assertAllModels(t, completer, 3)
 }
+
+type fakeEnsurer struct {
+	err   error
+	calls []string
+}
+
+func (f *fakeEnsurer) EnsureChatModel(_ context.Context, model string) error {
+	f.calls = append(f.calls, model)
+	return f.err
+}
+
+func TestChatService_Ensurer_CalledWithDefaultAndOverride(t *testing.T) {
+	ens := &fakeEnsurer{}
+	completer := &fakeChatCompleter{answer: "ok"}
+	svc := newModelTestService(completer, &fakeChatModelStore{models: testModels}, nil, nil)
+	svc.SetChatModelEnsurer(ens)
+	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{ModelID: "fast"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(ens.calls) != 2 || ens.calls[0] != "default-model" || ens.calls[1] != "fast-upstream" {
+		t.Errorf("unexpected ensure calls: %v", ens.calls)
+	}
+}
+
+func TestChatService_Ensurer_NilIsNoop(t *testing.T) {
+	svc := newModelTestService(&fakeChatCompleter{answer: "ok"}, &fakeChatModelStore{models: testModels}, nil, nil)
+	svc.SetChatModelEnsurer(nil)
+	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChatService_Ensurer_NotCalledWhenModelUnavailable(t *testing.T) {
+	ens := &fakeEnsurer{}
+	svc := newModelTestService(&fakeChatCompleter{answer: "ok"}, &fakeChatModelStore{models: testModels}, nil, nil)
+	svc.SetChatModelEnsurer(ens)
+	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{ModelID: "nope"}); !errors.Is(err, ports.ErrChatModelUnavailable) {
+		t.Fatalf("expected ErrChatModelUnavailable, got %v", err)
+	}
+	if len(ens.calls) != 0 {
+		t.Errorf("ensurer must not be called, got %v", ens.calls)
+	}
+}
+
+func TestChatService_Ensurer_ErrorPropagatesUnwrapped(t *testing.T) {
+	completer := &fakeChatCompleter{answer: "ok"}
+	svc := newModelTestService(completer, &fakeChatModelStore{models: testModels}, nil, nil)
+	svc.SetChatModelEnsurer(&fakeEnsurer{err: ports.ErrChatModelSwitching})
+	_, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{})
+	if err != ports.ErrChatModelSwitching {
+		t.Fatalf("expected the sentinel itself, got %v", err)
+	}
+	if completer.calledEndpt.Model != "" {
+		t.Error("completer must not be called after an ensure failure")
+	}
+}

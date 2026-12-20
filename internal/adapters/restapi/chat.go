@@ -173,7 +173,7 @@ func (h *Handler) chatAvailableForGPUMode(w http.ResponseWriter) bool {
 		return true
 	}
 	st, enabled := h.gpuModeService.CachedMode()
-	if !enabled || st.Mode == domain.GPUModeChat {
+	if !enabled || (st.Mode == domain.GPUModeChat && !st.InProgress) {
 		return true
 	}
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -220,6 +220,19 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, ports.ErrChatModelUnavailable) {
 		http.Error(w, "model not available", http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, ports.ErrChatModelSwitching) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": true,
+		})
+		return
+	}
+	if errors.Is(err, ports.ErrChatModelSwitchFailed) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": false,
+			"detail": err.Error(),
+		})
 		return
 	}
 	if err != nil {

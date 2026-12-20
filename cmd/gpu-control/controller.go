@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os/exec"
 	"sync"
@@ -30,7 +32,27 @@ type Status struct {
 	Since      time.Time `json:"since,omitempty"`
 	ExpiresAt  time.Time `json:"expires_at,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
+	// ChatModel is the selected (or, during a model switch, the target)
+	// chat model id. Omitted when no chat model registry is configured.
+	ChatModel string `json:"chat_model,omitempty"`
 }
+
+// ChatModelEntry maps a served chat model id (vLLM served name or
+// llama.cpp --alias, equal to the admin "Model" field) to the systemd
+// unit that runs it. Only the operator's env config ever defines these;
+// a request merely selects an id.
+type ChatModelEntry struct {
+	ID   string
+	Unit string
+}
+
+// ErrUnknownChatModel is returned by SwitchChatModel for an id that is
+// not in the registry.
+var ErrUnknownChatModel = errors.New("unknown chat model")
+
+// ErrChatModelNotConfigured is returned by SwitchChatModel when no
+// registry is configured.
+var ErrChatModelNotConfigured = errors.New("chat model switching not configured")
 
 // unitRunner starts/stops/queries a fixed set of systemd units -- an
 // interface so tests never shell out to a real systemctl. realUnitRunner
@@ -73,11 +95,11 @@ func (r *realUnitRunner) systemctlPath() string {
 }
 
 func (r *realUnitRunner) Start(ctx context.Context, unit string) error {
-	return exec.CommandContext(ctx, r.systemctlPath(), "start", unit).Run()
+	return exec.CommandContext(ctx, r.systemctlPath(), "start", "--", unit).Run()
 }
 
 func (r *realUnitRunner) Stop(ctx context.Context, unit string) error {
-	return exec.CommandContext(ctx, r.systemctlPath(), "stop", unit).Run()
+	return exec.CommandContext(ctx, r.systemctlPath(), "stop", "--", unit).Run()
 }
 
 // IsActive swallows a systemctl invocation error into false ("not
@@ -85,7 +107,7 @@ func (r *realUnitRunner) Stop(ctx context.Context, unit string) error {
 // best-effort startup mode probe, where "can't tell" and "not active"
 // should behave the same (fall back to ModeUnknown).
 func (r *realUnitRunner) IsActive(ctx context.Context, unit string) bool {
-	return exec.CommandContext(ctx, r.systemctlPath(), "is-active", "--quiet", unit).Run() == nil
+	return exec.CommandContext(ctx, r.systemctlPath(), "is-active", "--quiet", "--", unit).Run() == nil
 }
 
 // readinessChecker reports whether a service's own HTTP endpoint is
@@ -128,7 +150,13 @@ func (h httpReadinessChecker) Ready(ctx context.Context, url, bearerToken string
 // compile-time constant or admin/env-configured value, never anything an
 // HTTP request supplies.
 type ControllerConfig struct {
-	ChatUnit      string
+	// ChatUnit is the single chat unit used when ChatModels is empty
+	// (switching not configured).
+	ChatUnit string
+	// ChatModels is the registry; the first entry is the fallback
+	// selection. State persists the selection; may be nil.
+	ChatModels    []ChatModelEntry
+	State         stateStore
 	ComfyUnit     string
 	ComfyReadyURL string
 	VLLMReadyURL  string
@@ -149,6 +177,13 @@ type Controller struct {
 	inProgress bool
 	since      time.Time
 	detail     string
+
+	// targetModel is non-empty only while a chat model switch (as opposed
+	// to a chat<->vision mode switch) is in flight. selectedModel is the
+	// chat model whose unit is (or will be, after a vision->chat switch)
+	// running. Both guarded by mu.
+	targetModel   string
+	selectedModel string
 
 	// knownGenerateJobs is every promptID Generate has successfully
 	// submitted to the CURRENT ComfyUI process -- reset (see runSwitch)
@@ -171,7 +206,11 @@ type Controller struct {
 	// generateHTTPClient's own default.
 	genHTTP *http.Client
 
+	// chatUnit is the legacy single chat unit, used only while
+	// chatModels is empty.
 	chatUnit      string
+	chatModels    []ChatModelEntry
+	state         stateStore
 	comfyUnit     string
 	comfyReadyURL string
 	vllmReadyURL  string
@@ -184,12 +223,14 @@ type Controller struct {
 // HTTP readiness checks -- the only production constructor. Tests build
 // a Controller literal directly so they can inject fakes.
 func NewController(cfg ControllerConfig) *Controller {
-	return &Controller{
+	c := &Controller{
 		mode:          ModeUnknown,
 		units:         &realUnitRunner{},
 		ready:         httpReadinessChecker{client: &http.Client{Timeout: 5 * time.Second}},
 		now:           time.Now,
 		chatUnit:      cfg.ChatUnit,
+		chatModels:    cfg.ChatModels,
+		state:         cfg.State,
 		comfyUnit:     cfg.ComfyUnit,
 		comfyReadyURL: cfg.ComfyReadyURL,
 		vllmReadyURL:  cfg.VLLMReadyURL,
@@ -197,27 +238,120 @@ func NewController(cfg ControllerConfig) *Controller {
 		switchTimeout: cfg.SwitchTimeout,
 		pollInterval:  cfg.PollInterval,
 	}
+	c.loadSelection()
+	return c
 }
 
-// DetectInitialMode probes which of the two units is actually active and
-// sets the starting mode accordingly -- called once at startup so a
-// gpu-control restart doesn't report "unknown" when vllm-chat is already
-// the running, healthy default (the common case). Falls back to
-// ModeUnknown if neither, or both (an inconsistent state), is confirmed
-// active.
-func (c *Controller) DetectInitialMode(ctx context.Context) {
-	chatActive := c.units.IsActive(ctx, c.chatUnit)
-	comfyActive := c.units.IsActive(ctx, c.comfyUnit)
-	c.mu.Lock()
+// loadSelection sets selectedModel from the persisted state, falling
+// back to the registry's first entry on any problem (never fatal).
+func (c *Controller) loadSelection() {
+	if len(c.chatModels) == 0 {
+		return
+	}
+	c.selectedModel = c.chatModels[0].ID
+	if c.state == nil {
+		return
+	}
+	id, err := c.state.Load()
 	switch {
-	case chatActive && !comfyActive:
+	case err != nil:
+		log.Printf("gpu-control: loading chat model state, using default %q: %v", c.selectedModel, err)
+	case id == "":
+	case c.hasModel(id):
+		c.selectedModel = id
+	default:
+		log.Printf("gpu-control: persisted chat model %q not in registry, using default %q", id, c.selectedModel)
+	}
+}
+
+func (c *Controller) hasModel(id string) bool {
+	for _, m := range c.chatModels {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// chatUnitFor returns the unit for a registry id (the legacy single
+// chat unit when the registry is empty or the id is unknown).
+func (c *Controller) chatUnitFor(id string) string {
+	for _, m := range c.chatModels {
+		if m.ID == id {
+			return m.Unit
+		}
+	}
+	return c.chatUnit
+}
+
+// chatEntries is every chat unit this controller may have running: the
+// registry, or the single legacy unit when no registry is configured.
+func (c *Controller) chatEntries() []ChatModelEntry {
+	if len(c.chatModels) > 0 {
+		return c.chatModels
+	}
+	return []ChatModelEntry{{Unit: c.chatUnit}}
+}
+
+// DetectInitialMode probes which units are actually active and sets the
+// starting mode (and selected chat model) accordingly -- called once at
+// startup so a gpu-control restart doesn't report "unknown" when a chat
+// unit is already the running, healthy default (the common case). Falls
+// back to ModeUnknown if nothing, or chat and ComfyUI together (an
+// inconsistent state), is confirmed active. If several chat units are
+// active, all but the persisted/default one are stopped.
+func (c *Controller) DetectInitialMode(ctx context.Context) {
+	var active []ChatModelEntry
+	for _, e := range c.chatEntries() {
+		if c.units.IsActive(ctx, e.Unit) {
+			active = append(active, e)
+		}
+	}
+	comfyActive := c.units.IsActive(ctx, c.comfyUnit)
+
+	if len(active) > 1 && !comfyActive {
+		active = c.stopExtraChatUnits(ctx, active)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch {
+	case len(active) == 1 && !comfyActive:
 		c.mode = ModeChat
-	case comfyActive && !chatActive:
+		if active[0].ID != "" {
+			c.selectedModel = active[0].ID
+		}
+	case len(active) == 0 && comfyActive:
 		c.mode = ModeVision
 	default:
 		c.mode = ModeUnknown
 	}
+}
+
+// stopExtraChatUnits stops every active chat unit except the
+// persisted/default one (or the first active if that one isn't active)
+// and returns what is still running, so only one backend survives.
+func (c *Controller) stopExtraChatUnits(ctx context.Context, active []ChatModelEntry) []ChatModelEntry {
+	c.mu.Lock()
+	keep := active[0]
+	for _, e := range active {
+		if e.ID == c.selectedModel {
+			keep = e
+		}
+	}
 	c.mu.Unlock()
+	log.Printf("gpu-control: %d chat units active at startup, keeping only %s", len(active), keep.Unit)
+	remaining := []ChatModelEntry{keep}
+	for _, e := range active {
+		if e == keep {
+			continue
+		}
+		if err := c.units.Stop(ctx, e.Unit); err != nil {
+			log.Printf("gpu-control: stopping extra chat unit %s: %v", e.Unit, err)
+			remaining = append(remaining, e)
+		}
+	}
+	return remaining
 }
 
 // Status returns the current mode/switch state.
@@ -228,8 +362,11 @@ func (c *Controller) Status() Status {
 }
 
 func (c *Controller) statusLocked() Status {
-	st := Status{Mode: c.mode, InProgress: c.inProgress, Detail: c.detail}
+	st := Status{Mode: c.mode, InProgress: c.inProgress, Detail: c.detail, ChatModel: c.selectedModel}
 	if c.inProgress {
+		if c.targetModel != "" {
+			st.ChatModel = c.targetModel
+		}
 		st.Target = c.target
 		st.Since = c.since
 		st.ExpiresAt = c.since.Add(c.effectiveTimeout())
@@ -253,9 +390,9 @@ func (c *Controller) Switch(target Mode) (Status, int, error) {
 	}
 	if c.inProgress {
 		st := c.statusLocked()
-		if c.target != target {
+		if c.target != target || c.targetModel != "" {
 			c.mu.Unlock()
-			return st, http.StatusConflict, fmt.Errorf("a switch to %s is already in progress", c.target)
+			return st, http.StatusConflict, fmt.Errorf("a switch to %s is already in progress", c.busyWhat())
 		}
 		c.mu.Unlock()
 		return st, http.StatusAccepted, nil
@@ -270,6 +407,15 @@ func (c *Controller) Switch(target Mode) (Status, int, error) {
 	go c.runSwitch(target)
 
 	return st, http.StatusAccepted, nil
+}
+
+// busyWhat describes the in-flight switch for a 409 message. Caller
+// holds c.mu.
+func (c *Controller) busyWhat() string {
+	if c.targetModel != "" {
+		return "chat model " + c.targetModel
+	}
+	return string(c.target)
 }
 
 func (c *Controller) setDetail(d string) {
@@ -320,8 +466,12 @@ func (c *Controller) runSwitch(target Mode) {
 // for it to answer.
 func (c *Controller) switchToVision(ctx context.Context) error {
 	c.setDetail("stopping chat model")
-	if err := c.units.Stop(ctx, c.chatUnit); err != nil {
-		return fmt.Errorf("stopping %s: %w", c.chatUnit, err)
+	// Stop every registry unit, not just the selected one, so nothing
+	// chat-side can be left holding VRAM.
+	for _, e := range c.chatEntries() {
+		if err := c.units.Stop(ctx, e.Unit); err != nil {
+			return fmt.Errorf("stopping %s: %w", e.Unit, err)
+		}
 	}
 	c.setDetail("starting ComfyUI")
 	if err := c.units.Start(ctx, c.comfyUnit); err != nil {
@@ -343,13 +493,35 @@ func (c *Controller) switchToChat(ctx context.Context) error {
 	if err := c.units.Stop(ctx, c.comfyUnit); err != nil {
 		return fmt.Errorf("stopping %s: %w", c.comfyUnit, err)
 	}
+	c.mu.Lock()
+	unit := c.chatUnitFor(c.selectedModel)
+	c.mu.Unlock()
+	// Never trust that no other chat backend is left running (a failed
+	// rollback, a failed stop at startup): only one may hold the port/VRAM.
+	if err := c.stopChatExcept(ctx, unit); err != nil {
+		return err
+	}
 	c.setDetail("starting chat model")
-	if err := c.units.Start(ctx, c.chatUnit); err != nil {
-		return fmt.Errorf("starting %s: %w", c.chatUnit, err)
+	if err := c.units.Start(ctx, unit); err != nil {
+		return fmt.Errorf("starting %s: %w", unit, err)
 	}
 	c.setDetail("waiting for the chat model to become ready")
 	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
 		return fmt.Errorf("chat model did not become ready within %s", c.effectiveTimeout())
+	}
+	return nil
+}
+
+// stopChatExcept stops every chat unit in the registry other than keep,
+// so at most one chat backend can be running once keep starts.
+func (c *Controller) stopChatExcept(ctx context.Context, keep string) error {
+	for _, e := range c.chatEntries() {
+		if e.Unit == keep {
+			continue
+		}
+		if err := c.units.Stop(ctx, e.Unit); err != nil {
+			return fmt.Errorf("stopping %s: %w", e.Unit, err)
+		}
 	}
 	return nil
 }
@@ -379,4 +551,163 @@ func (c *Controller) waitReady(ctx context.Context, url, bearerToken string) boo
 			}
 		}
 	}
+}
+
+// SwitchChatModel begins reloading the chat backend to model id in the
+// background. From ModeUnknown (nothing trustworthy running) it always
+// starts a full chat mode switch to id, even when id is already selected.
+// Codes: 400 unknown id, 404 no registry, 409 any other
+// switch in flight, 200 nothing to do (already selected) or selection
+// recorded while in vision mode (the unit starts on the next
+// vision->chat switch), 202 switch started. Only one chat unit ever
+// runs: the old one is stopped before the new one starts.
+func (c *Controller) SwitchChatModel(id string) (Status, int, error) {
+	c.mu.Lock()
+	if len(c.chatModels) == 0 {
+		st := c.statusLocked()
+		c.mu.Unlock()
+		return st, http.StatusNotFound, ErrChatModelNotConfigured
+	}
+	if !c.hasModel(id) {
+		st := c.statusLocked()
+		c.mu.Unlock()
+		return st, http.StatusBadRequest, fmt.Errorf("%w %q", ErrUnknownChatModel, id)
+	}
+	if c.inProgress {
+		st := c.statusLocked()
+		err := fmt.Errorf("a switch to %s is already in progress", c.busyWhat())
+		c.mu.Unlock()
+		return st, http.StatusConflict, err
+	}
+	if c.mode == ModeVision {
+		c.selectedModel = id
+		c.detail = ""
+		c.mu.Unlock()
+		saveErr := c.persist(id)
+		st := c.Status()
+		if saveErr != nil {
+			st.Detail = saveErr.Error()
+		}
+		return st, http.StatusOK, nil
+	}
+	if c.mode == ModeUnknown {
+		// Dead end otherwise (failed rollback, restart mid-switch): select
+		// id and run a full chat mode switch, which stops every other
+		// chat unit and ComfyUI before starting id's unit.
+		c.selectedModel = id
+		c.inProgress = true
+		c.target = ModeChat
+		c.targetModel = ""
+		c.since = c.now()
+		c.detail = "recovering chat backend as " + id
+		st := c.statusLocked()
+		c.mu.Unlock()
+		if saveErr := c.persist(id); saveErr != nil {
+			c.setDetail(saveErr.Error())
+		}
+		go c.runSwitch(ModeChat)
+		return st, http.StatusAccepted, nil
+	}
+	if id == c.selectedModel {
+		st := c.statusLocked()
+		c.mu.Unlock()
+		return st, http.StatusOK, nil
+	}
+	old := c.selectedModel
+	c.inProgress = true
+	c.target = ModeChat
+	c.targetModel = id
+	c.since = c.now()
+	c.detail = "switching chat model to " + id
+	st := c.statusLocked()
+	c.mu.Unlock()
+
+	go c.runChatModelSwitch(old, id)
+
+	return st, http.StatusAccepted, nil
+}
+
+// persist saves the selected id; failures are returned, never fatal.
+func (c *Controller) persist(id string) error {
+	if c.state == nil {
+		return nil
+	}
+	if err := c.state.Save(id); err != nil {
+		log.Printf("gpu-control: persisting chat model %q: %v", id, err)
+		return fmt.Errorf("saving chat model state: %w", err)
+	}
+	return nil
+}
+
+// runChatModelSwitch stops the old unit (waiting for the stop, so its
+// VRAM is free), starts the new one and waits for readiness. On any
+// failure it rolls back to the old model.
+func (c *Controller) runChatModelSwitch(oldID, newID string) {
+	oldUnit, newUnit := c.chatUnitFor(oldID), c.chatUnitFor(newID)
+	ctx, cancel := context.WithTimeout(context.Background(), c.effectiveTimeout())
+	err := c.doChatModelSwitch(ctx, oldUnit, newUnit, newID)
+	cancel()
+
+	if err == nil {
+		// Persist before clearing in_progress so a poller that sees the
+		// switch finish also sees its final detail.
+		detail := ""
+		if saveErr := c.persist(newID); saveErr != nil {
+			detail = saveErr.Error()
+		}
+		c.mu.Lock()
+		c.selectedModel = newID
+		c.mode = ModeChat
+		c.inProgress = false
+		c.targetModel = ""
+		c.detail = detail
+		c.mu.Unlock()
+		return
+	}
+
+	rbCtx, rbCancel := context.WithTimeout(context.Background(), c.effectiveTimeout())
+	defer rbCancel()
+	rbErr := c.rollbackChatModel(rbCtx, oldUnit, newUnit)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.inProgress = false
+	c.targetModel = ""
+	if rbErr == nil {
+		c.mode = ModeChat
+		c.detail = fmt.Sprintf("switch to %s failed: %v; restored %s", newID, err, oldID)
+		return
+	}
+	c.mode = ModeUnknown
+	c.detail = fmt.Sprintf("switch to %s failed: %v; rollback to %s failed: %v", newID, err, oldID, rbErr)
+}
+
+func (c *Controller) doChatModelSwitch(ctx context.Context, oldUnit, newUnit, newID string) error {
+	c.setDetail("stopping previous chat model")
+	if err := c.units.Stop(ctx, oldUnit); err != nil {
+		return fmt.Errorf("stopping %s: %w", oldUnit, err)
+	}
+	c.setDetail("starting " + newID)
+	if err := c.units.Start(ctx, newUnit); err != nil {
+		return fmt.Errorf("starting %s: %w", newUnit, err)
+	}
+	c.setDetail("waiting for " + newID + " to become ready")
+	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
+		return fmt.Errorf("%s did not become ready within %s", newID, c.effectiveTimeout())
+	}
+	return nil
+}
+
+func (c *Controller) rollbackChatModel(ctx context.Context, oldUnit, newUnit string) error {
+	c.setDetail("rolling back to previous chat model")
+	if err := c.units.Stop(ctx, newUnit); err != nil {
+		return fmt.Errorf("stopping %s: %w", newUnit, err)
+	}
+	if err := c.units.Start(ctx, oldUnit); err != nil {
+		return fmt.Errorf("starting %s: %w", oldUnit, err)
+	}
+	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
+		return fmt.Errorf("%s did not become ready within %s", oldUnit, c.effectiveTimeout())
+	}
+	return nil
 }

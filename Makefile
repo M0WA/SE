@@ -85,6 +85,7 @@ deb-gpu-control: build-gpu-control
 	cp packaging/gpu-control/debian/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst
 	cp packaging/gpu-control/debian/prerm $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm
 	cp packaging/gpu-control/searchengine-gpu-control.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/searchengine-gpu-control.service
+	cp packaging/gpu-control/llama-chat.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/llama-chat.service
 	cp packaging/gpu-control/gpu-control.env $(GPU_CONTROL_DEB_DIR)/etc/searchengine/gpu-control.env
 	echo "/etc/searchengine/gpu-control.env" > $(GPU_CONTROL_DEB_DIR)/DEBIAN/conffiles
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm

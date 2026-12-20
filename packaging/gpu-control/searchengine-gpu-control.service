@@ -13,6 +13,9 @@ RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
+# Writable /var/lib/searchengine-gpu-control for the selected-chat-model
+# state file (ProtectSystem=strict makes everything else read-only).
+StateDirectory=searchengine-gpu-control
 
 [Install]
 WantedBy=multi-user.target

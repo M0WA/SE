@@ -41,7 +41,14 @@ type ChatService struct {
 	// restapi.Handler.internalVisionAPIKey, which must hold the identical
 	// value for that call to succeed.
 	internalVisionAPIKey string
+	// ensurer reloads the GPU host's chat backend when a turn's resolved
+	// model differs from the one it serves -- nil-safe, unwired means no check.
+	ensurer ports.ChatModelEnsurer
 }
+
+// SetChatModelEnsurer wires the optional GPU-host chat backend reloader
+// (nil disables it); a setter rather than a constructor parameter.
+func (s *ChatService) SetChatModelEnsurer(e ports.ChatModelEnsurer) { s.ensurer = e }
 
 // NewChatService wires a ChatService from its collaborators: the endpoint
 // config store, the completion client, the admin MCP server store/tool
@@ -168,6 +175,14 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		// MaxContextTokens is deliberately left as-is: it was detected for
 		// the default model, and 0 would mean "no trimming", the less safe choice.
 		endpoint.Model = m.Model
+	}
+	// Covers model_id "" too: endpoint.Model is then the default, so a
+	// previous override is switched back. The error is returned
+	// unwrapped so restapi's errors.Is mapping works.
+	if s.ensurer != nil {
+		if err := s.ensurer.EnsureChatModel(ctx, endpoint.Model); err != nil {
+			return ChatResult{}, err
+		}
 	}
 
 	useWebSearch := endpoint.WebSearchEnabled

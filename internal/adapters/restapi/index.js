@@ -1357,8 +1357,28 @@
   // handleChatHttpError reports a non-2xx /chat reply. A 400 for a tab that has a chosen model
   // means that model was disabled/removed while the page was open: drop it, refresh the picker,
   // and tell the user their next send uses the default.
+  // gpuUnavailableMessage turns the 503 {"error":"gpu_mode_unavailable","in_progress":...,
+  // "detail":...} body (the GPU host is reloading its chat model, or the reload failed) into a
+  // readable status line; null for any other body so the caller prints it verbatim.
+  function gpuUnavailableMessage(body) {
+    let parsed;
+    try { parsed = JSON.parse(body); } catch (_) { return null; }
+    if (!parsed || parsed.error !== 'gpu_mode_unavailable') return null;
+    if (parsed.in_progress || !parsed.detail) {
+      return 'The chat model is being switched or reloaded; this takes about a minute. Try again shortly.';
+    }
+    return 'Switching the chat model failed: ' + parsed.detail;
+  }
+
   async function handleChatHttpError(tab, resp) {
     const msg = await resp.text();
+    if (resp.status === 503) {
+      const friendly = gpuUnavailableMessage(msg);
+      if (friendly) {
+        if (tab.id === activeTabId) chatStatus.textContent = friendly;
+        return;
+      }
+    }
     if (resp.status === 400 && tab.modelId) {
       tab.modelId = '';
       await loadModelOptions();

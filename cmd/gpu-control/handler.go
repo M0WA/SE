@@ -40,6 +40,8 @@ func newMux(c *Controller, token string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /gpu/api/mode", requireToken(token, c.handleGetMode))
 	mux.HandleFunc("POST /gpu/api/mode", requireToken(token, c.handlePostMode))
+	mux.HandleFunc("GET /gpu/api/chat-model", requireToken(token, c.handleGetChatModel))
+	mux.HandleFunc("POST /gpu/api/chat-model", requireToken(token, c.handlePostChatModel))
 	mux.Handle("/gpu/comfy/", requireToken(token, newComfyProxy(c.comfyReadyURL).ServeHTTP))
 	mux.HandleFunc("POST /gpu/api/generate", requireToken(token, c.handleGenerate))
 	mux.HandleFunc("GET /gpu/api/generate/{id}", requireToken(token, c.handleGenerateResult))
@@ -162,7 +164,15 @@ type modeErrorResponse struct {
 	Mode       Mode   `json:"mode"`
 	Target     Mode   `json:"target,omitempty"`
 	InProgress bool   `json:"in_progress"`
+	// Code is a machine-readable error code (see codeUnknownChatModel),
+	// empty for errors with no dedicated code.
+	Code string `json:"code,omitempty"`
 }
+
+// codeUnknownChatModel marks a POST /gpu/api/chat-model 400 for an id
+// outside the registry, so the search side can tell it from a malformed
+// request.
+const codeUnknownChatModel = "unknown_chat_model"
 
 func (c *Controller) handlePostMode(w http.ResponseWriter, r *http.Request) {
 	var req modeRequest
@@ -179,6 +189,62 @@ func (c *Controller) handlePostMode(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, code, modeErrorResponse{
 			Error: err.Error(), Mode: st.Mode, Target: st.Target, InProgress: st.InProgress,
 		})
+		return
+	}
+	writeJSON(w, code, st)
+}
+
+// chatModelStatus is GET /gpu/api/chat-model's body: the Status JSON
+// plus the registry's ids.
+type chatModelStatus struct {
+	Status
+	Models []string `json:"models"`
+}
+
+// chatModelRequest is POST /gpu/api/chat-model's body. The model is a
+// registry key, never a unit name.
+type chatModelRequest struct {
+	Model string `json:"model"`
+}
+
+// maxChatModelBody caps POST /gpu/api/chat-model's body.
+const maxChatModelBody = 4 << 10
+
+func (c *Controller) handleGetChatModel(w http.ResponseWriter, _ *http.Request) {
+	if len(c.chatModels) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ErrChatModelNotConfigured.Error()})
+		return
+	}
+	ids := make([]string, 0, len(c.chatModels))
+	for _, m := range c.chatModels {
+		ids = append(ids, m.ID)
+	}
+	writeJSON(w, http.StatusOK, chatModelStatus{Status: c.Status(), Models: ids})
+}
+
+func (c *Controller) handlePostChatModel(w http.ResponseWriter, r *http.Request) {
+	if len(c.chatModels) == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": ErrChatModelNotConfigured.Error()})
+		return
+	}
+	var req chatModelRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatModelBody)).Decode(&req); err != nil {
+		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		return
+	}
+	if req.Model == "" {
+		http.Error(w, "model is required", http.StatusBadRequest)
+		return
+	}
+	st, code, err := c.SwitchChatModel(req.Model)
+	if err != nil {
+		resp := modeErrorResponse{
+			Error: err.Error(), Mode: st.Mode, Target: st.Target, InProgress: st.InProgress,
+		}
+		if errors.Is(err, ErrUnknownChatModel) {
+			resp.Code = codeUnknownChatModel
+		}
+		writeJSON(w, code, resp)
 		return
 	}
 	writeJSON(w, code, st)

@@ -46,4 +46,6 @@ See `CLAUDE.md` for the branch/PR/release workflow and doc-sync rules.
 instance (default `se.mo-sys.de`) -- never wired into CI, never packaged. Run
 by hand after a release: `go run ./cmd/e2e-check -host <host> -creds <path>`
 (see `cmd/e2e-check/credentials.example.json` for the credentials file shape;
-never commit a real one).
+never commit a real one). Opt-in flags run real, disruptive round trips:
+`-include-vision-generate` (Vision generation) and `-include-model-switch`
+(reloads the GPU host's chat backend to `-switch-model` and back).

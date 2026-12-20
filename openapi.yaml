@@ -184,7 +184,32 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "405": { $ref: "#/components/responses/BadRequest" }
         "502": { $ref: "#/components/responses/BadGateway" }
-        "503": { $ref: "#/components/responses/NotConfigured" }
+        "503":
+          description: >-
+            Either the chat endpoint isn't configured (plain-text body), or,
+            with GPU mode enabled, the GPU host can't serve the turn right now
+            (JSON body, error "gpu_mode_unavailable"): the GPU is in Vision
+            mode, or its single chat backend is being reloaded because the
+            turn's model (ChatRequest.model_id, or the default for "") differs
+            from the one currently loaded -- a reload takes roughly 30-60
+            seconds, and concurrent turns are refused rather than queued
+            (in_progress true). The turn that triggers a reload waits at most
+            about 280 seconds for it; a longer reload keeps running and the
+            turn gets the same in_progress true reply. A failed reload is the
+            same shape with in_progress false plus a "detail" text. Models
+            that gpu-control does not know (not GPU-host models) are sent
+            without any reload.
+          content:
+            text/plain: { schema: { type: string } }
+            application/json:
+              schema:
+                type: object
+                required: [error, mode, in_progress]
+                properties:
+                  error: { type: string, enum: [gpu_mode_unavailable] }
+                  mode: { type: string, enum: [chat, vision, unknown] }
+                  in_progress: { type: boolean }
+                  detail: { type: string }
 
   /chat/models:
     get:

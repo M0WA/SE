@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -41,6 +42,18 @@ type fakeGPUModeController struct {
 	switchCalls int
 	lastTarget  domain.GPUMode
 
+	// chatSeq is returned by ChatModel in order (the last one repeats);
+	// empty falls back to status.
+	chatSeq      []domain.GPUModeStatus
+	chatCalls    int
+	chatErr      error
+	chatErrAfter int // ChatModel errors on calls > chatErrAfter once chatErr is set
+	chatErrUntil int // when > 0, errors only on calls <= chatErrUntil
+	setChatErr   error
+	setChatCalls int
+	lastChatID   string
+	setChatHook  func()
+
 	generateJobID  string
 	generateErr    error
 	generateResult domain.GPUGenerateResult
@@ -53,6 +66,30 @@ type fakeGPUModeController struct {
 
 func (f *fakeGPUModeController) Status(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error) {
 	return f.status, f.statusErr
+}
+
+func (f *fakeGPUModeController) ChatModel(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error) {
+	f.chatCalls++
+	if f.chatErr != nil && f.chatCalls > f.chatErrAfter && (f.chatErrUntil == 0 || f.chatCalls <= f.chatErrUntil) {
+		return domain.GPUModeStatus{}, f.chatErr
+	}
+	if len(f.chatSeq) == 0 {
+		return f.status, nil
+	}
+	i := f.chatCalls - 1
+	if i >= len(f.chatSeq) {
+		i = len(f.chatSeq) - 1
+	}
+	return f.chatSeq[i], nil
+}
+
+func (f *fakeGPUModeController) SetChatModel(ctx context.Context, cfg domain.GPUModeSettings, id string) (domain.GPUModeStatus, error) {
+	f.setChatCalls++
+	f.lastChatID = id
+	if f.setChatHook != nil {
+		f.setChatHook()
+	}
+	return f.status, f.setChatErr
 }
 
 func (f *fakeGPUModeController) Switch(ctx context.Context, cfg domain.GPUModeSettings, target domain.GPUMode) (domain.GPUModeStatus, error) {
@@ -726,5 +763,321 @@ func TestGPUModeService_ViewAsset_ControllerErrorPropagates(t *testing.T) {
 	s := newTestGPUModeService(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, &fakeGPUModeController{viewErr: wantErr})
 	if _, _, err := s.ViewAsset(context.Background(), "/gpu/api/view?filename=out.mp4"); !errors.Is(err, wantErr) {
 		t.Fatalf("expected controller error to propagate, got %v", err)
+	}
+}
+
+// --- EnsureChatModel ---
+
+func chatSt(model string, mode domain.GPUMode, inProgress bool, detail string) domain.GPUModeStatus {
+	return domain.GPUModeStatus{Mode: mode, InProgress: inProgress, ChatModel: model, Detail: detail}
+}
+
+func newEnsureService(c *fakeGPUModeController) *GPUModeService {
+	s := newTestGPUModeService(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, c)
+	s.chatPollInterval = time.Millisecond
+	return s
+}
+
+func TestEnsureChatModel_NoopCases(t *testing.T) {
+	var nilSvc *GPUModeService
+	if err := nilSvc.EnsureChatModel(context.Background(), "m"); err != nil {
+		t.Errorf("nil service: %v", err)
+	}
+	c := &fakeGPUModeController{}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), ""); err != nil || c.chatCalls != 0 {
+		t.Errorf("empty model must be a no-op, err=%v calls=%d", err, c.chatCalls)
+	}
+	// Not enabled / not configured.
+	off := newTestGPUModeService(&fakeGPUModeStore{notConfig: true}, c)
+	if err := off.EnsureChatModel(context.Background(), "m"); err != nil || c.chatCalls != 0 {
+		t.Errorf("not configured must be a no-op, err=%v", err)
+	}
+	disabled := newTestGPUModeService(&fakeGPUModeStore{}, c)
+	if err := disabled.EnsureChatModel(context.Background(), "m"); err != nil || c.chatCalls != 0 {
+		t.Errorf("disabled must be a no-op, err=%v", err)
+	}
+}
+
+func TestEnsureChatModel_StoreError(t *testing.T) {
+	s := newTestGPUModeService(&fakeGPUModeStore{err: errors.New("db down")}, &fakeGPUModeController{})
+	if err := s.EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitchFailed) {
+		t.Errorf("expected ErrChatModelSwitchFailed, got %v", err)
+	}
+}
+
+func TestEnsureChatModel_AlreadyActive(t *testing.T) {
+	c := &fakeGPUModeController{status: chatSt("m", domain.GPUModeChat, false, "")}
+	s := newEnsureService(c)
+	if err := s.EnsureChatModel(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if c.setChatCalls != 0 {
+		t.Error("must not switch")
+	}
+	if s.CachedChatModel() != "m" {
+		t.Errorf("cache not updated: %q", s.CachedChatModel())
+	}
+}
+
+func TestEnsureChatModel_UnsupportedGPUControl(t *testing.T) {
+	c := &fakeGPUModeController{status: chatSt("", domain.GPUModeChat, false, "")}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); err != nil || c.setChatCalls != 0 {
+		t.Errorf("empty chat_model must be a no-op, err=%v", err)
+	}
+}
+
+func TestEnsureChatModel_ReadError(t *testing.T) {
+	c := &fakeGPUModeController{chatErr: errors.New("unreachable")}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitchFailed) {
+		t.Errorf("expected ErrChatModelSwitchFailed, got %v", err)
+	}
+}
+
+func TestEnsureChatModel_BusyStates(t *testing.T) {
+	for name, st := range map[string]domain.GPUModeStatus{
+		"in progress": chatSt("old", domain.GPUModeChat, true, ""),
+		"vision":      chatSt("old", domain.GPUModeVision, false, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &fakeGPUModeController{status: st}
+			if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitching) {
+				t.Errorf("expected ErrChatModelSwitching, got %v", err)
+			}
+			if c.setChatCalls != 0 {
+				t.Error("must not start a switch")
+			}
+		})
+	}
+}
+
+func TestEnsureChatModel_UnknownModeRecovers(t *testing.T) {
+	c := &fakeGPUModeController{
+		status: chatSt("m", domain.GPUModeUnknown, false, "rollback failed"),
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("m", domain.GPUModeUnknown, false, "rollback failed"),
+			chatSt("m", domain.GPUModeChat, true, ""),
+			chatSt("m", domain.GPUModeChat, false, ""),
+		},
+	}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if c.setChatCalls != 1 || c.lastChatID != "m" {
+		t.Errorf("SetChatModel calls=%d id=%q", c.setChatCalls, c.lastChatID)
+	}
+}
+
+func TestEnsureChatModel_UnknownModelOnGPUHostIsNoop(t *testing.T) {
+	c := &fakeGPUModeController{
+		status:     chatSt("old", domain.GPUModeChat, false, ""),
+		setChatErr: fmt.Errorf("wrapped: %w", ports.ErrUnknownChatModel),
+	}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "external"); err != nil {
+		t.Errorf("unknown id must be a no-op, got %v", err)
+	}
+	if c.setChatCalls != 1 {
+		t.Errorf("SetChatModel calls=%d", c.setChatCalls)
+	}
+}
+
+func TestEnsureChatModel_SwitchSuccess(t *testing.T) {
+	c := &fakeGPUModeController{
+		status: chatSt("old", domain.GPUModeChat, false, ""),
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("old", domain.GPUModeChat, false, ""), // initial read
+			chatSt("m", domain.GPUModeChat, true, ""),    // poll: in progress
+			chatSt("m", domain.GPUModeChat, false, ""),   // poll: done
+		},
+	}
+	s := newEnsureService(c)
+	if err := s.EnsureChatModel(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if c.setChatCalls != 1 || c.lastChatID != "m" {
+		t.Errorf("SetChatModel calls=%d id=%q", c.setChatCalls, c.lastChatID)
+	}
+	if got := s.CachedChatModel(); got != "m" {
+		t.Errorf("cache = %q", got)
+	}
+	if st, _ := s.CachedMode(); st.InProgress {
+		t.Error("cache must not stay in progress")
+	}
+}
+
+func TestEnsureChatModel_PollErrorsAreRetried(t *testing.T) {
+	c := &fakeGPUModeController{
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("old", domain.GPUModeChat, false, ""),
+			chatSt("old", domain.GPUModeChat, false, ""), // consumed by the errored poll
+			chatSt("m", domain.GPUModeChat, false, ""),
+		},
+		chatErr: errors.New("blip"), chatErrAfter: 1, chatErrUntil: 2,
+	}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); err != nil {
+		t.Fatal(err)
+	}
+	if c.chatCalls != 3 {
+		t.Errorf("expected 3 ChatModel calls, got %d", c.chatCalls)
+	}
+}
+
+func TestEnsureChatModel_SetConflict(t *testing.T) {
+	c := &fakeGPUModeController{
+		status:     chatSt("old", domain.GPUModeChat, false, ""),
+		setChatErr: ports.ErrGPUModeSwitchConflict,
+	}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitching) {
+		t.Errorf("expected ErrChatModelSwitching, got %v", err)
+	}
+}
+
+func TestEnsureChatModel_SetError(t *testing.T) {
+	c := &fakeGPUModeController{
+		status:     chatSt("old", domain.GPUModeChat, false, ""),
+		setChatErr: errors.New("400 unknown model"),
+	}
+	err := newEnsureService(c).EnsureChatModel(context.Background(), "m")
+	if !errors.Is(err, ports.ErrChatModelSwitchFailed) || !strings.Contains(err.Error(), "unknown model") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestEnsureChatModel_RollbackIsFailure(t *testing.T) {
+	c := &fakeGPUModeController{
+		status: chatSt("old", domain.GPUModeChat, false, ""),
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("old", domain.GPUModeChat, false, ""),
+			chatSt("old", domain.GPUModeChat, false, "switch to m failed: not ready; restored old"),
+		},
+	}
+	err := newEnsureService(c).EnsureChatModel(context.Background(), "m")
+	if !errors.Is(err, ports.ErrChatModelSwitchFailed) || !strings.Contains(err.Error(), "restored old") {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestEnsureChatModel_ModeUnknownAfterwardsIsFailure(t *testing.T) {
+	c := &fakeGPUModeController{
+		status: chatSt("old", domain.GPUModeChat, false, ""),
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("old", domain.GPUModeChat, false, ""),
+			chatSt("old", domain.GPUModeUnknown, false, "rollback failed"),
+		},
+	}
+	if err := newEnsureService(c).EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitchFailed) {
+		t.Errorf("expected ErrChatModelSwitchFailed, got %v", err)
+	}
+}
+
+func TestEnsureChatModel_TimesOut(t *testing.T) {
+	c := &fakeGPUModeController{
+		status: chatSt("old", domain.GPUModeChat, false, ""),
+		chatSeq: []domain.GPUModeStatus{
+			chatSt("old", domain.GPUModeChat, false, ""),
+			chatSt("m", domain.GPUModeChat, true, ""),
+		},
+	}
+	s := newEnsureService(c)
+	s.chatTimeoutOverride = 30 * time.Millisecond
+	// Still reloading when the cap is hit: not a failure, gpu-control carries on.
+	if err := s.EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitching) {
+		t.Errorf("expected ErrChatModelSwitching, got %v", err)
+	}
+	if st, _ := s.CachedMode(); !st.InProgress {
+		t.Error("cache must keep the reload marked in progress")
+	}
+}
+
+func TestEnsureChatModel_TimeoutFinalRead(t *testing.T) {
+	inProgress := chatSt("m", domain.GPUModeChat, true, "")
+	for name, tc := range map[string]struct {
+		final   domain.GPUModeStatus
+		readErr bool
+		want    error
+		wantNil bool
+	}{
+		"finished just in time": {final: chatSt("m", domain.GPUModeChat, false, ""), wantNil: true},
+		"finished wrong model":  {final: chatSt("old", domain.GPUModeChat, false, ""), want: ports.ErrChatModelSwitchFailed},
+		"final read fails":      {readErr: true, want: ports.ErrChatModelSwitchFailed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := &fakeGPUModeController{
+				status: chatSt("old", domain.GPUModeChat, false, ""),
+				chatSeq: []domain.GPUModeStatus{
+					chatSt("old", domain.GPUModeChat, false, ""),
+					inProgress, inProgress, inProgress, inProgress, inProgress, inProgress, inProgress, inProgress,
+				},
+			}
+			s := newEnsureService(c)
+			s.chatTimeoutOverride = 30 * time.Millisecond
+			s.chatPollInterval = 5 * time.Millisecond
+			finalRead := &finalReadController{fakeGPUModeController: c, final: tc.final, fail: tc.readErr}
+			s.controller = finalRead
+			err := s.EnsureChatModel(context.Background(), "m")
+			if tc.wantNil {
+				if err != nil {
+					t.Errorf("expected nil, got %v", err)
+				}
+			} else if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "timed out") {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+// finalReadController answers ChatModel like the embedded fake, except for
+// the single re-read EnsureChatModel makes after hitting its blocking cap
+// (recognizable by its long chatModelReadTimeout deadline), which gets
+// final (or an error).
+type finalReadController struct {
+	*fakeGPUModeController
+	final domain.GPUModeStatus
+	fail  bool
+}
+
+func (f *finalReadController) ChatModel(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error) {
+	if dl, ok := ctx.Deadline(); ok && time.Until(dl) > time.Second {
+		if f.fail {
+			return domain.GPUModeStatus{}, errors.New("unreachable")
+		}
+		return f.final, nil
+	}
+	return f.fakeGPUModeController.ChatModel(ctx, cfg)
+}
+
+func TestEnsureChatModel_ConcurrentCallerGetsSwitching(t *testing.T) {
+	c := &fakeGPUModeController{status: chatSt("old", domain.GPUModeChat, false, "")}
+	s := newEnsureService(c)
+	s.chatSwitchMu.Lock()
+	defer s.chatSwitchMu.Unlock()
+	if err := s.EnsureChatModel(context.Background(), "m"); !errors.Is(err, ports.ErrChatModelSwitching) {
+		t.Errorf("expected ErrChatModelSwitching, got %v", err)
+	}
+}
+
+func TestEnsureChatModel_DetachedFromCallerCancel(t *testing.T) {
+	c := &fakeGPUModeController{
+		status:  chatSt("old", domain.GPUModeChat, false, ""),
+		chatSeq: []domain.GPUModeStatus{chatSt("old", domain.GPUModeChat, false, ""), chatSt("m", domain.GPUModeChat, false, "")},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := newEnsureService(c).EnsureChatModel(ctx, "m"); err != nil {
+		t.Errorf("a cancelled caller context must not abort the reload: %v", err)
+	}
+}
+
+func TestCachedChatModel_DisabledIsEmpty(t *testing.T) {
+	s := newEnsureService(&fakeGPUModeController{})
+	if s.CachedChatModel() != "" {
+		t.Error("expected empty before any refresh")
+	}
+}
+
+func TestRefreshCache_CachesChatModel(t *testing.T) {
+	s := newEnsureService(&fakeGPUModeController{status: chatSt("m", domain.GPUModeChat, false, "")})
+	s.RefreshCache(context.Background())
+	if s.CachedChatModel() != "m" {
+		t.Errorf("got %q", s.CachedChatModel())
 	}
 }

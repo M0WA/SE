@@ -53,6 +53,11 @@ type GPUModeStatus struct {
 	Since      time.Time
 	ExpiresAt  time.Time
 	Detail     string
+	// ChatModel is the served model id of the chat backend gpu-control
+	// reports as selected/active (the id registered in its
+	// GPU_CONTROL_CHAT_MODELS). Empty when gpu-control has no chat-model
+	// registry configured, or is an older build that predates it.
+	ChatModel string
 }
 
 // VisionGenerateOptions carries POST /vision/api/generate's caller-

@@ -1719,6 +1719,39 @@ test('sendChatMessage renders the server error text on a non-ok response', async
   assert.equal(document.getElementById('chat-messages').children.length, 1);
 });
 
+test('sendChatMessage explains a 503 gpu_mode_unavailable while the chat model reloads', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', mode: 'chat', in_progress: true });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.match(document.getElementById('chat-status').textContent, /being switched or reloaded; this takes about a minute/);
+});
+
+test('sendChatMessage reports the detail of a failed chat model switch', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: false, detail: 'restored old' });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.getElementById('chat-status').textContent, 'Switching the chat model failed: restored old');
+});
+
+test('sendChatMessage treats a failed switch with no detail like a reload in progress', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: false });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.match(document.getElementById('chat-status').textContent, /being switched or reloaded/);
+});
+
+test('sendChatMessage prints other 503 bodies verbatim (plain text and other JSON)', async () => {
+  for (const body of ['chat endpoint not configured', '{"error":"other"}', 'null']) {
+    global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+    const { sendChatMessage } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(document.getElementById('chat-status').textContent, 'Chat failed: ' + body);
+  }
+});
+
 test('sendChatMessage renders a generic failure message when fetch throws', async () => {
   global.fetch = async () => { throw new Error('boom'); };
   const { sendChatMessage } = loadFixture();

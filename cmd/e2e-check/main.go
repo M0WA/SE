@@ -100,6 +100,8 @@ func main() {
 	credsPath := flag.String("creds", "cmd/e2e-check/credentials.json", "path to a JSON credentials file for -host (see credentials.example.json)")
 	includeSlow := flag.Bool("include-slow", false, "also run slow/known-heavy checks (sandbox package install, image OCR) that can take minutes")
 	includeVisionGenerate := flag.Bool("include-vision-generate", false, "also run a real Vision-mode generation round trip -- switches the shared GPU to Vision mode itself (taking chat offline for every real user until the generation finishes and it switches back), unlike every other vision check here, which is validation-only and never triggers this live")
+	includeModelSwitch := flag.Bool("include-model-switch", false, "also run a real chat-model reload round trip -- sends a turn with -switch-model (the GPU host stops the default chat backend and loads that model, 30-60s, chat 503s for every real user meanwhile), then a turn with the default model (switches back); skipped when GPU mode is not enabled")
+	switchModel := flag.String("switch-model", defaultSwitchModel, "upstream model id (the llama.cpp --alias registered in gpu-control's GPU_CONTROL_CHAT_MODELS) used by -include-model-switch")
 	// 290s: nginx's own proxy_read_timeout is 300s
 	// (packaging/nginx/searchengine.conf) -- close enough to give a real,
 	// slow-but-legitimate turn the same headroom nginx itself grants (one
@@ -159,6 +161,7 @@ func main() {
 		{"chat models: public list has a default entry", c.checkChatModelsPublicList},
 		{"chat models: unknown model_id rejected", c.checkChatModelUnknownRejected},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
+		{"chat model switching: public status exposes in_progress, never chat_model", c.checkChatModelSwitchStatusContract},
 		{"vision generate: empty prompt rejected", c.checkVisionGenerateValidatesEmptyPrompt},
 		{"vision generate: invalid aspect_ratio rejected", c.checkVisionGenerateValidatesAspectRatio},
 		{"vision generate: out-of-bounds duration_seconds rejected", c.checkVisionGenerateValidatesDuration},
@@ -206,6 +209,12 @@ func main() {
 		run([]check{
 			{"vision: real generation round trip + job-ownership isolation (-include-vision-generate)",
 				c.checkVisionGenerateRealRoundTripAndIsolation(creds.TestUser, creds.TestUserPassword)},
+		})
+	}
+	if *includeModelSwitch {
+		run([]check{
+			{"chat model: real backend reload round trip + switch back (-include-model-switch)",
+				c.checkChatModelSwitchRoundTrip(*switchModel)},
 		})
 	}
 	run([]check{
@@ -1395,6 +1404,102 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 		}
 		if len(assetBody) == 0 {
 			return fmt.Errorf("expected non-empty asset bytes")
+		}
+		return nil
+	}
+}
+
+// checkChatModelSwitchStatusContract is the read-only half of the chat-
+// model reload feature (gpu-control's own /gpu/api/chat-model is internal
+// and unreachable from here): with GPU mode enabled, the public
+// GET /vision/api/mode must carry a boolean in_progress -- the field the
+// chat page and handleChat's availability gate read while a backend
+// reload is running -- and must not leak the gpu-control-only chat_model
+// field. Disabled deployments (404) are a skip. Never triggers a switch.
+func (c *client) checkChatModelSwitchStatusContract() error {
+	status, body, err := c.getJSONRaw(pathVisionMode)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return skip("GPU mode is not enabled on this deployment")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 or 404 from GET /vision/api/mode, got %d: %s", status, truncate(body, 200))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return fmt.Errorf("decoding response body %q: %w", truncate(body, 200), err)
+	}
+	if _, ok := parsed["in_progress"].(bool); !ok {
+		return fmt.Errorf("expected a boolean in_progress field, got %s", truncate(body, 200))
+	}
+	if _, leaked := parsed["chat_model"]; leaked {
+		return fmt.Errorf("public /vision/api/mode must not expose chat_model, got %s", truncate(body, 200))
+	}
+	return nil
+}
+
+// chatTurnUntilServed sends one chat turn with the given model_id and
+// retries while the server answers 503 gpu_mode_unavailable (a backend
+// reload in progress, or one just finished failing), up to a 6 minute
+// deadline -- a llama.cpp load takes 30-60s, plus the stop of the old
+// backend. Any other non-200 status is an immediate error.
+func (c *client) chatTurnUntilServed(modelID string) error {
+	deadline := time.Now().Add(6 * time.Minute)
+	for {
+		status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+			"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
+			"model_id": modelID,
+		})
+		if err != nil {
+			return err
+		}
+		if status == http.StatusOK {
+			return nil
+		}
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "gpu_mode_unavailable") {
+			return fmt.Errorf("POST /chat model_id=%q: expected 200 or 503 gpu_mode_unavailable, got %d: %s", modelID, status, truncate(body, 200))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for model_id=%q to be served (last: %s)", modelID, truncate(body, 200))
+		}
+		time.Sleep(5 * time.Second)
+	}
+}
+
+// checkChatModelSwitchRoundTrip is the one real chat-backend reload check,
+// gated behind -include-model-switch (reversible but disruptive: chat
+// answers 503 for every real user while the GPU host reloads, 30-60s each
+// way). It adds a scratch admin chat-model row for switchModel, sends a
+// turn with that row (the first turn triggers the reload and is retried
+// through the 503 in_progress window), then sends a turn with the default
+// model (model_id "") to switch back, and always deletes the scratch row.
+// Skipped when GPU mode is not enabled.
+func (c *client) checkChatModelSwitchRoundTrip(switchModel string) func() error {
+	return func() error {
+		status, _, err := c.getJSONRaw(pathVisionMode)
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound {
+			return skip("GPU mode is not enabled on this deployment")
+		}
+		var created adminChatModel
+		body := map[string]any{"name": scratchName, "model": switchModel, "enabled": true, "position": 999}
+		if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+			return err
+		}
+		defer func() { _, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID) }()
+
+		// However far this gets, try to leave the default backend loaded.
+		defer func() { _ = c.chatTurnUntilServed("") }()
+
+		if err := c.chatTurnUntilServed(created.ID); err != nil {
+			return fmt.Errorf("switching to %q: %w", switchModel, err)
+		}
+		if err := c.chatTurnUntilServed(""); err != nil {
+			return fmt.Errorf("switching back to the default: %w", err)
 		}
 		return nil
 	}
@@ -3572,7 +3677,10 @@ func (c *client) checkAccountPasswordRoundTrip(username, originalPassword string
 const (
 	pathChatModels      = "/chat/models"
 	pathAdminChatModels = "/admin/api/chat-models"
-	defaultModelPrefix  = "Default ("
+	// defaultSwitchModel is the llama.cpp --alias the packaged
+	// llama-chat.service serves (packaging/gpu-control/llama-chat.service).
+	defaultSwitchModel = "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF"
+	defaultModelPrefix = "Default ("
 )
 
 type publicChatModel struct {

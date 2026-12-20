@@ -670,6 +670,13 @@ type GPUModeStore interface {
 // calls. Implemented by internal/adapters/httpgpumode.
 type GPUModeController interface {
 	Status(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error)
+	// ChatModel reads which chat backend (served model id) cmd/gpu-control
+	// reports as active, in domain.GPUModeStatus.ChatModel.
+	ChatModel(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error)
+	// SetChatModel asks cmd/gpu-control to reload its chat backend as the
+	// model with served id. Returns ErrGPUModeSwitchConflict (wrapped)
+	// when it is already busy with another switch.
+	SetChatModel(ctx context.Context, cfg domain.GPUModeSettings, id string) (domain.GPUModeStatus, error)
 	// Switch returns ErrGPUModeSwitchConflict (wrapped, so errors.Is
 	// finds it) when cmd/gpu-control is already mid-switch toward a
 	// *different* target -- the returned domain.GPUModeStatus still
@@ -696,6 +703,28 @@ type GPUModeController interface {
 // switch to a different target is already in progress" -- see its own
 // doc comment.
 var ErrGPUModeSwitchConflict = errors.New("a gpu mode switch is already in progress")
+
+// ChatModelEnsurer makes sure the GPU host's chat backend is serving the
+// given upstream model before a chat turn is sent to it, reloading it if
+// needed. A nil/disabled implementation is a no-op. Implemented by
+// application.GPUModeService.
+type ChatModelEnsurer interface {
+	EnsureChatModel(ctx context.Context, model string) error
+}
+
+// ErrChatModelSwitching means the chat backend is being (re)loaded -- by
+// this or another request, or a chat<->vision switch -- so the turn can't
+// be served right now. ErrChatModelSwitchFailed means a reload failed or
+// timed out. restapi maps both to 503 gpu_mode_unavailable.
+var (
+	ErrChatModelSwitching    = errors.New("the chat model is being switched")
+	ErrChatModelSwitchFailed = errors.New("switching the chat model failed")
+)
+
+// ErrUnknownChatModel is GPUModeController.SetChatModel's sentinel for
+// "cmd/gpu-control has no registry entry for this id" -- the model does not
+// live on the GPU host, so the ensurer treats it as nothing to reload.
+var ErrUnknownChatModel = errors.New("chat model is not registered on the gpu host")
 
 // ErrGPUGenerateNotInVisionMode is GPUModeController.Generate's sentinel
 // for "the GPU is currently in chat mode" -- see its own doc comment.

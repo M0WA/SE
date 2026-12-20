@@ -22,6 +22,8 @@ type fakeUnits struct {
 
 	started []string
 	stopped []string
+	// calls records "start:<unit>"/"stop:<unit>" in call order.
+	calls []string
 }
 
 func newFakeUnits() *fakeUnits {
@@ -36,6 +38,7 @@ func (f *fakeUnits) Start(_ context.Context, unit string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.started = append(f.started, unit)
+	f.calls = append(f.calls, "start:"+unit)
 	if err := f.startErr[unit]; err != nil {
 		return err
 	}
@@ -47,6 +50,7 @@ func (f *fakeUnits) Stop(_ context.Context, unit string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stopped = append(f.stopped, unit)
+	f.calls = append(f.calls, "stop:"+unit)
 	if err := f.stopErr[unit]; err != nil {
 		return err
 	}
@@ -475,15 +479,18 @@ func writeFakeSystemctl(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `#!/bin/sh
+# The unit is always the last argument, after "--".
+for a in "$@"; do last="$a"; done
 if [ "$1" = "is-active" ]; then
-  unit="$3"
+  unit="$last"
   case ",$FAKE_SYSTEMCTL_ACTIVE," in
     *",$unit,"*) exit 0 ;;
     *) exit 3 ;;
   esac
 fi
 if [ "$1" = "start" ] || [ "$1" = "stop" ]; then
-  unit="$2"
+  unit="$last"
+  if [ "$2" != "--" ]; then exit 2; fi
   case ",$FAKE_SYSTEMCTL_FAIL," in
     *",$unit,"*) exit 1 ;;
     *) exit 0 ;;

@@ -218,3 +218,116 @@ func TestStatus_MalformedJSONResponseIsError(t *testing.T) {
 		t.Fatal("expected an error for a malformed JSON response")
 	}
 }
+
+func TestChatModel_Success(t *testing.T) {
+	var gotPath, gotMethod, gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod, gotToken = r.URL.Path, r.Method, r.Header.Get("X-Internal-Token")
+		_ = json.NewEncoder(w).Encode(map[string]any{"mode": "chat", "chat_model": "m1", "models": []string{"m1", "m2"}})
+	}))
+	defer srv.Close()
+	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	st, err := c.ChatModel(context.Background(), cfgFor(srv.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/gpu/api/chat-model" || gotMethod != http.MethodGet || gotToken != "s3cr3t" {
+		t.Errorf("path=%s method=%s token=%s", gotPath, gotMethod, gotToken)
+	}
+	if st.ChatModel != "m1" || st.Mode != domain.GPUModeChat {
+		t.Errorf("unexpected status %+v", st)
+	}
+}
+
+func TestChatModel_ErrorCases(t *testing.T) {
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"chat model switching not configured"}`, http.StatusNotFound)
+	}))
+	defer notFound.Close()
+	badJSON := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("{")) }))
+	defer badJSON.Close()
+	c := &httpgpumode.Client{HTTPClient: http.DefaultClient}
+	// 404 means "switching unsupported", not an error: zero status.
+	if st, err := c.ChatModel(context.Background(), cfgFor(notFound.URL)); err != nil || st.ChatModel != "" {
+		t.Errorf("404 must be a zero status with no error, got %+v, %v", st, err)
+	}
+	serverErr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer serverErr.Close()
+	if _, err := c.ChatModel(context.Background(), cfgFor(serverErr.URL)); err == nil {
+		t.Error("expected error for 500")
+	}
+	if _, err := c.ChatModel(context.Background(), cfgFor(badJSON.URL)); err == nil {
+		t.Error("expected decode error")
+	}
+	if _, err := c.ChatModel(context.Background(), cfgFor("http://169.254.169.254")); err == nil {
+		t.Error("expected URL guard error")
+	}
+	if _, err := c.SetChatModel(context.Background(), cfgFor("http://169.254.169.254"), "m"); err == nil {
+		t.Error("expected URL guard error")
+	}
+}
+
+func TestSetChatModel_UnknownModelCode(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body    string
+		unknown bool
+	}{
+		"coded":    {`{"error":"unknown chat model \"x\"","code":"unknown_chat_model","mode":"chat"}`, true},
+		"uncoded":  {`{"error":"bad","mode":"chat"}`, false},
+		"not json": {`invalid JSON body`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := &httpgpumode.Client{HTTPClient: srv.Client()}
+			_, err := c.SetChatModel(context.Background(), cfgFor(srv.URL), "x")
+			if err == nil || errors.Is(err, ports.ErrUnknownChatModel) != tc.unknown {
+				t.Errorf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestSetChatModel_StatusCodes(t *testing.T) {
+	for _, tc := range []struct {
+		code     int
+		wantErr  bool
+		conflict bool
+	}{
+		{http.StatusOK, false, false},
+		{http.StatusAccepted, false, false},
+		{http.StatusConflict, true, true},
+		{http.StatusBadRequest, true, false},
+		{http.StatusNotFound, true, false},
+		{http.StatusInternalServerError, true, false},
+	} {
+		var gotBody map[string]string
+		var gotPath, gotMethod, gotToken string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath, gotMethod, gotToken = r.URL.Path, r.Method, r.Header.Get("X-Internal-Token")
+			_ = json.NewDecoder(r.Body).Decode(&gotBody)
+			w.WriteHeader(tc.code)
+			_ = json.NewEncoder(w).Encode(map[string]any{"mode": "chat", "chat_model": "m", "in_progress": true})
+		}))
+		c := &httpgpumode.Client{HTTPClient: srv.Client()}
+		st, err := c.SetChatModel(context.Background(), cfgFor(srv.URL), "m")
+		srv.Close()
+		if (err != nil) != tc.wantErr {
+			t.Errorf("code %d: err=%v", tc.code, err)
+		}
+		if errors.Is(err, ports.ErrGPUModeSwitchConflict) != tc.conflict {
+			t.Errorf("code %d: conflict mismatch: %v", tc.code, err)
+		}
+		if gotPath != "/gpu/api/chat-model" || gotMethod != http.MethodPost || gotToken != "s3cr3t" || gotBody["model"] != "m" {
+			t.Errorf("code %d: path=%s method=%s token=%s body=%v", tc.code, gotPath, gotMethod, gotToken, gotBody)
+		}
+		if tc.code == http.StatusAccepted && (st.ChatModel != "m" || !st.InProgress) {
+			t.Errorf("unexpected status %+v", st)
+		}
+	}
+}

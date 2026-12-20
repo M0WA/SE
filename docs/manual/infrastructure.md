@@ -12,7 +12,7 @@ A plain virtual machine -- [IONOS Cloud Compute Engine](https://cloud.ionos.de/c
 
 An [IONOS GPU Server](https://www.ionos.de/server/gpu-server) -- a dedicated GPU host running the two vLLM processes (the reference deployment uses one NVIDIA H200 NVL for both embedding and chat inference). See [Installation](installation.md) step 17 and [packaging/prometheus-gpu/README.md](https://github.com/M0WA/SE/blob/main/packaging/prometheus-gpu/README.md) for monitoring it.
 
-This same host also runs `cmd/gpu-control` (a separate `.deb`, see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)) and, when the public chat page's GPU mode (Vision) feature is enabled, ComfyUI+LTX-2.5 -- since generation and chat can't both fit in the GPU's VRAM at once, `gpu-control` switches between them on demand.
+This same host also runs `cmd/gpu-control` (a separate `.deb`, see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)) and, when the public chat page's GPU mode (Vision) feature is enabled, ComfyUI+LTX-2.5 -- since generation and chat can't both fit in the GPU's VRAM at once, `gpu-control` switches between them on demand. It can also reload the chat backend itself: an alternative chat unit (e.g. `llama-chat.service`, a llama.cpp GGUF server on the same `:8001`) replaces `vllm-chat.service` when a user picks that model in the chat page -- one chat backend runs at a time, and the reload takes roughly 30-60 seconds. See [Chat Settings](chat-settings.md)'s "Selectable models" section.
 
 ## Hosted AI instead of self-hosting
 
