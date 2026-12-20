@@ -37,11 +37,11 @@ jobs:
           # scan step below needs it for accurate blame/new-code-period
           # detection on a PR.
           fetch-depth: 0
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
@@ -126,7 +126,7 @@ jobs:
       # for a project itself once a CI-based analysis with a valid token
       # lands -- nothing else to disable here.
       - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@ba9859eae8dd6bd29e412f25ddbbef3d032000f4 # v8.2.2
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
@@ -145,7 +145,7 @@ jobs:
           CGO_ENABLED: "0"
         run: make deb PKG_VERSION=${{ env.PKG_VERSION }}
       - run: mv build/searchengine_${{ env.PKG_VERSION }}_amd64.deb build/searchengine_${{ env.PKG_VERSION }}_debian_amd64.deb
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: searchengine-debian-amd64-deb
           path: build/searchengine_${{ env.PKG_VERSION }}_debian_amd64.deb
@@ -158,7 +158,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -166,7 +166,7 @@ jobs:
           CGO_ENABLED: "0"
         run: make deb PKG_VERSION=${{ env.PKG_VERSION }}
       - run: mv build/searchengine_${{ env.PKG_VERSION }}_amd64.deb build/searchengine_${{ env.PKG_VERSION }}_ubuntu_amd64.deb
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: searchengine-ubuntu-amd64-deb
           path: build/searchengine_${{ env.PKG_VERSION }}_ubuntu_amd64.deb
@@ -189,7 +189,7 @@ jobs:
           CGO_ENABLED: "0"
         run: make deb-gpu-control PKG_VERSION=${{ env.PKG_VERSION }}
       - run: mv build/searchengine-gpu-control_${{ env.PKG_VERSION }}_amd64.deb build/searchengine-gpu-control_${{ env.PKG_VERSION }}_debian_amd64.deb
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: searchengine-gpu-control-debian-amd64-deb
           path: build/searchengine-gpu-control_${{ env.PKG_VERSION }}_debian_amd64.deb
@@ -202,7 +202,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
@@ -210,7 +210,7 @@ jobs:
           CGO_ENABLED: "0"
         run: make deb-gpu-control PKG_VERSION=${{ env.PKG_VERSION }}
       - run: mv build/searchengine-gpu-control_${{ env.PKG_VERSION }}_amd64.deb build/searchengine-gpu-control_${{ env.PKG_VERSION }}_ubuntu_amd64.deb
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: searchengine-gpu-control-ubuntu-amd64-deb
           path: build/searchengine-gpu-control_${{ env.PKG_VERSION }}_ubuntu_amd64.deb
@@ -233,7 +233,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
           path: pkg
@@ -289,7 +289,7 @@ jobs:
       # test means running that script against the same DB file, which
       # needs it checked out (the .deb itself never ships it).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.artifact }}
           path: pkg
