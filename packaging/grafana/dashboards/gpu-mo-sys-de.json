@@ -85,7 +85,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_GPU_UTIL{site=\"gpu-h200\"}",
+          "expr": "100 * DCGM_FI_DEV_GPU_UTIL_RATIO{site=\"gpu-h200\"}",
           "refId": "A"
         }
       ],
@@ -152,7 +152,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "100 * DCGM_FI_DEV_FB_USED{site=\"gpu-h200\"} / (DCGM_FI_DEV_FB_USED{site=\"gpu-h200\"} + DCGM_FI_DEV_FB_FREE{site=\"gpu-h200\"})",
+          "expr": "100 * DCGM_FI_DEV_FB_USED_BYTES{site=\"gpu-h200\"} / (DCGM_FI_DEV_FB_USED_BYTES{site=\"gpu-h200\"} + DCGM_FI_DEV_FB_FREE_BYTES{site=\"gpu-h200\"})",
           "refId": "A"
         }
       ],
@@ -214,7 +214,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_POWER_USAGE{site=\"gpu-h200\"}",
+          "expr": "DCGM_FI_DEV_BOARD_POWER_WATTS{site=\"gpu-h200\"}",
           "refId": "A"
         }
       ],
@@ -280,7 +280,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_GPU_TEMP{site=\"gpu-h200\"}",
+          "expr": "DCGM_FI_DEV_GPU_TEMP_CELSIUS{site=\"gpu-h200\"}",
           "refId": "A"
         }
       ],
@@ -521,7 +521,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_GPU_UTIL{site=\"gpu-h200\"}",
+          "expr": "100 * DCGM_FI_DEV_GPU_UTIL_RATIO{site=\"gpu-h200\"}",
           "legendFormat": "compute util",
           "refId": "A"
         },
@@ -530,7 +530,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_MEM_COPY_UTIL{site=\"gpu-h200\"}",
+          "expr": "100 * DCGM_FI_DEV_MEMORY_UTIL_RATIO{site=\"gpu-h200\"}",
           "legendFormat": "memory bandwidth util",
           "refId": "B"
         }
@@ -630,7 +630,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_FB_USED{site=\"gpu-h200\"} * 1024 * 1024",
+          "expr": "DCGM_FI_DEV_FB_USED_BYTES{site=\"gpu-h200\"}",
           "legendFormat": "used",
           "refId": "A"
         },
@@ -639,7 +639,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_FB_FREE{site=\"gpu-h200\"} * 1024 * 1024",
+          "expr": "DCGM_FI_DEV_FB_FREE_BYTES{site=\"gpu-h200\"}",
           "legendFormat": "free",
           "refId": "B"
         }
@@ -739,7 +739,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_POWER_USAGE{site=\"gpu-h200\"}",
+          "expr": "DCGM_FI_DEV_BOARD_POWER_WATTS{site=\"gpu-h200\"}",
           "legendFormat": "power",
           "refId": "A"
         }
@@ -839,7 +839,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_GPU_TEMP{site=\"gpu-h200\"}",
+          "expr": "DCGM_FI_DEV_GPU_TEMP_CELSIUS{site=\"gpu-h200\"}",
           "legendFormat": "GPU core",
           "refId": "A"
         },
@@ -848,7 +848,7 @@
             "type": "prometheus",
             "uid": "efxuqky56wikgf"
           },
-          "expr": "DCGM_FI_DEV_MEMORY_TEMP{site=\"gpu-h200\"}",
+          "expr": "DCGM_FI_DEV_MEMORY_TEMP_CELSIUS{site=\"gpu-h200\"}",
           "legendFormat": "GPU memory",
           "refId": "B"
         }

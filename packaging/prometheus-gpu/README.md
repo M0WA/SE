@@ -69,6 +69,15 @@ systemctl enable --now prometheus-node-exporter prometheus
 
 ### DCGM exporter
 
+> **Metric names changed in current `dcgm-exporter` images.** `:latest` now
+> exposes unit-suffixed names -- `DCGM_FI_DEV_GPU_UTIL_RATIO` (0-1, not
+> percent), `DCGM_FI_DEV_FB_USED_BYTES`/`_FREE_BYTES` (bytes, not MiB),
+> `DCGM_FI_DEV_GPU_TEMP_CELSIUS`, `DCGM_FI_DEV_MEMORY_TEMP_CELSIUS`,
+> `DCGM_FI_DEV_MEMORY_UTIL_RATIO`, `DCGM_FI_DEV_BOARD_POWER_WATTS` -- instead of
+> the old `DCGM_FI_DEV_GPU_UTIL`/`_FB_USED`/`_GPU_TEMP`/`_POWER_USAGE`/
+> `_MEM_COPY_UTIL`/`_MEMORY_TEMP`. `../grafana/dashboards/gpu-mo-sys-de.json`
+> queries the new names; an older exporter image needs the old ones.
+
 Installed as a plain `docker run`, not a systemd-wrapped Compose service
 like `../searxng/`'s -- no config file to manage (no volumes, nothing
 beyond GPU access itself), so Docker's own `--restart unless-stopped` is
@@ -96,7 +105,7 @@ without it the exporter runs but silently drops that metric family.
 promtool check config /etc/prometheus/prometheus.yml
 systemctl is-active prometheus prometheus-node-exporter
 docker ps --filter name=dcgm-exporter
-curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_DEV_GPU_UTIL'
+curl -s http://127.0.0.1:9400/metrics | grep -c '^DCGM_FI_DEV_GPU_UTIL_RATIO'
 curl -s http://127.0.0.1:9090/metrics | grep prometheus_remote_storage_samples_failed_total
 ```
 
