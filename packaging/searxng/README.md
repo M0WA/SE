@@ -4,10 +4,14 @@
 metasearch instance, in Docker, so the chat feature's `web_search` MCP tool
 (`cmd/mcp-web`) can search the live web instead of only the local index --
 the model decides whether to invoke it; this instance never queries SearXNG
-on its own. Configured with three upstream engines (Bing, Brave, DuckDuckGo)
-plus this repo's own `searchengine` (`../searxng-engine/`), which folds the
-local index into the same blended results instead of querying it out of
-band the way the old "RAG" mechanism did -- everything else is disabled
+on its own. Configured with three upstream engines (Bing, Brave, DuckDuckGo),
+a fourth, `searxng-site`, that queries a second, separately-operated SearXNG
+instance (<https://searxng.site/>) through SearXNG's built-in `json_engine`
+(that instance must allow `format=json` and not rate-limit this host -- a
+403/429 from it points at its limiter, not this config), plus this repo's own
+`searchengine` (`../searxng-engine/`), which folds the local index into the
+same blended results instead of querying it out of band the way the old
+"RAG" mechanism did -- everything else is disabled
 (see `settings.yml`'s `keep_only`).
 
 Independent of the `searchengine` binaries/package -- a separate Docker
