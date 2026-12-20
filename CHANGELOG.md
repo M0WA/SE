@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.112 - 2026-12-20
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* chore(deps): batch all open Dependabot updates by @M0WA in https://github.com/M0WA/SE/pull/437
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.111...v4.13.112
+
+
 ## v4.13.111 - 2026-12-20
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
