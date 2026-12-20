@@ -85,6 +85,7 @@ const (
 	// is accepted by validation but can never connect.
 	unreachableBaseURL = "http://127.0.0.1:1"
 	smokeTestMessage   = "e2e-check smoke test"
+	pingPrompt         = "Reply with exactly the single word: PONG"
 	similaritySearch   = "Similarity search"
 	contentTypePNG     = "image/png"
 	// notConfiguredSubstring matches both authRelatedErrorSubstrings
@@ -780,7 +781,7 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 // exact class of bug an earlier incident this tool exists to prevent
 // caused: a partial PATCH silently zeroing base_url/model/enabled).
 func (c *client) checkPlainChat() error {
-	out, err := c.chatOnce("Reply with exactly the single word: PONG", chatOptions{})
+	out, err := c.chatOnce(pingPrompt, chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -2103,7 +2104,7 @@ func (c *client) buildAgentChecks() []check {
 				if !a.Enabled {
 					return skip("disabled")
 				}
-				out, err := c.chatOnce("Reply with exactly the single word: PONG", chatOptions{agentID: a.ID})
+				out, err := c.chatOnce(pingPrompt, chatOptions{agentID: a.ID})
 				if err != nil {
 					return err
 				}
@@ -3673,47 +3674,17 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
 	}
 
-	var listed []publicChatModel
-	if _, err := c.getJSON(pathChatModels, &listed); err != nil {
+	if err := c.checkModelListedPublicly(created.ID); err != nil {
 		return err
 	}
-	found := false
-	for _, m := range listed {
-		if m.ID == created.ID {
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("enabled model %q not in GET /chat/models", created.ID)
-	}
-
-	var pin pinnedChatResponse
-	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check model", "agent_id": "", "model_id": created.ID,
-		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-	}, &pin); err != nil {
+	cleanup, err := c.checkPinnedChatModel(created.ID)
+	if err != nil {
 		return err
 	}
-	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + pin.ID) }()
-	if pin.ModelID != created.ID {
-		return fmt.Errorf("expected pinned chat model_id %q, got %q", created.ID, pin.ModelID)
-	}
-	var chats []pinnedChatResponse
-	if _, err := c.getJSON(pathAccountChats, &chats); err != nil {
-		return err
-	}
-	read := false
-	for _, ch := range chats {
-		if ch.ID == pin.ID && ch.ModelID == created.ID {
-			read = true
-		}
-	}
-	if !read {
-		return fmt.Errorf("pinned chat %q did not return model_id %q on read", pin.ID, created.ID)
-	}
+	defer cleanup()
 
 	cStatus, cBody, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": "Reply with exactly the single word: PONG"}},
+		"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
 		"model_id": created.ID,
 	})
 	if err != nil {
@@ -3731,6 +3702,47 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 404 on a second delete, got %d", st)
 	}
 	return nil
+}
+
+// checkModelListedPublicly asserts an enabled model shows up in GET /chat/models.
+func (c *client) checkModelListedPublicly(modelID string) error {
+	var listed []publicChatModel
+	if _, err := c.getJSON(pathChatModels, &listed); err != nil {
+		return err
+	}
+	for _, m := range listed {
+		if m.ID == modelID {
+			return nil
+		}
+	}
+	return fmt.Errorf("enabled model %q not in GET /chat/models", modelID)
+}
+
+// checkPinnedChatModel pins a chat carrying model_id, asserts the model id
+// comes back on create and on a list read, and returns a cleanup func that
+// deletes the pinned chat.
+func (c *client) checkPinnedChatModel(modelID string) (func(), error) {
+	var pin pinnedChatResponse
+	if _, err := c.postJSON(pathAccountChats, map[string]any{
+		"title": "e2e-check model", "agent_id": "", "model_id": modelID,
+		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
+	}, &pin); err != nil {
+		return func() {}, err
+	}
+	cleanup := func() { _, _ = c.deleteRequest(pathAccountChats + "/" + pin.ID) }
+	if pin.ModelID != modelID {
+		return cleanup, fmt.Errorf("expected pinned chat model_id %q, got %q", modelID, pin.ModelID)
+	}
+	var chats []pinnedChatResponse
+	if _, err := c.getJSON(pathAccountChats, &chats); err != nil {
+		return cleanup, err
+	}
+	for _, ch := range chats {
+		if ch.ID == pin.ID && ch.ModelID == modelID {
+			return cleanup, nil
+		}
+	}
+	return cleanup, fmt.Errorf("pinned chat %q did not return model_id %q on read", pin.ID, modelID)
 }
 
 func containsChatModel(models []adminChatModel, id string) bool {

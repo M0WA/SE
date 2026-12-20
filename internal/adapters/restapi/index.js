@@ -1354,6 +1354,28 @@
     return history.map((m) => ({ role: m.role, content: m.content }));
   }
 
+  // handleChatHttpError reports a non-2xx /chat reply. A 400 for a tab that has a chosen model
+  // means that model was disabled/removed while the page was open: drop it, refresh the picker,
+  // and tell the user their next send uses the default.
+  async function handleChatHttpError(tab, resp) {
+    const msg = await resp.text();
+    if (resp.status === 400 && tab.modelId) {
+      tab.modelId = '';
+      await loadModelOptions();
+      if (tab.id === activeTabId) chatStatus.textContent = 'Model no longer available, switched to default. Send again.';
+      return;
+    }
+    if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: ' + msg.trim();
+  }
+
+  // showChatAnswer renders a finished answer, but only if its tab is still the visible one.
+  function showChatAnswer(tab, data) {
+    if (tab.id !== activeTabId) return;
+    renderChatMessage('assistant', data.answer, data.context_trimmed, data.tool_results || []);
+    renderTokenUsage(tab.tokenUsage);
+    chatStatus.textContent = '';
+  }
+
   // sendChatMessage appends the user's turn, renders it, then POSTs full history to /chat --
   // mirrors runSearch's ok/non-ok/network-failure pattern. web_search is read fresh each call,
   // so toggling it mid-conversation only affects the current question. tab is captured once up
@@ -1382,16 +1404,7 @@
         }),
       });
       if (!resp.ok) {
-        const msg = await resp.text();
-        if (resp.status === 400 && tab.modelId) {
-          // The chosen model was disabled/removed while the page was open: drop it, refresh the
-          // picker, and tell the user their next send uses the default.
-          tab.modelId = '';
-          await loadModelOptions();
-          if (tab.id === activeTabId) chatStatus.textContent = 'Model no longer available, switched to default. Send again.';
-          return;
-        }
-        if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: ' + msg.trim();
+        await handleChatHttpError(tab, resp);
         return;
       }
       const data = await resp.json();
@@ -1401,11 +1414,7 @@
       });
       tab.tokenUsage = data.token_usage;
       void resyncPersistedChat(tab);
-      if (tab.id === activeTabId) {
-        renderChatMessage('assistant', data.answer, data.context_trimmed, data.tool_results || []);
-        renderTokenUsage(tab.tokenUsage);
-        chatStatus.textContent = '';
-      }
+      showChatAnswer(tab, data);
     } catch (err) {
       // A network-level failure has no server response text to include, unlike the !resp.ok
       // branch -- a generic message is all there is for the user, but log the real error for
