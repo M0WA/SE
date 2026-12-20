@@ -70,7 +70,7 @@
     }
   });
 
-  loadAccount();
+  void loadAccount();
 
   // Exports for the Node test runner only -- `typeof module` is undefined in
   // a browser's <script> tag. See account.test.js.

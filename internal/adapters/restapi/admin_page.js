@@ -586,7 +586,10 @@
     await loadOverviewMetrics(document.getElementById('overview-tiles'), chartsEl);
   }
 
-  loadOverview();
+  loadOverview().catch((err) => {
+    const el = document.getElementById('overview-status');
+    if (el) el.textContent = 'Could not load overview: ' + err.message;
+  });
   renderAdminNav();
   wireSignOut();
 

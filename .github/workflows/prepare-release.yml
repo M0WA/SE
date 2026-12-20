@@ -63,14 +63,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_VERSION" ]; then
-              echo "should_run=true" >> "$GITHUB_OUTPUT"
-              echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            # workflow_dispatch with no version given: fall through to the
-            # same auto-bump logic a push uses.
+          # workflow_dispatch with no version given falls through to the same
+          # auto-bump logic a push uses.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_VERSION" ]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "version=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
 
           # Was HEAD produced by merging a "release"-labeled PR? Checked via

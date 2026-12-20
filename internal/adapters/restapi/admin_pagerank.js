@@ -38,7 +38,7 @@
     kvRow(configEl, 'Recompute interval (Tuning)', s.recompute_interval_minutes + ' min');
 
     setButtonLoading(recomputeBtn, s.recompute_in_progress, 'Recomputing…');
-    pollTimer = pollWhileInProgress(s.recompute_in_progress, pollTimer, () => { pollTimer = null; load(); });
+    pollTimer = pollWhileInProgress(s.recompute_in_progress, pollTimer, () => { pollTimer = null; void load(); });
   }
 
   async function load() {
@@ -75,7 +75,7 @@
 
   renderAdminNav();
   wireSignOut();
-  load();
+  void load();
 
   // Exports for the Node test runner only -- `typeof module` is undefined in
   // a browser's <script> tag, so this is a no-op there. See admin_pagerank.test.js.

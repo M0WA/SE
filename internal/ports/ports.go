@@ -236,10 +236,10 @@ type EmbeddingRepository interface {
 type SessionStore interface {
 	// CreateSession persists a freshly issued token, valid until expiresAt,
 	// with the given role and userID ("" for a RoleAdmin session).
-	CreateSession(ctx context.Context, token string, expiresAt time.Time, role string, userID string) error
+	CreateSession(ctx context.Context, token string, expiresAt time.Time, role, userID string) error
 	// ValidSession reports whether token names a session that hasn't
 	// expired yet and, if so, the role and userID it was created with.
-	ValidSession(ctx context.Context, token string) (valid bool, role string, userID string, err error)
+	ValidSession(ctx context.Context, token string) (valid bool, role, userID string, err error)
 	// RevokeSession deletes a session outright (a sign-out). Revoking an
 	// unknown or already-expired token is not an error.
 	RevokeSession(ctx context.Context, token string) error
@@ -746,7 +746,7 @@ type UserMCPServerStore interface {
 	UpdateUserMCPServer(ctx context.Context, userID string, s domain.MCPServer) error
 	// DeleteUserMCPServer returns ErrUserMCPServerNotFound if no server with
 	// (userID, id) exists.
-	DeleteUserMCPServer(ctx context.Context, userID string, id string) error
+	DeleteUserMCPServer(ctx context.Context, userID, id string) error
 }
 
 // ErrFileNotFound is returned by FileStore's GetFile and DeleteFile when no
@@ -838,7 +838,7 @@ type MCPSession interface {
 	// argumentsJSON as the model supplied it (raw JSON, NEVER
 	// shell-interpolated -- see mcpclient's security doc comment).
 	// Returns an error for an unknown tool, a failed call, or a timeout.
-	CallTool(ctx context.Context, toolName string, argumentsJSON string) (string, error)
+	CallTool(ctx context.Context, toolName, argumentsJSON string) (string, error)
 	// Close closes every underlying server connection this session opened.
 	// Safe to call even if Open connected to zero servers.
 	Close()

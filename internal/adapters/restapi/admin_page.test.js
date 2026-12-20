@@ -423,3 +423,24 @@ test('loadOverview wires #stats, #overview-status and #overview-charts from the 
   assert.equal(document.getElementById('overview-charts').children.length, 1);
   assert.equal(document.getElementById('stats').textContent.includes('sqlite'), true);
 });
+
+test('the top-level loadOverview() surfaces a rejection in #overview-status instead of leaving it unhandled', async () => {
+  // A page missing the elements loadOverview's steps need makes one of them throw -- the
+  // module-load-time call must report that in the status line rather than raise an unhandled rejection.
+  setupDOM('<div id="overview-status"></div>');
+  const adminHelpers = requireFresh('./admin.js');
+  Object.assign(global, adminHelpers);
+  global.fetch = neutralFetch;
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    requireFresh('./admin_page.js');
+    await flush();
+    await flush();
+    assert.deepStrictEqual(unhandled, []);
+    assert.match(document.getElementById('overview-status').textContent, /^Could not load overview: /);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

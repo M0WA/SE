@@ -1,6 +1,6 @@
 function documentJobIDFromPath() {
   const parts = window.location.pathname.split('/');
-  return decodeURIComponent(parts[parts.length - 1]);
+  return decodeURIComponent(parts.at(-1));
 }
 
 function renderJobMeta(job) {
@@ -33,7 +33,7 @@ async function loadJobDetail(id) {
     // never retained anywhere once indexed (a direct upload streams
     // straight into the embedding request and is never buffered/stored at
     // all -- see admin_document_jobs.go's own design notes).
-    const isImage = job.content_type && job.content_type.startsWith('image/');
+    const isImage = job.content_type?.startsWith('image/');
     if (!isImage && job.status === 'done' && job.doc_id) {
       try {
         const doc = await getJSON('/admin/api/documents/' + encodeURIComponent(job.doc_id));
@@ -64,7 +64,7 @@ async function loadJobDetail(id) {
 
 renderAdminNav();
 wireSignOut();
-loadJobDetail(documentJobIDFromPath());
+void loadJobDetail(documentJobIDFromPath());
 
 // Node test-runner export only; no-op in a browser <script> tag.
 if (typeof module !== 'undefined' && module.exports) {

@@ -19,6 +19,9 @@ import (
 	"searchengine/internal/ports"
 )
 
+// headerInternalToken carries cmd/gpu-control's shared secret on every request to it.
+const headerInternalToken = "X-Internal-Token"
+
 // requestTimeout bounds a plain status call -- short, since it never
 // waits on the switch itself (POST /gpu/api/mode returns as soon as
 // cmd/gpu-control accepts the request, not once the switch finishes --
@@ -109,7 +112,7 @@ func (c *Client) do(ctx context.Context, cfg domain.GPUModeSettings, method, pat
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("X-Internal-Token", cfg.ControlAPIKey)
+	req.Header.Set(headerInternalToken, cfg.ControlAPIKey)
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {

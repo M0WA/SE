@@ -75,7 +75,18 @@ const (
 	pathAccountMCPServers = "/account/api/mcp-servers"
 	pathAccountFiles      = "/account/api/files"
 	headerContentType     = "Content-Type"
-	contentTypePNG        = "image/png"
+	contentTypePDF        = "application/pdf"
+	contentTypeText       = "text/plain"
+	pathVisionMode        = "/vision/api/mode"
+	pathVisionGenerate    = "/vision/api/generate"
+	pathAdminDocumentJobs = "/admin/api/document-jobs/"
+	pathAccountFilePrefix = pathAccountFiles + "/"
+	// unreachableBaseURL is a loopback address nothing listens on: an MCP server row pointing at it
+	// is accepted by validation but can never connect.
+	unreachableBaseURL = "http://127.0.0.1:1"
+	smokeTestMessage   = "e2e-check smoke test"
+	similaritySearch   = "Similarity search"
+	contentTypePNG     = "image/png"
 	// notConfiguredSubstring matches both authRelatedErrorSubstrings
 	// below and checkImageVision/checkVisionCaption's own "is this tool
 	// just unconfigured on this deployment" check -- the same literal,
@@ -1110,7 +1121,7 @@ func (c *client) checkOutOfScopeHonesty() error {
 // this package's own doc comment on why a real crawl is never started
 // here.
 func (c *client) checkVisionModeReachable() error {
-	status, body, err := c.getJSONRaw("/vision/api/mode")
+	status, body, err := c.getJSONRaw(pathVisionMode)
 	if err != nil {
 		return err
 	}
@@ -1142,7 +1153,7 @@ func (c *client) checkVisionModeReachable() error {
 // never-trigger-the-real-thing-live precedent as checkVisionModeReachable
 // above.
 func (c *client) checkVisionGenerateValidatesEmptyPrompt() error {
-	status, body, err := c.doJSONRaw(http.MethodPost, "/vision/api/generate", map[string]string{"prompt": ""})
+	status, body, err := c.doJSONRaw(http.MethodPost, pathVisionGenerate, map[string]string{"prompt": ""})
 	if err != nil {
 		return err
 	}
@@ -1158,7 +1169,7 @@ func (c *client) checkVisionGenerateValidatesEmptyPrompt() error {
 // validation ordering (and same never-trigger-a-real-generation
 // reasoning) as checkVisionGenerateValidatesEmptyPrompt.
 func (c *client) checkVisionGenerateValidatesAspectRatio() error {
-	status, body, err := c.doJSONRaw(http.MethodPost, "/vision/api/generate",
+	status, body, err := c.doJSONRaw(http.MethodPost, pathVisionGenerate,
 		map[string]string{"prompt": "a cat", "aspect_ratio": "not-a-real-ratio"})
 	if err != nil {
 		return err
@@ -1175,7 +1186,7 @@ func (c *client) checkVisionGenerateValidatesAspectRatio() error {
 // visionMinDurationSeconds's own doc comment), only a negative value is
 // ever rejected.
 func (c *client) checkVisionGenerateValidatesDuration() error {
-	status, body, err := c.doJSONRaw(http.MethodPost, "/vision/api/generate",
+	status, body, err := c.doJSONRaw(http.MethodPost, pathVisionGenerate,
 		map[string]any{"prompt": "a cat", "duration_seconds": -1})
 	if err != nil {
 		return err
@@ -1190,7 +1201,7 @@ func (c *client) checkVisionGenerateValidatesDuration() error {
 // checkVisionGenerateValidatesAspectRatio's own megapixels counterpart --
 // bounds are ComfyUI's own real ResolutionSelector range (0.1-16.0).
 func (c *client) checkVisionGenerateValidatesMegapixels() error {
-	status, body, err := c.doJSONRaw(http.MethodPost, "/vision/api/generate",
+	status, body, err := c.doJSONRaw(http.MethodPost, pathVisionGenerate,
 		map[string]any{"prompt": "a cat", "megapixels": 20.0})
 	if err != nil {
 		return err
@@ -1238,7 +1249,7 @@ func (c *client) checkVisionAssetRequiresJobID() error {
 func (c *client) switchVisionMode(target string) error {
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
-		status, body, err := c.doJSONRaw(http.MethodPost, "/vision/api/mode", map[string]string{"mode": target})
+		status, body, err := c.doJSONRaw(http.MethodPost, pathVisionMode, map[string]string{"mode": target})
 		if err != nil {
 			return err
 		}
@@ -1259,7 +1270,7 @@ func (c *client) switchVisionMode(target string) error {
 			Mode       string `json:"mode"`
 			InProgress bool   `json:"in_progress"`
 		}
-		if _, err := c.getJSON("/vision/api/mode", &st); err != nil {
+		if _, err := c.getJSON(pathVisionMode, &st); err != nil {
 			return err
 		}
 		if !st.InProgress && st.Mode == target {
@@ -1288,7 +1299,7 @@ func (c *client) switchVisionMode(target string) error {
 // takes.
 func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUserPassword string) func() error {
 	return func() error {
-		status, body, err := c.getJSONRaw("/vision/api/mode")
+		status, body, err := c.getJSONRaw(pathVisionMode)
 		if err != nil {
 			return err
 		}
@@ -1303,7 +1314,7 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 		// Chat mode -- a real user's chat access must not stay down
 		// because this check failed partway through.
 		defer func() {
-			_, _, _ = c.doJSONRaw(http.MethodPost, "/vision/api/mode", map[string]string{"mode": "chat"})
+			_, _, _ = c.doJSONRaw(http.MethodPost, pathVisionMode, map[string]string{"mode": "chat"})
 		}()
 
 		if err := c.switchVisionMode("vision"); err != nil {
@@ -1313,7 +1324,7 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 		var gen struct {
 			JobID string `json:"job_id"`
 		}
-		if _, err := c.postJSON("/vision/api/generate",
+		if _, err := c.postJSON(pathVisionGenerate,
 			map[string]any{"prompt": "a slowly rotating red cube on a plain white background"}, &gen); err != nil {
 			return fmt.Errorf("submitting generation: %w", err)
 		}
@@ -1558,11 +1569,11 @@ func (c *client) checkSandboxFilePDF() error {
 		return skip(skipNoPinnedChat)
 	}
 	const marker = "E2E-CHECK-PDF-MARKER-Q7ZT9"
-	uploaded, err := c.uploadFile(c.testChatID, "e2e-check.pdf", "application/pdf", buildMinimalPDF(marker))
+	uploaded, err := c.uploadFile(c.testChatID, "e2e-check.pdf", contentTypePDF, buildMinimalPDF(marker))
 	if err != nil {
 		return err
 	}
-	defer c.deleteRequest("/account/api/files/" + uploaded.ID)
+	defer c.deleteRequest(pathAccountFilePrefix + uploaded.ID)
 
 	out, err := c.chatOnce(
 		fmt.Sprintf("List your files to find the one named %q, then use run_python with file_ids set to that "+
@@ -1878,7 +1889,7 @@ func (c *client) checkSandboxFileFormat(filename, contentType string, fixtureDat
 	if err != nil {
 		return err
 	}
-	defer c.deleteRequest("/account/api/files/" + uploaded.ID)
+	defer c.deleteRequest(pathAccountFilePrefix + uploaded.ID)
 
 	runWith := func(tool, packagesClause, script string) error {
 		prompt := fmt.Sprintf(
@@ -1962,7 +1973,7 @@ func (c *client) checkSandboxFileFormat(filename, contentType string, fixtureDat
 }
 
 func (c *client) checkSandboxFilePDFBothLanguages() error {
-	return c.checkSandboxFileFormat("sample.pdf", "application/pdf", sandboxFixturePDF, sandboxMarkerPDF, true,
+	return c.checkSandboxFileFormat("sample.pdf", contentTypePDF, sandboxFixturePDF, sandboxMarkerPDF, true,
 		[]string{"pdfplumber"}, sandboxPythonScriptPDF, sandboxGoScriptPDF)
 }
 
@@ -1985,7 +1996,7 @@ func (c *client) checkSandboxFileXLSXBothLanguages() error {
 }
 
 func (c *client) checkSandboxFileTXTBothLanguages() error {
-	return c.checkSandboxFileFormat("sample.txt", "text/plain", sandboxFixtureTXT, sandboxMarkerTXT, false,
+	return c.checkSandboxFileFormat("sample.txt", contentTypeText, sandboxFixtureTXT, sandboxMarkerTXT, false,
 		nil, sandboxPythonScriptTXT, sandboxGoScriptTXT)
 }
 
@@ -2387,7 +2398,7 @@ const scratchName = "e2e-check-scratch"
 func (c *client) checkAdminMCPServerCRUD() error {
 	var created mcpServerResponse
 	_, err := c.postJSON(pathAdminMCPServers, map[string]any{
-		"name": scratchName, "transport": "http", "base_url": "http://127.0.0.1:1",
+		"name": scratchName, "transport": "http", "base_url": unreachableBaseURL,
 		"enabled": false, "gated_by_web_search": false,
 	}, &created)
 	if err != nil {
@@ -2514,17 +2525,17 @@ func (c *client) checkCrossUserResourceIsolation(testUser, testUserPassword stri
 			return fmt.Errorf("expected a non-empty chat id, got %+v", chat)
 		}
 
-		uploaded, err := c.uploadFile(chat.ID, "e2e-check-isolation-fixture.txt", "text/plain", []byte("fixture"))
+		uploaded, err := c.uploadFile(chat.ID, "e2e-check-isolation-fixture.txt", contentTypeText, []byte("fixture"))
 		if err != nil {
 			return err
 		}
-		defer c.deleteRequest("/account/api/files/" + uploaded.ID)
+		defer c.deleteRequest(pathAccountFilePrefix + uploaded.ID)
 
 		var server struct {
 			ID string `json:"id"`
 		}
 		if _, err := c.postJSON(pathAccountMCPServers, map[string]any{
-			"name": scratchName, "transport": "http", "base_url": "http://127.0.0.1:1", "enabled": false,
+			"name": scratchName, "transport": "http", "base_url": unreachableBaseURL, "enabled": false,
 		}, &server); err != nil {
 			return err
 		}
@@ -2538,7 +2549,7 @@ func (c *client) checkCrossUserResourceIsolation(testUser, testUserPassword stri
 			return fmt.Errorf("logging the isolation-check test user in: %w", err)
 		}
 
-		if status, _, err := other.getJSONRaw("/account/api/files/" + uploaded.ID); err != nil {
+		if status, _, err := other.getJSONRaw(pathAccountFilePrefix + uploaded.ID); err != nil {
 			return err
 		} else if status != http.StatusNotFound {
 			return fmt.Errorf("expected 404 downloading another account's file by id, got %d", status)
@@ -2782,16 +2793,16 @@ func (c *client) uploadDocumentJob(filename, contentType string, data []byte, in
 // why a live crawl is deliberately never triggered here).
 func (c *client) checkAdminDocumentUpload() error {
 	const marker = "E2E-CHECK-DOCUMENT-UPLOAD-MARKER"
-	job, err := c.uploadDocumentJob("e2e-check.txt", "text/plain", []byte(marker), true)
+	job, err := c.uploadDocumentJob("e2e-check.txt", contentTypeText, []byte(marker), true)
 	if err != nil {
 		return err
 	}
-	defer c.deleteRequest("/admin/api/document-jobs/" + job.ID)
+	defer c.deleteRequest(pathAdminDocumentJobs + job.ID)
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		var got documentJobResponse
-		status, err := c.getJSON("/admin/api/document-jobs/"+job.ID, &got)
+		status, err := c.getJSON(pathAdminDocumentJobs+job.ID, &got)
 		if err != nil {
 			return err
 		}
@@ -2828,7 +2839,7 @@ func (c *client) checkAdminDocumentUpload() error {
 		return fmt.Errorf("expected the indexed text to round-trip exactly, got %q", doc.Text)
 	}
 
-	status, err = c.deleteRequest("/admin/api/document-jobs/" + job.ID)
+	status, err = c.deleteRequest(pathAdminDocumentJobs + job.ID)
 	if err != nil {
 		return err
 	}
@@ -2936,7 +2947,7 @@ func (c *client) checkChatPin() error {
 	_, err := c.postJSON(pathAccountChats, map[string]any{
 		"title":    "e2e-check",
 		"agent_id": "",
-		"history":  []map[string]string{{"role": "user", "content": "e2e-check smoke test"}},
+		"history":  []map[string]string{{"role": "user", "content": smokeTestMessage}},
 	}, &out)
 	if err != nil {
 		return err
@@ -2959,7 +2970,7 @@ func (c *client) checkChatRename() error {
 	_, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, map[string]any{
 		"title":    "e2e-check (renamed)",
 		"agent_id": "",
-		"history":  []map[string]string{{"role": "user", "content": "e2e-check smoke test"}},
+		"history":  []map[string]string{{"role": "user", "content": smokeTestMessage}},
 	}, &out)
 	if err != nil {
 		return err
@@ -3061,7 +3072,7 @@ func (c *client) checkFilesTool() error {
 		return skip(skipNoPinnedChat)
 	}
 	const marker = "E2E-CHECK-MARKER-4f8a1c"
-	if _, err := c.uploadFile(c.testChatID, "e2e-check.txt", "text/plain", []byte("the secret word is "+marker)); err != nil {
+	if _, err := c.uploadFile(c.testChatID, "e2e-check.txt", contentTypeText, []byte("the secret word is "+marker)); err != nil {
 		return err
 	}
 	out, err := c.chatOnce(
@@ -3082,32 +3093,6 @@ func (c *client) checkFilesTool() error {
 	return nil
 }
 
-// minimalPDF returns a tiny, valid one-page PDF whose only content is text.
-func minimalPDF(text string) []byte {
-	stream := fmt.Sprintf("BT /F1 12 Tf 50 750 Td (%s) Tj ET", text)
-	objs := []string{
-		"<</Type/Catalog/Pages 2 0 R>>",
-		"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
-		fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(stream), stream),
-		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
-	}
-	var b bytes.Buffer
-	b.WriteString("%PDF-1.4\n")
-	offsets := make([]int, 0, len(objs))
-	for i, o := range objs {
-		offsets = append(offsets, b.Len())
-		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
-	}
-	xref := b.Len()
-	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
-	for _, off := range offsets {
-		fmt.Fprintf(&b, "%010d 00000 n \n", off)
-	}
-	fmt.Fprintf(&b, "trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF", len(objs)+1, xref)
-	return b.Bytes()
-}
-
 // checkBinaryFileViaSandbox proves a binary file (a PDF) is processed with
 // run_python's file_ids and never read into the chat: run_python must be
 // called, no base64-reading tool may be, and the answer must contain a
@@ -3119,11 +3104,11 @@ func (c *client) checkBinaryFileViaSandbox() error {
 		return skip(skipNoPinnedChat)
 	}
 	const marker = "PDFMARKER7c1e9"
-	up, err := c.uploadFile(c.testChatID, "e2e-check.pdf", "application/pdf", minimalPDF("The secret code is "+marker))
+	up, err := c.uploadFile(c.testChatID, "e2e-check.pdf", contentTypePDF, buildMinimalPDF("The secret code is "+marker))
 	if err != nil {
 		return err
 	}
-	defer c.deleteRequest(pathAccountFiles + "/" + up.ID)
+	defer c.deleteRequest(pathAccountFilePrefix + up.ID)
 	out, err := c.chatOnce(
 		"Summarize the attached PDF, e2e-check.pdf, and quote its secret code exactly.",
 		chatOptions{chatID: c.testChatID})
@@ -3183,7 +3168,7 @@ func (c *client) checkWriteFileProducesFile(prompt, filename string) error {
 		}
 	}
 	if createdID != "" {
-		defer c.deleteRequest("/account/api/files/" + createdID)
+		defer c.deleteRequest(pathAccountFilePrefix + createdID)
 	}
 	if createdID == "" {
 		return fmt.Errorf("expected a file named %q to exist after write_file, got %+v", filename, list)
@@ -3373,7 +3358,7 @@ func (c *client) checkVisionServerFunctionality() error {
 	var out pinnedChatResponse
 	if _, err := c.postJSON(pathAccountChats, map[string]any{
 		"title": "e2e-check-mcp-functionality", "agent_id": "",
-		"history": []map[string]string{{"role": "user", "content": "e2e-check smoke test"}},
+		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
 	}, &out); err != nil {
 		return err
 	}
@@ -3388,7 +3373,7 @@ func (c *client) checkVisionServerFunctionality() error {
 
 	return c.checkVisionTool("vision_similarity", "e2e-check-mcp-functionality.png",
 		"Use vision_similarity to find pages related to the image named e2e-check-mcp-functionality.png, and tell me what you find.",
-		"Similarity search", "", 2)
+		similaritySearch, "", 2)
 }
 
 // checkImageVision exercises cmd/mcp-vision's vision_similarity tool end
@@ -3397,7 +3382,7 @@ func (c *client) checkVisionServerFunctionality() error {
 func (c *client) checkImageVision() error {
 	return c.checkVisionTool("vision_similarity", "e2e-check.png",
 		"Use vision_similarity to find pages related to the image named e2e-check.png, and tell me what you find.",
-		"Similarity search", "", 0)
+		similaritySearch, "", 0)
 }
 
 // checkVisionCaption exercises cmd/mcp-vision's OTHER tool,
@@ -3430,7 +3415,7 @@ const testVisionImageURL = "https://httpbin.org/image/png"
 func (c *client) checkImageVisionByURL() error {
 	return c.checkVisionTool("vision_similarity", "",
 		fmt.Sprintf("Use vision_similarity with image_url set to %s (not file_id -- there is no attached file) to find pages related to it, and tell me what you find.", testVisionImageURL),
-		"Similarity search", testVisionImageURL, 0)
+		similaritySearch, testVisionImageURL, 0)
 }
 
 // checkVisionCaptionByURL is checkVisionCaption's image_url counterpart --
@@ -3512,7 +3497,7 @@ func (c *client) checkAccountMCPServerCRUD() error {
 		ID string `json:"id"`
 	}
 	if _, err := c.postJSON(pathAccountMCPServers, map[string]any{
-		"name": scratchName, "transport": "http", "base_url": "http://127.0.0.1:1", "enabled": false,
+		"name": scratchName, "transport": "http", "base_url": unreachableBaseURL, "enabled": false,
 	}, &created); err != nil {
 		return err
 	}

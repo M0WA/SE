@@ -217,11 +217,11 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files
 			"the program shells out to."
 		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, dockersandbox.Python, args.Code, args.Packages, args.SystemPackages, args.FileIDs, network)
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network})
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, dockersandbox.Go, args.Code, args.Packages, args.SystemPackages, args.FileIDs, network)
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network})
 			})
 		return server
 	}
@@ -233,37 +233,48 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files
 			"throwaway module before running, if the standard library alone isn't enough."
 		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, dockersandbox.Python, args.Code, args.Packages, nil, args.FileIDs, network)
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network})
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, dockersandbox.Go, args.Code, args.Packages, nil, args.FileIDs, network)
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network})
 			})
 		return server
 	}
 
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			return runInSandbox(ctx, runner, files, dockersandbox.Python, args.Code, nil, nil, args.FileIDs, network)
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			return runInSandbox(ctx, runner, files, dockersandbox.Go, args.Code, nil, nil, args.FileIDs, network)
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network})
 		})
 
 	return server
+}
+
+// sandboxRequest bundles everything runInSandbox needs about one call, so
+// the shared body takes one request value instead of a long parameter list.
+type sandboxRequest struct {
+	lang           dockersandbox.Language
+	code           string
+	packages       []string
+	systemPackages []string
+	fileIDs        []string
+	network        bool
 }
 
 // runInSandbox is the shared body behind both tools -- only the language
 // differs. IsError is reserved for a genuine infrastructure failure; the
 // sandboxed code exiting non-zero or timing out is ordinary information
 // the model should see, not a tool-call failure.
-func runInSandbox(ctx context.Context, runner *dockersandbox.Runner, files *filesClient, lang dockersandbox.Language, code string, packages, systemPackages, fileIDs []string, network bool) (*mcp.CallToolResult, any, error) {
-	inputFiles, err := resolveFiles(ctx, files, fileIDs)
+func runInSandbox(ctx context.Context, runner *dockersandbox.Runner, files *filesClient, req sandboxRequest) (*mcp.CallToolResult, any, error) {
+	inputFiles, err := resolveFiles(ctx, files, req.fileIDs)
 	if err != nil {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
 	}
-	res, err := runner.Run(ctx, dockersandbox.RunOptions{Language: lang, Code: code, Packages: packages, SystemPackages: systemPackages, Network: network, Files: inputFiles})
+	res, err := runner.Run(ctx, dockersandbox.RunOptions{Language: req.lang, Code: req.code, Packages: req.packages, SystemPackages: req.systemPackages, Network: req.network, Files: inputFiles})
 	if err != nil {
 		return &mcp.CallToolResult{
 			IsError: true,

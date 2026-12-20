@@ -77,7 +77,7 @@ uploadForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const file = uploadFileInput.files[0];
   if (!file) return;
-  const isImage = file.type && file.type.startsWith('image/');
+  const isImage = file.type?.startsWith('image/');
   setButtonLoading(uploadSubmitBtn, true, isImage ? 'Indexing…' : 'Uploading…');
   uploadStatusEl.textContent = '';
   try {
@@ -92,9 +92,11 @@ uploadForm.addEventListener('submit', async (e) => {
     // admin_document_jobs.go's own design notes), so job.status is
     // already its final done/failed by the time this resolves; text
     // still queues and indexes in the background as before.
-    uploadStatusEl.textContent = isImage
-      ? (job.status === 'failed' ? 'Indexing failed: ' + (job.error || 'unknown error') : 'Indexed.')
-      : 'Uploaded -- indexing in the background.';
+    let statusText = 'Uploaded -- indexing in the background.';
+    if (isImage) {
+      statusText = job.status === 'failed' ? 'Indexing failed: ' + (job.error || 'unknown error') : 'Indexed.';
+    }
+    uploadStatusEl.textContent = statusText;
     await loadJobs();
   } catch (err) {
     uploadStatusEl.textContent = 'Could not upload: ' + err.message;
@@ -131,7 +133,7 @@ s3Form.addEventListener('submit', async (e) => {
 
 renderAdminNav();
 wireSignOut();
-loadJobs();
+void loadJobs();
 
 // Node test-runner export only; no-op in a browser <script> tag.
 if (typeof module !== 'undefined' && module.exports) {

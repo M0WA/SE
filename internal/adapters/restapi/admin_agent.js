@@ -68,7 +68,7 @@
     metaEl.hidden = true;
     deleteBtn.hidden = true;
     enabledEl.checked = true;
-    loadMCPServerOptions([]);
+    void loadMCPServerOptions([]);
     form.hidden = false;
   } else {
     deleteBtn.hidden = false;
@@ -84,7 +84,7 @@
     systemPromptEl.value = a.system_prompt || '';
     enabledEl.checked = a.enabled;
 
-    loadMCPServerOptions(a.mcp_server_ids || []);
+    void loadMCPServerOptions(a.mcp_server_ids || []);
     form.hidden = false;
   }
 
@@ -143,7 +143,7 @@
 
   renderAdminNav();
   wireSignOut();
-  load();
+  void load();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {
