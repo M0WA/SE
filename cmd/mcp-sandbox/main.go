@@ -315,7 +315,7 @@ var errNoToken = fmt.Errorf("no signed-in user for this chat turn -- file_ids is
 
 // filesClient is a thin, read-only HTTP client for search-server's GET
 // /account/api/files/{id} -- the same authenticated call cmd/mcp-files'
-// read_file/read_file_base64 make (see this package's own doc comment for
+// read_file makes (see this package's own doc comment for
 // why this isn't a shared package with that one: a small, independently
 // readable duplicate of a ~15-line helper, not worth the coupling).
 type filesClient struct {

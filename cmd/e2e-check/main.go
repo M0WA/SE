@@ -211,6 +211,7 @@ func main() {
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
 			{"mcp-files tool (attach + read)", c.checkFilesTool},
+			{"binary file (PDF) processed via run_python file_ids", c.checkBinaryFileViaSandbox},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"mcp-files tool: write_file", c.checkWriteFile},
 			{"mcp-files tool: write_file with a large generated document (CV/resume)", c.checkWriteFileLargeGeneratedContent},
@@ -2197,7 +2198,7 @@ func (c *client) buildMCPConnectivityChecks() []check {
 				}
 				// cmd/mcp-vision's own tools (vision_similarity/vision_caption)
 				// always require a real, previously attached image's file_id --
-				// unlike mcp-files' read_file_base64/list_files, there's no
+				// unlike mcp-files' list_files, there's no
 				// zero-context call of its own this generic check (no attached
 				// file, no specific agent/prompt) could ever reasonably trigger.
 				// So this attaches a real generated image itself (via
@@ -3081,6 +3082,75 @@ func (c *client) checkFilesTool() error {
 	return nil
 }
 
+// minimalPDF returns a tiny, valid one-page PDF whose only content is text.
+func minimalPDF(text string) []byte {
+	stream := fmt.Sprintf("BT /F1 12 Tf 50 750 Td (%s) Tj ET", text)
+	objs := []string{
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+		fmt.Sprintf("<</Length %d>>\nstream\n%s\nendstream", len(stream), stream),
+		"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+	}
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objs))
+	for i, o := range objs {
+		offsets = append(offsets, b.Len())
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, o)
+	}
+	xref := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&b, "trailer<</Size %d/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF", len(objs)+1, xref)
+	return b.Bytes()
+}
+
+// checkBinaryFileViaSandbox proves a binary file (a PDF) is processed with
+// run_python's file_ids and never read into the chat: run_python must be
+// called, no base64-reading tool may be, and the answer must contain a
+// marker only the PDF's own text holds. Needs the sandbox MCP server with
+// -network (the model installs a PDF library) -- skipped when no
+// run_python call happens because the sandbox is not configured.
+func (c *client) checkBinaryFileViaSandbox() error {
+	if c.testChatID == "" {
+		return skip(skipNoPinnedChat)
+	}
+	const marker = "PDFMARKER7c1e9"
+	up, err := c.uploadFile(c.testChatID, "e2e-check.pdf", "application/pdf", minimalPDF("The secret code is "+marker))
+	if err != nil {
+		return err
+	}
+	defer c.deleteRequest(pathAccountFiles + "/" + up.ID)
+	out, err := c.chatOnce(
+		"Summarize the attached PDF, e2e-check.pdf, and quote its secret code exactly.",
+		chatOptions{chatID: c.testChatID})
+	if err != nil {
+		return err
+	}
+	ranPython := false
+	for _, tr := range out.ToolResults {
+		if strings.Contains(tr.ToolName, "base64") {
+			return fmt.Errorf("a binary file must never be read into the chat, but %s was called", tr.ToolName)
+		}
+		if tr.ToolName == "run_python" {
+			ranPython = true
+		}
+	}
+	if !ranPython {
+		return skip("run_python was not called -- the sandbox MCP server is probably not configured on this deployment")
+	}
+	if err := checkNoToolErrors(out); err != nil {
+		return err
+	}
+	if !strings.Contains(out.Answer, marker) {
+		return fmt.Errorf("expected the answer to contain the PDF's secret code %q, got %q", marker, truncate([]byte(out.Answer), 400))
+	}
+	return nil
+}
+
 // checkWriteFileProducesFile drives one chat turn expected to call
 // write_file, then confirms via the real REST listing (not just the
 // model's own say-so) that a file named exactly filename actually exists
@@ -3122,7 +3192,7 @@ func (c *client) checkWriteFileProducesFile(prompt, filename string) error {
 }
 
 // checkWriteFile proves mcp-files' write_file tool -- distinct from
-// list_files/read_file/read_file_base64, all exercised by checkFilesTool
+// list_files/read_file, both exercised by checkFilesTool
 // above, and previously the one tool on this server with zero coverage
 // anywhere in this suite. Asks for a specific, checkable filename and
 // content.
