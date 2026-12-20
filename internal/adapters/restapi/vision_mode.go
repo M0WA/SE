@@ -150,12 +150,10 @@ func (h *Handler) handleVisionModeSwitch(w http.ResponseWriter, r *http.Request)
 // visionGenerateRequest is POST /vision/api/generate's body. ChatID, when
 // given, is a signed-in account's own already-pinned chat (same
 // convention as /chat's own chat_id) -- once the job finishes, the
-// resulting video is saved into that chat's files, so it shows up in
-// the account's existing file list rather than only being reachable
-// through a job id a browser tab happened to still hold. Left empty
-// (e.g. an unpinned/session-only tab), that save step is simply
-// skipped -- same "files require a pinned chat" rule as everywhere else
-// files are involved. Every field but Prompt/ChatID is optional -- left
+// resulting video is saved into that chat's files. Left empty (vision
+// mode has no pinned chat, nor does an unpinned/session-only tab), the
+// video is still saved into the account's files, just not attached to
+// any chat. Every field but Prompt/ChatID is optional -- left
 // unset, cmd/gpu-control falls back to its own defaults (matching this
 // feature's original fixed values) -- but when given, is validated
 // against the exact same whitelist/bounds cmd/gpu-control itself

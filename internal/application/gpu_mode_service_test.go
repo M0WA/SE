@@ -492,10 +492,12 @@ func TestGPUModeService_GenerateResult_SavesGeneratedFileOnce(t *testing.T) {
 	}
 }
 
-func TestGPUModeService_GenerateResult_SkipsSaveWhenChatIDEmpty(t *testing.T) {
+func TestGPUModeService_GenerateResult_SavesUnattachedWhenChatIDEmpty(t *testing.T) {
 	controller := &fakeGPUModeController{
 		generateJobID:  "abc-123",
 		generateResult: domain.GPUGenerateResult{Status: "done", ViewURL: "/gpu/api/view?filename=out.mp4"},
+		viewContent:    "video/mp4",
+		viewBody:       io.NopCloser(strings.NewReader("video-bytes")),
 	}
 	files := &fakeFileStore{}
 	s := newTestGPUModeServiceWithFiles(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, controller, files)
@@ -508,11 +510,11 @@ func TestGPUModeService_GenerateResult_SkipsSaveWhenChatIDEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateResult: %v", err)
 	}
-	if result.FileID != "" {
-		t.Fatalf("expected an empty FileID with no chat id, got %q", result.FileID)
+	if result.FileID == "" {
+		t.Fatal("expected a FileID even with no chat id")
 	}
-	if len(files.saved) != 0 {
-		t.Fatalf("expected no saved file, got %d", len(files.saved))
+	if len(files.saved) != 1 || files.saved[0].OwnerUserID != "user1" || files.saved[0].ChatID != "" {
+		t.Fatalf("expected one unattached saved file owned by user1, got %+v", files.saved)
 	}
 }
 
