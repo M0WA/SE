@@ -61,7 +61,11 @@ engines:
   - name: searxng-site
     engine: json_engine
     shortcut: sx
-    disabled: false
+    # Off until a reachable upstream that allows format=json for this host is
+    # configured (set search_url below to it, then flip this to false): the
+    # last two candidates tried were unusable -- searxng.site timed out at the
+    # network level and search.utilibre.org answered 429 to every request.
+    disabled: true
     categories: general
     search_url: "https://searxng.site/search?q={query}&format=json"
     results_query: results
