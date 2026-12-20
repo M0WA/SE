@@ -174,7 +174,7 @@ func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
 var errNoToken = fmt.Errorf("no signed-in user for this chat turn -- vision tools are only available when a regular user account is signed in")
 
 // filesClient reads an attached image's bytes back from search-server's
-// /account/api/files/{id} -- the same call mcp-files' read_file_base64
+// /account/api/files/{id} -- the same call mcp-files' read_file
 // makes, duplicated here rather than shared across binaries (each
 // first-party MCP server is a fully independent, separately-built
 // command, per this codebase's convention).

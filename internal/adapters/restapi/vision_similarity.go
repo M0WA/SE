@@ -27,8 +27,8 @@ type visionSimilarityRequest struct {
 	// Provider names an EmbeddingHTTPEndpoint.ID -- must support
 	// ports.ImageEmbedder and have ANN enabled for meaningful results.
 	Provider string `json:"provider"`
-	// Base64/MimeType describe the image to embed and search with, same
-	// shape mcp-files' read_file_base64 tool already hands the model.
+	// Base64/MimeType describe the image to embed and search with, produced by mcp-vision
+	// itself from the attached file's bytes (never passed through the chat model).
 	Base64   string `json:"base64"`
 	MimeType string `json:"mime_type"`
 	// Limit bounds how many matches are returned; <=0 uses

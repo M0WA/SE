@@ -1,13 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -130,10 +128,9 @@ func TestReadFileTool_Success(t *testing.T) {
 	}
 }
 
-// TestReadFileTools_EmptyFileIDIsToolError covers read_file and
-// read_file_base64 together -- both reject an empty file_id the same way.
+// TestReadFileTools_EmptyFileIDIsToolError covers read_file's empty file_id.
 func TestReadFileTools_EmptyFileIDIsToolError(t *testing.T) {
-	for _, tool := range []string{"read_file", "read_file_base64"} {
+	for _, tool := range []string{"read_file"} {
 		t.Run(tool, func(t *testing.T) {
 			cs := connectedTestServer(t, testClient("http://127.0.0.1:0", "tok-123"))
 			result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
@@ -165,81 +162,47 @@ func TestReadFileTool_BinaryContentIsToolError(t *testing.T) {
 	if !result.IsError {
 		t.Fatal("expected an error result for non-UTF8 binary content")
 	}
+	if msg := textContent(t, result); !strings.Contains(msg, "run_python") || !strings.Contains(msg, "file_ids") {
+		t.Errorf("expected the error to steer the model to run_python/file_ids, got %q", msg)
+	}
 }
 
-// TestReadFileBase64Tool_Success proves read_file_base64 returns binary
-// content read_file itself would refuse, base64-encoded, along with the
-// filename/content type from the server's own response headers.
-func TestReadFileBase64Tool_Success(t *testing.T) {
-	raw := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/account/api/files/f1" {
-			t.Errorf("unexpected path: %s", r.URL.Path)
+// TestNoBinaryReadTool proves no tool hands a file's raw bytes to the model:
+// binary files must be processed in the sandbox via run_python/run_go's
+// file_ids, never placed into the chat context.
+func TestNoBinaryReadTool(t *testing.T) {
+	cs := connectedTestServer(t, testClient("http://127.0.0.1:0", "tok-123"))
+	var names []string
+	for tool, err := range cs.Tools(context.Background(), nil) {
+		if err != nil {
+			t.Fatalf("listing tools: %v", err)
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
-		w.Header().Set("Content-Disposition", `attachment; filename="photo.jpg"`)
-		w.Write(raw)
-	}))
-	defer srv.Close()
-
-	cs := connectedTestServer(t, testClient(srv.URL, "tok-123"))
-	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "read_file_base64", Arguments: map[string]any{"file_id": "f1"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		names = append(names, tool.Name)
 	}
-	if result.IsError {
-		t.Fatalf("expected success, got error result: %s", textContent(t, result))
+	for _, n := range names {
+		if strings.Contains(n, "base64") {
+			t.Errorf("unexpected binary-reading tool %q: binary files must go through run_python file_ids", n)
+		}
 	}
-	var got readFileBase64Result
-	if err := json.Unmarshal([]byte(textContent(t, result)), &got); err != nil {
-		t.Fatalf("decoding tool result: %v", err)
+	want := map[string]bool{"list_files": true, "read_file": true, "write_file": true}
+	if len(names) != len(want) {
+		t.Fatalf("expected exactly %v, got %v", want, names)
 	}
-	if got.Filename != "photo.jpg" || got.ContentType != "image/jpeg" || got.Size != len(raw) {
-		t.Errorf("unexpected metadata: %+v", got)
-	}
-	decoded, err := base64.StdEncoding.DecodeString(got.Base64)
-	if err != nil {
-		t.Fatalf("decoding base64: %v", err)
-	}
-	if !bytes.Equal(decoded, raw) {
-		t.Errorf("expected decoded base64 to round-trip the raw bytes, got %v, want %v", decoded, raw)
+	for _, n := range names {
+		if !want[n] {
+			t.Errorf("unexpected tool %q", n)
+		}
 	}
 }
 
-// TestReadFileBase64Tool_TooLargeIsToolError proves a file over
-// maxBase64ReadableBytes is refused with a clear error rather than
-// silently truncated (unlike read_file's own truncate-then-check-utf8
-// behavior -- truncating base64-meaningful binary mid-stream would just
-// produce corrupt, useless data).
-func TestReadFileBase64Tool_TooLargeIsToolError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write(make([]byte, maxBase64ReadableBytes+1))
-	}))
-	defer srv.Close()
-
-	cs := connectedTestServer(t, testClient(srv.URL, "tok-123"))
-	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "read_file_base64", Arguments: map[string]any{"file_id": "f1"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !result.IsError {
-		t.Fatal("expected an error result for a too-large file")
-	}
-}
-
-// TestReadFileTools_NotFoundIsToolError covers read_file and
-// read_file_base64 together -- both surface a 404 as a tool error.
+// TestReadFileTools_NotFoundIsToolError covers read_file surfacing a 404 as a tool error.
 func TestReadFileTools_NotFoundIsToolError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "file not found", http.StatusNotFound)
 	}))
 	defer srv.Close()
 
-	for _, tool := range []string{"read_file", "read_file_base64"} {
+	for _, tool := range []string{"read_file"} {
 		t.Run(tool, func(t *testing.T) {
 			cs := connectedTestServer(t, testClient(srv.URL, "tok-123"))
 			result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{

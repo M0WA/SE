@@ -1,6 +1,10 @@
 // Command mcp-files is a first-party MCP server exposing "list_files"/
-// "read_file"/"read_file_base64"/"write_file", letting the chat model
-// inspect a signed-in user's uploaded files and produce new ones. Spawned
+// "read_file"/"write_file", letting the chat model inspect a signed-in
+// user's uploaded text files and produce new ones. A binary file (a PDF, an
+// image, an office document) is deliberately never returned to the model --
+// its bytes would land in the chat context, far larger than the context
+// window -- so it is processed with mcp-sandbox's run_python/run_go
+// "file_ids" argument instead, which reads the file inside the sandbox. Spawned
 // as a stdio subprocess by internal/adapters/mcpclient, same model as
 // cmd/mcp-web/cmd/mcp-datetime/cmd/mcp-sandbox -- not a systemd service.
 //
@@ -15,13 +19,10 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"mime"
 	"mime/multipart"
 	"net/http"
 	"strings"
@@ -43,24 +44,8 @@ const callTimeout = 20 * time.Second
 // to the chat completion call.
 const maxReadableBytes = 256 * 1024
 
-// maxBase64ReadableBytes caps a binary file's raw size for
-// read_file_base64 -- far smaller than maxReadableBytes, since this
-// content is embedded in a run_python/run_go call's code argument, where
-// base64 inflates it by a third and every byte becomes real tokens. 300KB
-// raw covers a compressed screenshot without blowing a context budget.
-const maxBase64ReadableBytes = 300 * 1024
-
 type readFileArgs struct {
 	FileID string `json:"file_id" jsonschema:"the id of the file to read, from list_files"`
-}
-
-// readFileBase64Result is read_file_base64's wire shape -- a small,
-// self-describing JSON object so the model can read content_type/size.
-type readFileBase64Result struct {
-	Filename    string `json:"filename"`
-	ContentType string `json:"content_type"`
-	Size        int    `json:"size"`
-	Base64      string `json:"base64"`
 }
 
 type writeFileArgs struct {
@@ -105,23 +90,11 @@ func newServer(c *client) *mcp.Server {
 		Name: "read_file",
 		Description: "Read one of the current user's files (by id, from list_files) as text. Only works for " +
 			"text-like content (source code, CSV, JSON, logs, plain text, etc.) -- a binary file (an image, a " +
-			"PDF, a compiled binary) is reported as unreadable rather than returned as raw bytes.",
+			"PDF, an office document, a compiled binary) is reported as unreadable rather than returned as raw bytes -- " +
+			"process a binary file with run_python/run_go, passing its id in file_ids (the file is then readable " +
+			"inside the sandbox under its real filename).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args readFileArgs) (*mcp.CallToolResult, any, error) {
 		return toolResult(c.readFile(ctx, args.FileID))
-	})
-
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "read_file_base64",
-		Description: "Read one of the current user's files (by id, from list_files) as base64-encoded raw " +
-			"bytes -- the way to actually get at a BINARY file's content (an image, a PDF), unlike read_file " +
-			"which refuses one. Returns the filename, content type, size, and the base64 data itself. Meant " +
-			"to be decoded inside a run_python/run_go sandbox call (e.g. base64.b64decode(...) in Python) for " +
-			"further processing -- there is no other way for sandboxed code to see a file's bytes, since the " +
-			"sandbox has no access to this account's files on its own. Limited to smaller files (see the " +
-			"error if one is too large) since every byte becomes real tokens once base64-encoded into this " +
-			"result.",
-	}, func(ctx context.Context, req *mcp.CallToolRequest, args readFileArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.readFileBase64(ctx, args.FileID))
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -214,48 +187,9 @@ func (c *client) readFile(ctx context.Context, fileID string) (string, error) {
 		body = body[:maxReadableBytes]
 	}
 	if !utf8.Valid(body) {
-		return "", fmt.Errorf("this file is not text (binary content) -- read_file can only return text-like files")
+		return "", fmt.Errorf("this file is not text (binary content) -- read_file can only return text-like files. Never put a binary file's bytes into the chat: process it with run_python/run_go and pass this file's id in file_ids (it is then readable inside the sandbox under its real filename)")
 	}
 	return string(body), nil
-}
-
-func (c *client) readFileBase64(ctx context.Context, fileID string) (string, error) {
-	if fileID == "" {
-		return "", fmt.Errorf("file_id must not be empty")
-	}
-	resp, err := c.do(ctx, http.MethodGet, "/account/api/files/"+fileID, nil, "")
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBase64ReadableBytes+1))
-	if err != nil {
-		return "", fmt.Errorf("reading response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("reading file: server returned %d: %s", resp.StatusCode, body)
-	}
-	if len(body) > maxBase64ReadableBytes {
-		return "", fmt.Errorf("file is larger than %d bytes -- too large to return as base64 (every byte becomes real tokens once encoded); upload a smaller/resized copy instead", maxBase64ReadableBytes)
-	}
-	filename := fileID
-	if _, params, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
-		if fn, ok := params["filename"]; ok {
-			filename = fn
-		}
-	}
-	out, err := json.Marshal(readFileBase64Result{
-		Filename:    filename,
-		ContentType: resp.Header.Get("Content-Type"),
-		Size:        len(body),
-		Base64:      base64.StdEncoding.EncodeToString(body),
-	})
-	if err != nil {
-		// json.Marshal on this plain struct cannot actually fail -- handled
-		// anyway rather than silently swallowed.
-		return "", fmt.Errorf("encoding result: %w", err)
-	}
-	return string(out), nil
 }
 
 func (c *client) writeFile(ctx context.Context, filename, content string) (string, error) {
