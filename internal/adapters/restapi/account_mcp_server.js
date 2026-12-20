@@ -157,7 +157,7 @@
     }
   });
 
-  load();
+  void load();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {

@@ -180,7 +180,7 @@
       allJobs = jobs;
       renderJobs(jobs);
       if (selectedJobID && jobs.some((j) => j.id === selectedJobID && ACTIVE_STATUSES.has(j.status))) {
-        loadJobDetail(selectedJobID);
+        void loadJobDetail(selectedJobID);
       }
       if (jobs.some((j) => ACTIVE_STATUSES.has(j.status)) || Date.now() < awaitingNewJobUntil) {
         scheduleNextPoll();
@@ -194,7 +194,7 @@
     if (pollTimer) return;
     pollTimer = setTimeout(() => {
       pollTimer = null;
-      loadJobs();
+      void loadJobs();
     }, 1500);
   }
 
@@ -564,9 +564,9 @@
 
   renderAdminNav();
   wireSignOut();
-  loadCrawls();
-  loadJobs();
-  loadDocumentJobs();
+  void loadCrawls();
+  void loadJobs();
+  void loadDocumentJobs();
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {

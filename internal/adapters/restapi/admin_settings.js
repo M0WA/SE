@@ -177,7 +177,7 @@
     // Unlike the fields above, 0 here is real and meaningful (title blending disabled -- see
     // admin.go), so it's assigned directly, not falling back to '' on falsy.
     embeddingTitleWeightEl.value = s.operational.embedding_title_weight;
-    loadEmbeddingSearchWeights(s.operational.embedding_search_weights);
+    void loadEmbeddingSearchWeights(s.operational.embedding_search_weights);
     maxDocumentVersionsEl.value = s.operational.max_document_versions;
     dbMaxOpenConnsEl.value = s.operational.db_max_open_conns;
     dbMaxIdleConnsEl.value = s.operational.db_max_idle_conns;
@@ -320,8 +320,8 @@
 
   renderAdminNav();
   wireSignOut();
-  loadSettings();
-  loadOverrides();
+  void loadSettings();
+  void loadOverrides();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {

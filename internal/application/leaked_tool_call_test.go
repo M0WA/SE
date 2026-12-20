@@ -227,8 +227,8 @@ func TestCompleteDetectingLeakedToolCalls_NoLeakReturnsFirstResponseUnchanged(t 
 
 func TestCompleteDetectingLeakedToolCalls_LeakDetectedRetriesWithNudge(t *testing.T) {
 	leaked := plainMessage(`<tool_call>` + "\n" + `{"name": "write_file", "arguments": {"filename": "a.txt"}}` + "\n" + `</tool_call>`)
-	real := toolCallMessage("call_1", "write_file", argsJSON("filename", "a.txt"))
-	completer := &fakeLeakDetectionCompleter{responses: []domain.ChatMessage{leaked, real}, errAt: -1}
+	realCall := toolCallMessage("call_1", "write_file", argsJSON("filename", "a.txt"))
+	completer := &fakeLeakDetectionCompleter{responses: []domain.ChatMessage{leaked, realCall}, errAt: -1}
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "write a file"}}
@@ -258,8 +258,8 @@ func TestCompleteDetectingLeakedToolCalls_LeakDetectedRetriesWithNudge(t *testin
 // sample, so the loop must be able to try more than once.
 func TestCompleteDetectingLeakedToolCalls_SecondRetrySucceeds(t *testing.T) {
 	leaked := plainMessage(`<tool_call>` + "\n" + `{"name": "write_file", "arguments": {"filename": "a.txt"}}` + "\n" + `</tool_call>`)
-	real := toolCallMessage("call_1", "write_file", argsJSON("filename", "a.txt"))
-	completer := &fakeLeakDetectionCompleter{responses: []domain.ChatMessage{leaked, leaked, real}, errAt: -1}
+	realCall := toolCallMessage("call_1", "write_file", argsJSON("filename", "a.txt"))
+	completer := &fakeLeakDetectionCompleter{responses: []domain.ChatMessage{leaked, leaked, realCall}, errAt: -1}
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "write a file"}}

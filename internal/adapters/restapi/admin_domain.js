@@ -290,7 +290,7 @@
 
   renderAdminNav();
   wireSignOut();
-  load();
+  void load();
 
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {

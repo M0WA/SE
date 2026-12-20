@@ -45,7 +45,7 @@
 
   renderAdminNav();
   wireSignOut();
-  loadAgents();
+  void loadAgents();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {

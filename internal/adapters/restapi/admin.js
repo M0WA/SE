@@ -395,7 +395,7 @@ function buildVocabTable(terms) {
         vocabSortDir = vocabDefaultDir(col.key);
       }
       vocabPage = 0;
-      loadVocabulary();
+      void loadVocabulary();
     };
     th.addEventListener('click', activate);
     th.addEventListener('keydown', (e) => {
@@ -488,7 +488,7 @@ function wireVocabularySearch() {
       const n = Number.parseInt(pageSizeEl.value, 10);
       vocabPageSize = (Number.isFinite(n) && n > 0) ? n : 20;
       vocabPage = 0;
-      loadVocabulary();
+      void loadVocabulary();
     });
   }
 
@@ -498,7 +498,7 @@ function wireVocabularySearch() {
     searchTimer = setTimeout(() => {
       vocabSearch = input.value.trim();
       vocabPage = 0;
-      loadVocabulary();
+      void loadVocabulary();
     }, 200);
   });
   form.addEventListener('submit', (e) => {
@@ -506,24 +506,24 @@ function wireVocabularySearch() {
     clearTimeout(searchTimer);
     vocabSearch = input.value.trim();
     vocabPage = 0;
-    loadVocabulary();
+    void loadVocabulary();
   });
 
   const prevBtn = document.getElementById('vocab-prev');
   const nextBtn = document.getElementById('vocab-next');
   if (prevBtn) {
     prevBtn.addEventListener('click', () => {
-      if (vocabPage > 0) { vocabPage--; loadVocabulary(); }
+      if (vocabPage > 0) { vocabPage--; void loadVocabulary(); }
     });
   }
   if (nextBtn) {
     nextBtn.addEventListener('click', () => {
       vocabPage++;
-      loadVocabulary();
+      void loadVocabulary();
     });
   }
 
-  loadVocabulary();
+  void loadVocabulary();
 }
 
 // pollWhileInProgress is the shared "re-fetch every 2s while a job runs, stop once it isn't" pattern

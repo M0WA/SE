@@ -81,7 +81,7 @@ func (f *fakeUserMCPServerStore) CreateUserMCPServer(ctx context.Context, userID
 func (f *fakeUserMCPServerStore) UpdateUserMCPServer(ctx context.Context, userID string, s domain.MCPServer) error {
 	return nil
 }
-func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID string, id string) error {
+func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID, id string) error {
 	return nil
 }
 

@@ -49,7 +49,7 @@ func newSessionStore() *sessionStore {
 	return &sessionStore{sessions: make(map[string]sessionRecord)}
 }
 
-func (s *sessionStore) CreateSession(_ context.Context, token string, expiresAt time.Time, role string, userID string) error {
+func (s *sessionStore) CreateSession(_ context.Context, token string, expiresAt time.Time, role, userID string) error {
 	s.mu.Lock()
 	s.sessions[token] = sessionRecord{expiresAt: expiresAt, role: role, userID: userID}
 	s.mu.Unlock()
@@ -92,7 +92,7 @@ func randomToken() string {
 // authenticated session, admin included -- every session belongs to a real
 // domain.User row now. Every caller goes through this one function so a
 // request never looks up its session twice.
-func (h *Handler) sessionRoleFor(r *http.Request) (role string, userID string, ok bool) {
+func (h *Handler) sessionRoleFor(r *http.Request) (role, userID string, ok bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil {
 		return "", "", false
@@ -336,7 +336,7 @@ var dummyPasswordHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password-fo
 // otherwise) and the user's ID, or ok=false if nothing matched. Every
 // failure path does the same bcrypt work, so none is distinguishable by
 // response timing.
-func (h *Handler) authenticatedRole(ctx context.Context, user, pass string) (role string, userID string, ok bool) {
+func (h *Handler) authenticatedRole(ctx context.Context, user, pass string) (role, userID string, ok bool) {
 	if h.users == nil {
 		return "", "", false
 	}

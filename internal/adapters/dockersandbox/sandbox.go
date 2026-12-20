@@ -52,6 +52,9 @@ const (
 // admin-tunable.
 const maxOutputBytes = 64 * 1024
 
+// flagNetwork is the docker run flag selecting the container's network mode.
+const flagNetwork = "--network"
+
 // Limits is the resource ceiling applied to every sandboxed container a
 // Runner creates -- admin-configured once at process startup, never
 // per-call; the model supplies only the code, never the limits. A zero
@@ -278,6 +281,41 @@ func (r *Runner) dockerPath() string {
 	return r.dockerBin
 }
 
+// stageWorkdir prepares the sandbox working directory: makes it traversable by the container's
+// UID, writes the code file read-only, and writes each requested input file (under its base name
+// only) read-only. Split out of Run to keep that function's control flow readable.
+func stageWorkdir(dir, codeFilename string, opts RunOptions) error {
+	// os.MkdirTemp's default 0700 is unreachable from inside the container:
+	// --cap-drop ALL strips CAP_DAC_OVERRIDE, so even container root is
+	// subject to normal permission checks, and host root != our own UID.
+	// 0o755 makes the dir traversable by any UID; the code file's own
+	// 0o444 below is what actually keeps it read-only.
+	if err := os.Chmod(dir, 0o755); err != nil {
+		return fmt.Errorf("preparing sandbox workdir: %w", err)
+	}
+
+	codePath := filepath.Join(dir, codeFilename)
+	// 0o444: the code file is only ever read (mounted :ro below too, but
+	// this is defense in depth on the host side), never modified after write.
+	if err := os.WriteFile(codePath, []byte(opts.Code), 0o444); err != nil {
+		return fmt.Errorf("writing sandbox code: %w", err)
+	}
+
+	for name, data := range opts.Files {
+		// filepath.Base strips any directory component (e.g. "../../etc/passwd" -> "passwd"),
+		// so an input filename can never write outside dir -- the same defense-in-depth
+		// reasoning as codePath's own 0o444 above.
+		safeName := filepath.Base(name)
+		if safeName == "." || safeName == string(filepath.Separator) {
+			return fmt.Errorf("dockersandbox: invalid input filename %q", name)
+		}
+		if err := os.WriteFile(filepath.Join(dir, safeName), data, 0o444); err != nil {
+			return fmt.Errorf("writing sandbox input file %q: %w", safeName, err)
+		}
+	}
+	return nil
+}
+
 // Run executes opts.Code in a fresh, locked-down container and returns
 // its outcome. See the package doc comment for the confinement this
 // applies unconditionally (the Runner's own Limits, dropped capabilities,
@@ -298,33 +336,8 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 		return Result{}, fmt.Errorf("creating sandbox workdir: %w", err)
 	}
 	defer os.RemoveAll(dir)
-	// os.MkdirTemp's default 0700 is unreachable from inside the container:
-	// --cap-drop ALL strips CAP_DAC_OVERRIDE, so even container root is
-	// subject to normal permission checks, and host root != our own UID.
-	// 0o755 makes the dir traversable by any UID; the code file's own
-	// 0o444 below is what actually keeps it read-only.
-	if err := os.Chmod(dir, 0o755); err != nil {
-		return Result{}, fmt.Errorf("preparing sandbox workdir: %w", err)
-	}
-
-	codePath := filepath.Join(dir, cfg.filename)
-	// 0o444: the code file is only ever read (mounted :ro below too, but
-	// this is defense in depth on the host side), never modified after write.
-	if err := os.WriteFile(codePath, []byte(opts.Code), 0o444); err != nil {
-		return Result{}, fmt.Errorf("writing sandbox code: %w", err)
-	}
-
-	for name, data := range opts.Files {
-		// filepath.Base strips any directory component (e.g. "../../etc/passwd" -> "passwd"),
-		// so an input filename can never write outside dir -- the same defense-in-depth
-		// reasoning as codePath's own 0o444 above.
-		safeName := filepath.Base(name)
-		if safeName == "." || safeName == string(filepath.Separator) {
-			return Result{}, fmt.Errorf("dockersandbox: invalid input filename %q", name)
-		}
-		if err := os.WriteFile(filepath.Join(dir, safeName), data, 0o444); err != nil {
-			return Result{}, fmt.Errorf("writing sandbox input file %q: %w", safeName, err)
-		}
+	if err := stageWorkdir(dir, cfg.filename, opts); err != nil {
+		return Result{}, err
 	}
 
 	runCtx := ctx
@@ -391,9 +404,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	}
 	switch {
 	case !opts.Network:
-		args = append(args, "--network", "none")
+		args = append(args, flagNetwork, "none")
 	case r.limits.HostNetwork:
-		args = append(args, "--network", "host")
+		args = append(args, flagNetwork, "host")
 	}
 	// else: no --network flag at all, Docker's own default bridge network.
 	for _, d := range r.limits.DNS {
@@ -475,7 +488,7 @@ func (r *Runner) provisionImage(ctx context.Context, cfg languageConfig, package
 		"-e", "SE_SANDBOX_SYSTEM_PACKAGES=" + strings.Join(packages, "\n"),
 	}
 	if r.limits.HostNetwork {
-		args = append(args, "--network", "host")
+		args = append(args, flagNetwork, "host")
 	}
 	for _, d := range r.limits.DNS {
 		args = append(args, "--dns", d)

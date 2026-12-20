@@ -117,7 +117,7 @@
 
   renderAdminNav();
   wireSignOut();
-  showCurrentDefaults();
+  void showCurrentDefaults();
 
   // Node test-runner export only; no-op in a browser. Requiring this file still runs the bootstrap
   // calls above, as loading the real page would -- the test's fetch mock must tolerate that.
