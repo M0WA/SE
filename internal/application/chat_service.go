@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
@@ -343,7 +344,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		currentMessages = updatedFollowUp
 	}
 
-	answer := assistantMsg.Content
+	answer := trimAnswer(assistantMsg.Content)
 
 	// pendingToolCalls is true when the loop above exited with the model
 	// STILL requesting another tool call -- either maxHookFollowUpRounds
@@ -373,11 +374,21 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			Content: "No more tool calls are available for this turn. Answer the user's question directly now, using only the information already gathered above.",
 		})
 		if finalMsg, err := s.completer.Complete(ctx, endpoint, forceFinal, nil); err == nil {
-			answer = finalMsg.Content
+			answer = trimAnswer(finalMsg.Content)
 		}
 	}
 
 	return ChatResult{Answer: answer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, TokenUsage: tokenUsage}, nil
+}
+
+// trimAnswer drops the blank lines reasoning-parsed models (vLLM
+// --reasoning-parser) put around message.content: leading newlines only
+// (leading spaces can be meaningful, e.g. an indented markdown code block
+// or table on the first line) and all trailing whitespace. It runs where
+// the answer is taken so a whitespace-only reply counts as empty for the
+// force-final-answer fallback.
+func trimAnswer(s string) string {
+	return strings.TrimRight(strings.TrimLeft(s, "\r\n"), " \t\r\n")
 }
 
 // addVisionEnv adds cmd/mcp-vision's configuration to env, in place --

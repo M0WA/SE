@@ -17,7 +17,7 @@ type GPUModeSettings struct {
 	// admin deliberately turns it on, regardless of anything else here.
 	Enabled bool
 	// ControlBaseURL is the GPU-side control service's own base URL, e.g.
-	// http://10.7.226.11:8002 -- reached over the private LAN only, never
+	// http://10.7.226.30:8002 -- reached over the private LAN only, never
 	// the public internet (see netguard.ConfiguredEndpointURLAllowed).
 	ControlBaseURL string
 	// ControlAPIKey authenticates to the control service (sent as the

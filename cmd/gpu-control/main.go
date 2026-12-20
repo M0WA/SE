@@ -12,7 +12,7 @@
 // X-Internal-Token (GPU_CONTROL_TOKEN, generated once and stored in both
 // this host's /etc/searchengine/gpu-control.env and searchengine's own
 // admin-configured GPU mode settings). Binds the private-LAN interface
-// explicitly (GPU_CONTROL_LISTEN_ADDR, default 10.7.226.11:8002), never
+// explicitly (GPU_CONTROL_LISTEN_ADDR, default 10.7.226.30:8002), never
 // 0.0.0.0 -- see packaging/gpu-control/README.md for the full deployment
 // picture, including why no firewall change is needed.
 //
@@ -41,12 +41,18 @@ const (
 
 	defaultStateFile = "/var/lib/searchengine-gpu-control/state.json"
 
-	defaultListenAddr    = "10.7.226.11:8002"
+	defaultListenAddr    = "10.7.226.30:8002"
 	defaultSwitchTimeout = 300 * time.Second
 	defaultPollInterval  = 2 * time.Second
+	// defaultDeadGrace and deadPolls: waitReady aborts early once a target
+	// unit has been failed/inactive for deadPolls consecutive polls, but only
+	// after defaultDeadGrace since the start (a unit may briefly be
+	// activating).
+	defaultDeadGrace = 10 * time.Second
+	deadPolls        = 2
 
 	defaultComfyReadyURL = "http://127.0.0.1:8188/system_stats"
-	defaultVLLMReadyURL  = "http://10.7.226.11:8001/v1/models"
+	defaultVLLMReadyURL  = "http://10.7.226.30:8001/v1/models"
 )
 
 func main() {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ type fakeUnits struct {
 	startErr map[string]error
 	stopErr  map[string]error
 	active   map[string]bool
+	// states overrides State's answer per unit (default: "active" when
+	// active, else "inactive").
+	states map[string]string
 
 	started []string
 	stopped []string
@@ -31,7 +35,20 @@ func newFakeUnits() *fakeUnits {
 		startErr: map[string]error{},
 		stopErr:  map[string]error{},
 		active:   map[string]bool{},
+		states:   map[string]string{},
 	}
+}
+
+func (f *fakeUnits) State(_ context.Context, unit string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if st, ok := f.states[unit]; ok {
+		return st
+	}
+	if f.active[unit] {
+		return "active"
+	}
+	return "inactive"
 }
 
 func (f *fakeUnits) Start(_ context.Context, unit string) error {
@@ -483,6 +500,11 @@ func writeFakeSystemctl(t *testing.T) {
 for a in "$@"; do last="$a"; done
 if [ "$1" = "is-active" ]; then
   unit="$last"
+  if [ "$2" != "--quiet" ]; then
+    case ",$FAKE_SYSTEMCTL_ACTIVE," in *",$unit,"*) echo active; exit 0 ;; esac
+    case ",$FAKE_SYSTEMCTL_FAILED," in *",$unit,"*) echo failed; exit 3 ;; esac
+    echo inactive; exit 3
+  fi
   case ",$FAKE_SYSTEMCTL_ACTIVE," in
     *",$unit,"*) exit 0 ;;
     *) exit 3 ;;
@@ -524,6 +546,207 @@ func TestRealUnitRunner_StartStopIsActive(t *testing.T) {
 	}
 	if err := r.Stop(ctx, "vllm-chat.service"); err != nil {
 		t.Fatalf("expected Stop to succeed for vllm-chat.service, got %v", err)
+	}
+}
+
+func TestRealUnitRunner_State(t *testing.T) {
+	writeFakeSystemctl(t)
+	t.Setenv("FAKE_SYSTEMCTL_ACTIVE", "vllm-chat.service")
+	t.Setenv("FAKE_SYSTEMCTL_FAILED", "llama-chat.service")
+	r := realUnitRunner{}
+	ctx := context.Background()
+	for unit, want := range map[string]string{
+		"vllm-chat.service":  "active",
+		"llama-chat.service": "failed",
+		"comfyui.service":    "inactive",
+	} {
+		if got := r.State(ctx, unit); got != want {
+			t.Errorf("State(%s) = %q, want %q", unit, got, want)
+		}
+	}
+}
+
+func TestRealUnitRunner_State_SystemctlMissing(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	r := realUnitRunner{}
+	if got := r.State(context.Background(), "x.service"); got != "" {
+		t.Fatalf("State = %q, want empty when systemctl cannot run", got)
+	}
+}
+
+func TestUnitDead(t *testing.T) {
+	for state, want := range map[string]bool{
+		"failed": true, "inactive": true,
+		"deactivating": false, "active": false, "activating": false, "": false, "reloading": false,
+	} {
+		if got := unitDead(state); got != want {
+			t.Errorf("unitDead(%q) = %v, want %v", state, got, want)
+		}
+	}
+}
+
+func TestEffectiveDeadGrace(t *testing.T) {
+	c := &Controller{}
+	if got := c.effectiveDeadGrace(); got != defaultDeadGrace {
+		t.Fatalf("default = %v", got)
+	}
+	c.deadGrace = -1
+	if got := c.effectiveDeadGrace(); got != 0 {
+		t.Fatalf("negative = %v", got)
+	}
+	c.deadGrace = time.Second
+	if got := c.effectiveDeadGrace(); got != time.Second {
+		t.Fatalf("set = %v", got)
+	}
+}
+
+func waitReadyController(units *fakeUnits) *Controller {
+	c := newTestController(units, newFakeReady())
+	c.pollInterval = time.Millisecond
+	c.deadGrace = -1
+	c.switchTimeout = 5 * time.Second
+	return c
+}
+
+func TestWaitReady_FailsFastWhenUnitDead(t *testing.T) {
+	units := newFakeUnits()
+	units.states["u.service"] = "failed"
+	c := waitReadyController(units)
+	start := time.Now()
+	err := c.waitReady(context.Background(), "http://never", "", "u.service")
+	if err == nil || !strings.Contains(err.Error(), "u.service is failed") {
+		t.Fatalf("err = %v", err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatal("did not fail fast")
+	}
+}
+
+func TestWaitReady_ActivatingKeepsWaitingUntilTimeout(t *testing.T) {
+	units := newFakeUnits()
+	units.states["u.service"] = "activating"
+	c := waitReadyController(units)
+	c.switchTimeout = 30 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err := c.waitReady(ctx, "http://never", "", "u.service")
+	if err == nil || !strings.Contains(err.Error(), "not ready within") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitReady_GraceDelaysDeadCheck(t *testing.T) {
+	units := newFakeUnits()
+	units.states["u.service"] = "failed"
+	c := waitReadyController(units)
+	c.deadGrace = time.Hour
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	err := c.waitReady(ctx, "http://never", "", "u.service")
+	if err == nil || !strings.Contains(err.Error(), "not ready within") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestWaitReady_DeadCounterResetsOnRecovery(t *testing.T) {
+	units := newFakeUnits()
+	c := waitReadyController(units)
+	// Flip failed/activating on every State call: never 2 in a row.
+	flap := &flapUnits{fakeUnits: units}
+	c.units = flap
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	err := c.waitReady(ctx, "http://never", "", "u.service")
+	if err == nil || !strings.Contains(err.Error(), "not ready within") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// TestWaitReady_DeactivatingThenActivatingIsAlive proves a unit that stops
+// and auto-restarts (deactivating, deactivating, activating, then ready) is
+// never treated as dead.
+func TestWaitReady_DeactivatingThenActivatingIsAlive(t *testing.T) {
+	units := newFakeUnits()
+	c := waitReadyController(units)
+	seq := &seqUnits{fakeUnits: units, states: []string{"deactivating", "deactivating", "activating", "activating"}}
+	c.units = seq
+	ready := &countReady{after: 6}
+	c.ready = ready
+	if err := c.waitReady(context.Background(), "http://x", "", "u.service"); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	if seq.n < 3 {
+		t.Fatalf("state polled %d times, want the whole sequence consumed", seq.n)
+	}
+}
+
+type seqUnits struct {
+	*fakeUnits
+	states []string
+	n      int
+}
+
+func (s *seqUnits) State(context.Context, string) string {
+	st := s.states[len(s.states)-1]
+	if s.n < len(s.states) {
+		st = s.states[s.n]
+	}
+	s.n++
+	return st
+}
+
+// countReady reports ready from its after-th call on.
+type countReady struct {
+	n, after int
+}
+
+func (c *countReady) Ready(context.Context, string, string) bool {
+	c.n++
+	return c.n >= c.after
+}
+
+type flapUnits struct {
+	*fakeUnits
+	n int
+}
+
+func (f *flapUnits) State(context.Context, string) string {
+	f.n++
+	if f.n%2 == 1 {
+		return "failed"
+	}
+	return "activating"
+}
+
+func TestWaitReady_EmptyUnitSkipsStateCheck(t *testing.T) {
+	units := newFakeUnits()
+	units.states["u.service"] = "failed"
+	c := waitReadyController(units)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := c.waitReady(ctx, "http://never", "", ""); err == nil || !strings.Contains(err.Error(), "not ready within") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSwitchChatModel_TargetCrashFailsFastAndRollsBack(t *testing.T) {
+	units := newFakeUnits()
+	c := registryController(units, newFakeReady(), &fakeState{})
+	c.mode = ModeChat
+	c.switchTimeout = 10 * time.Second
+	c.deadGrace = -1
+	units.states[llamaUnit] = "failed"
+	flip := &flipReady{units: units, readyUnit: defUnit}
+	c.ready = flip
+	start := time.Now()
+	c.SwitchChatModel(llamaModel)
+	final := waitForNotInProgress(t, c)
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("did not fail fast")
+	}
+	if final.Mode != ModeChat || final.ChatModel != defModel ||
+		!strings.Contains(final.Detail, llamaUnit+" is failed") || !strings.Contains(final.Detail, "restored "+defModel) {
+		t.Fatalf("%+v", final)
 	}
 }
 

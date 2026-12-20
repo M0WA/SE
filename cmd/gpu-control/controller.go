@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os/exec"
+	"strings"
 	"sync"
 	"time"
 )
@@ -63,6 +64,10 @@ type unitRunner interface {
 	Start(ctx context.Context, unit string) error
 	Stop(ctx context.Context, unit string) error
 	IsActive(ctx context.Context, unit string) bool
+	// State returns systemctl's own is-active state word ("active",
+	// "activating", "deactivating", "inactive", "failed", ...), or ""
+	// when it cannot be determined (systemctl itself did not run).
+	State(ctx context.Context, unit string) string
 }
 
 // realUnitRunner shells out to systemctl with a fixed argv, never a
@@ -108,6 +113,32 @@ func (r *realUnitRunner) Stop(ctx context.Context, unit string) error {
 // should behave the same (fall back to ModeUnknown).
 func (r *realUnitRunner) IsActive(ctx context.Context, unit string) bool {
 	return exec.CommandContext(ctx, r.systemctlPath(), "is-active", "--quiet", "--", unit).Run() == nil
+}
+
+// State returns the word `systemctl is-active` prints. is-active exits
+// non-zero for every state but "active" (including "activating"), so the
+// exit code is deliberately ignored and only stdout is read -- a state
+// word is only trusted when systemctl actually ran and printed one.
+func (r *realUnitRunner) State(ctx context.Context, unit string) string {
+	out, err := exec.CommandContext(ctx, r.systemctlPath(), "is-active", "--", unit).Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return ""
+		}
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// unitDead reports whether a systemd is-active state word means the unit
+// is not going to become ready on its own. Only "failed" and "inactive"
+// count: "activating" and "active" are alive, and so is "deactivating"
+// (a Restart=on-failure unit passes through it while its children exit
+// and then re-enters "activating (auto-restart)"). "" (unknown) is
+// deliberately treated as alive so a systemctl hiccup never aborts a
+// healthy slow load.
+func unitDead(state string) bool {
+	return state == "failed" || state == "inactive"
 }
 
 // readinessChecker reports whether a service's own HTTP endpoint is
@@ -217,6 +248,9 @@ type Controller struct {
 	vllmAPIKey    string
 	switchTimeout time.Duration
 	pollInterval  time.Duration
+	// deadGrace is how long after a start waitReady ignores a dead unit
+	// state (0 = defaultDeadGrace, negative = no grace).
+	deadGrace time.Duration
 }
 
 // NewController wires a Controller against real systemctl calls and real
@@ -478,8 +512,8 @@ func (c *Controller) switchToVision(ctx context.Context) error {
 		return fmt.Errorf("starting %s: %w", c.comfyUnit, err)
 	}
 	c.setDetail("waiting for ComfyUI to become ready")
-	if !c.waitReady(ctx, c.comfyReadyURL, "") {
-		return fmt.Errorf("ComfyUI did not become ready within %s", c.effectiveTimeout())
+	if err := c.waitReady(ctx, c.comfyReadyURL, "", c.comfyUnit); err != nil {
+		return fmt.Errorf("ComfyUI did not become ready: %w", err)
 	}
 	return nil
 }
@@ -506,8 +540,8 @@ func (c *Controller) switchToChat(ctx context.Context) error {
 		return fmt.Errorf("starting %s: %w", unit, err)
 	}
 	c.setDetail("waiting for the chat model to become ready")
-	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
-		return fmt.Errorf("chat model did not become ready within %s", c.effectiveTimeout())
+	if err := c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey, unit); err != nil {
+		return fmt.Errorf("chat model did not become ready: %w", err)
 	}
 	return nil
 }
@@ -533,21 +567,50 @@ func (c *Controller) effectivePollInterval() time.Duration {
 	return defaultPollInterval
 }
 
-// waitReady polls url (with an optional bearer token) until it answers
-// 2xx or ctx is done (the caller's own switch-timeout deadline).
-func (c *Controller) waitReady(ctx context.Context, url, bearerToken string) bool {
-	if c.ready.Ready(ctx, url, bearerToken) {
-		return true
+func (c *Controller) effectiveDeadGrace() time.Duration {
+	switch {
+	case c.deadGrace < 0:
+		return 0
+	case c.deadGrace == 0:
+		return defaultDeadGrace
 	}
+	return c.deadGrace
+}
+
+// waitReady polls url (with an optional bearer token) until it answers
+// 2xx or ctx is done (the caller's own switch-timeout deadline). When
+// unit is non-empty it also fails fast: once the grace period since the
+// call has passed, deadPolls consecutive polls that find the unit
+// failed/inactive (a crashed vLLM) return an error instead
+// of waiting out the full timeout. The error is nil when ready.
+func (c *Controller) waitReady(ctx context.Context, url, bearerToken, unit string) error {
+	if c.ready.Ready(ctx, url, bearerToken) {
+		return nil
+	}
+	start := time.Now()
+	grace := c.effectiveDeadGrace()
+	dead := 0
 	ticker := time.NewTicker(c.effectivePollInterval())
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
-			return false
+			return fmt.Errorf("not ready within %s", c.effectiveTimeout())
 		case <-ticker.C:
 			if c.ready.Ready(ctx, url, bearerToken) {
-				return true
+				return nil
+			}
+			if unit == "" || time.Since(start) < grace {
+				continue
+			}
+			state := c.units.State(ctx, unit)
+			if !unitDead(state) {
+				dead = 0
+				continue
+			}
+			dead++
+			if dead >= deadPolls {
+				return fmt.Errorf("%s is %s (exited before becoming ready)", unit, state)
 			}
 		}
 	}
@@ -692,8 +755,8 @@ func (c *Controller) doChatModelSwitch(ctx context.Context, oldUnit, newUnit, ne
 		return fmt.Errorf("starting %s: %w", newUnit, err)
 	}
 	c.setDetail("waiting for " + newID + " to become ready")
-	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
-		return fmt.Errorf("%s did not become ready within %s", newID, c.effectiveTimeout())
+	if err := c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey, newUnit); err != nil {
+		return fmt.Errorf("%s did not become ready: %w", newID, err)
 	}
 	return nil
 }
@@ -706,8 +769,8 @@ func (c *Controller) rollbackChatModel(ctx context.Context, oldUnit, newUnit str
 	if err := c.units.Start(ctx, oldUnit); err != nil {
 		return fmt.Errorf("starting %s: %w", oldUnit, err)
 	}
-	if !c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey) {
-		return fmt.Errorf("%s did not become ready within %s", oldUnit, c.effectiveTimeout())
+	if err := c.waitReady(ctx, c.vllmReadyURL, c.vllmAPIKey, oldUnit); err != nil {
+		return fmt.Errorf("%s did not become ready: %w", oldUnit, err)
 	}
 	return nil
 }

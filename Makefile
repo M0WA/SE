@@ -77,7 +77,7 @@ deb: build
 deb-gpu-control: build-gpu-control
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/DEBIAN
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/usr/bin
-	mkdir -p $(GPU_CONTROL_DEB_DIR)/lib/systemd/system
+	mkdir -p $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat.service.d
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/etc/searchengine
 	cp $(BUILD_DIR)/$(BINARY)-gpu-control $(GPU_CONTROL_DEB_DIR)/usr/bin/searchengine-gpu-control
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/usr/bin/searchengine-gpu-control
@@ -86,6 +86,8 @@ deb-gpu-control: build-gpu-control
 	cp packaging/gpu-control/debian/prerm $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm
 	cp packaging/gpu-control/searchengine-gpu-control.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/searchengine-gpu-control.service
 	cp packaging/gpu-control/llama-chat.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/llama-chat.service
+	cp packaging/gpu-control/vllm-chat-huihui.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat-huihui.service
+	cp packaging/gpu-control/vllm-chat.service.d/conflicts.conf $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat.service.d/conflicts.conf
 	cp packaging/gpu-control/gpu-control.env $(GPU_CONTROL_DEB_DIR)/etc/searchengine/gpu-control.env
 	echo "/etc/searchengine/gpu-control.env" > $(GPU_CONTROL_DEB_DIR)/DEBIAN/conffiles
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm

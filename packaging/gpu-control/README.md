@@ -137,8 +137,12 @@ chat (including vision->chat and recovery below) first stops *every other*
 registered chat unit, so a leftover backend can never run beside the new
 one; searchengine serializes switches behind a mutex; and
 `llama-chat.service` carries `Conflicts=vllm-chat.service`, so systemd
-itself stops the other (two custom llama units have no such pairing and
-rely on the first two).
+itself stops the other (`vllm-chat-huihui.service` and `llama-chat.service`
+conflict with each other and with `vllm-chat.service`; two custom units
+beyond the shipped ones have no such pairing and rely on the first two).
+`vllm-chat.service` is host-local and not shipped by this repo, so the
+mirror-image `Conflicts=` lives in a shipped drop-in, see "Single-instance
+drop-in" below.
 
 **Recovery from `unknown`:** after a failed rollback, or a gpu-control
 restart between "old unit stopped" and "new unit up", the mode is
@@ -157,7 +161,16 @@ answers 404 when no registry is configured; searchengine treats that as
 
 Switching: stop old unit, start new unit, wait for
 `GPU_CONTROL_VLLM_READY_URL` (with the bearer key), record and persist
-the new selection. A llama.cpp load takes about 30-60 s. **Rollback:** if
+the new selection. A llama.cpp load takes about 30-60 s; a cold bf16 load
+of the 27B Huihui vLLM model about 3-4 minutes. **Timeout:** the whole
+switch (and, separately, a rollback) is bounded by
+`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` (default 300). Set it to 600 or more
+before switching to a heavy model, or the load is cut off just before it
+would have finished. **Fail fast:** if the new unit is `failed` or `inactive`
+on two consecutive readiness polls (2 s apart) after a 10 s grace
+period (a crashed vLLM; `deactivating`/`activating` count as alive, so an
+auto-restarting unit is never aborted), gpu-control stops waiting and rolls back at once
+instead of burning the full timeout. **Rollback:** if
 the stop, start or readiness fails (within the switch timeout), gpu-control
 stops the new unit, restarts the old one and waits for it again; on
 success `mode` is `chat`, the old model stays selected, nothing is
@@ -183,8 +196,9 @@ registered chat unit.
    to `/lib/systemd/system/` but never enabled) is preconfigured for
    `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`; for another
    GGUF copy it to a new name and adjust, or override `LLAMA_BIND_ADDR`,
-   `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` with later `Environment=` lines
-   in `/etc/vllm/chat.env`. `LLAMA_BIND_ADDR` defaults to `10.7.226.11`;
+   `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` by setting the variables in
+   `/etc/vllm/chat.env` (its `EnvironmentFile=` settings win over the
+   unit's `Environment=` defaults regardless of order). `LLAMA_BIND_ADDR` defaults to `10.7.226.30`;
    verify it equals the address `vllm-chat.service` listens on `:8001`
    (`ip a`). The key is shared: the unit copies `VLLM_API_KEY` from
    `/etc/vllm/chat.env` into `LLAMA_API_KEY` inside its own `sh -c`
@@ -201,6 +215,67 @@ registered chat unit.
 4. `systemctl restart searchengine-gpu-control`.
 5. In searchengine's admin Chat page add the model to the chat-model list
    with **Model == the alias**.
+
+### The Huihui vLLM unit (`vllm-chat-huihui.service`)
+
+The package also ships `vllm-chat-huihui.service`, a second vLLM unit for
+the safetensors model `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
+(Apache-2.0, bf16, ~55 GB, architecture `Qwen3_5ForConditionalGeneration`)
+on the same `:8001`, never enabled. Verified live on `gpu.mo-sys.de`
+through gpu-control's chat-model switch: completion, native `tool_calls`
+and parsed reasoning all work. One-time setup:
+
+1. Pre-download the weights as the user the unit's vLLM reads its cache
+   from: `hf download huihui-ai/Huihui-Qwen3.6-27B-abliterated`. The unit
+   does not download; with `TimeoutStartSec=1800` a missing model would
+   otherwise sit fetching ~55 GB inside the switch window.
+2. Check the bind address with `ip a`. The unit binds
+   `${VLLM_BIND_ADDR}` (default `10.7.226.30`, this host's private-LAN
+   address). It must equal the address `vllm-chat.service` listens on
+   `:8001`, and `GPU_CONTROL_VLLM_READY_URL` (default
+   `http://10.7.226.30:8001/v1/models`) must use the same host. Override
+   with `VLLM_BIND_ADDR=...` in `/etc/vllm/chat.env`: that file is the
+   unit's `EnvironmentFile=`, and systemd lets `EnvironmentFile=` settings
+   override `Environment=` lines regardless of order, so a variable there
+   always wins over the unit's default (and over an `Environment=` line in
+   a drop-in); a stale `VLLM_BIND_ADDR` left in that shared file silently
+   wins too.
+3. Register it in `/etc/searchengine/gpu-control.env`:
+   `GPU_CONTROL_CHAT_MODELS=huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service`
+   (comma-separate it from other entries), and raise
+   `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` to `600`.
+4. `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
+5. In searchengine's admin Chat page add a model row with **Model ==
+   `huihui-ai/Huihui-Qwen3.6-27B-abliterated`** (the unit's
+   `--served-model-name`).
+
+Why the flags: `--max-num-seqs 64` is **required**. This hybrid
+Gated-DeltaNet architecture otherwise fails under vLLM 0.35 with
+`max_num_seqs (1024) exceeds available Mamba cache blocks (884)`.
+`--language-model-only` skips the vision tower; `--enable-auto-tool-choice
+--tool-call-parser qwen3_coder` gives native `tool_calls`, and
+`--reasoning-parser qwen3` splits reasoning out of the content.
+`--gpu-memory-utilization 0.7` leaves room beside `vllm-embed.service`
+(0.2). The key is shared: vLLM reads `VLLM_API_KEY` from
+`/etc/vllm/chat.env` (the unit's `EnvironmentFile`).
+
+### Single-instance drop-in (`vllm-chat.service.d/conflicts.conf`)
+
+`vllm-chat.service` is host-local, so this repo cannot edit it. The
+package installs a drop-in to
+`/lib/systemd/system/vllm-chat.service.d/conflicts.conf`
+(`Conflicts=llama-chat.service vllm-chat-huihui.service`). That path is
+right even though the base unit lives elsewhere (typically
+`/etc/systemd/system/`): systemd merges `<unit>.d/*.conf` drop-ins from
+every unit search directory by unit name, the vendor directory
+`/lib/systemd/system` is where this package already puts its units, and
+files there are package-owned (removed on upgrade/purge, never confused
+with the operator's own `/etc` edits, which still take priority). After
+install run `systemctl daemon-reload` (postinst does) and confirm with
+`systemctl show vllm-chat.service -p Conflicts`. Without the drop-in the
+shipped units still stop `vllm-chat.service` when they start, and
+gpu-control stops every other registered unit itself; the drop-in only
+makes a manual `systemctl start vllm-chat` stop the alternatives too.
 
 Readiness reuses `GPU_CONTROL_VLLM_READY_URL` (`/v1/models`). llama.cpp
 serves it, but only `/health` is confirmed unauthenticated; if readiness
@@ -219,7 +294,7 @@ never succeeds against llama.cpp, point the URL at `.../health`.
 4. `systemctl restart searchengine-gpu-control` once the token is set.
 5. Enter the **same** token value into searchengine's own admin UI
    (Chat -> Settings -> "GPU mode (Vision)" -> Control endpoint token),
-   along with Control endpoint URL = `http://10.7.226.11:8002` (this
+   along with Control endpoint URL = `http://10.7.226.30:8002` (this
    host's private-LAN address).
 
 postinst enables and attempts to start the service automatically, same as
@@ -229,7 +304,7 @@ unlike the other services, this one has no safe zero-config default.
 ## Firewall
 
 **No change needed to `packaging/firewall/gpu-mo-sys-de.sh`.** This
-service binds `10.7.226.11:8002` explicitly (never `0.0.0.0`), and that
+service binds `10.7.226.30:8002` explicitly (never `0.0.0.0`), and that
 script's existing ruleset already accepts the whole `10.7.226.0/24`
 private subnet unconditionally -- see `CLAUDE.md`'s "Keep firewall rules
 in sync" section, whose own trigger is a *public*-interface bind-address
@@ -239,7 +314,7 @@ change, which this isn't.
 
 See `gpu-control.env`'s own inline comments for the full list
 (`GPU_CONTROL_TOKEN`, `GPU_CONTROL_LISTEN_ADDR`,
-`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS`,
+`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` (raise to ~600 for heavy models),
 `GPU_CONTROL_COMFY_READY_URL`, `GPU_CONTROL_VLLM_READY_URL`,
 `GPU_CONTROL_VLLM_API_KEY`, `GPU_CONTROL_DEFAULT_CHAT_MODEL`,
 `GPU_CONTROL_CHAT_MODELS`, `GPU_CONTROL_STATE_FILE`) -- also documented in

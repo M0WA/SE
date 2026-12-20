@@ -3571,7 +3571,7 @@ components:
           type: string
           description: >-
             The GPU-side control service's (cmd/gpu-control) own base URL,
-            reached over the private LAN only, e.g. http://10.7.226.11:8002
+            reached over the private LAN only, e.g. http://10.7.226.30:8002
             -- never a public address.
         switch_timeout_seconds:
           type: integer

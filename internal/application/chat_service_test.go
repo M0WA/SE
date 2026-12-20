@@ -2204,3 +2204,69 @@ func TestTrimToBudget_ThreeLeadingSystemMessages_KeepsAllIntact(t *testing.T) {
 		t.Fatalf("expected the newest message kept, got %v", got[3])
 	}
 }
+
+// TestChatService_TrimsAnswerWhitespace proves the final answer loses the
+// leading/trailing blank lines reasoning-parsed models (vLLM
+// --reasoning-parser) put around message.content.
+func TestChatService_TrimsAnswerWhitespace(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{answer: "\n\nHello there.\n"}
+	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answer != "Hello there." {
+		t.Fatalf("answer = %q", res.Answer)
+	}
+}
+
+// TestChatService_TrimAnswer_KeepsLeadingIndent proves only leading newlines
+// are dropped: a first line indented four spaces (markdown code block)
+// keeps its indent.
+func TestChatService_TrimAnswer_KeepsLeadingIndent(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{answer: "\n\n    code\n\n"}
+	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answer != "    code" {
+		t.Fatalf("answer = %q", res.Answer)
+	}
+}
+
+// TestChatService_WhitespaceOnlyAnswerTriggersForceFinal proves a
+// reasoning-parsed reply whose content is only blank lines (reasoning cut
+// off) counts as empty, so the force-final completion runs and its answer
+// (also trimmed) is returned.
+func TestChatService_WhitespaceOnlyAnswerTriggersForceFinal(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call", "web_search", argsJSON("query", "x")),
+		plainMessage("\n\n"),
+		plainMessage("\n\nReal answer.\n"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
+		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q"}}, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Answer != "Real answer." {
+		t.Fatalf("answer = %q", res.Answer)
+	}
+	if len(completer.allCalls) != 3 {
+		t.Fatalf("completion calls = %d, want 3 (initial, follow-up, force-final)", len(completer.allCalls))
+	}
+}

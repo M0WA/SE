@@ -1,0 +1,45 @@
+[Unit]
+Description=vLLM chat server (Huihui-Qwen3.6-27B-abliterated, alternative to vllm-chat.service)
+After=network-online.target vllm-embed.service
+Wants=network-online.target
+# systemd itself guarantees a single chat backend: starting this unit stops
+# vllm-chat.service and llama-chat.service (they carry the mirror-image
+# Conflicts=, see vllm-chat.service.d/conflicts.conf). gpu-control also
+# stops every other registered chat unit before starting this one.
+Conflicts=vllm-chat.service llama-chat.service
+
+[Service]
+# VLLM_BIND_ADDR must equal the address vllm-chat.service binds on port
+# 8001 (verify with `ip a` on the GPU host), so the search side needs no
+# new endpoint. 10.7.226.30 is gpu.mo-sys.de's private-LAN address. To
+# override it, set VLLM_BIND_ADDR= in /etc/vllm/chat.env: that file is this
+# unit's EnvironmentFile=, and systemd lets EnvironmentFile= settings win
+# over Environment= lines regardless of order (an Environment= line in a
+# drop-in does NOT beat it). A stale VLLM_BIND_ADDR in that shared file
+# therefore silently wins over the default here.
+Environment=VLLM_BIND_ADDR=10.7.226.30
+# Shares VLLM_API_KEY (vLLM reads it from the environment as --api-key)
+# with vllm-chat.service; its settings override the default above.
+EnvironmentFile=/etc/vllm/chat.env
+# --served-model-name must equal the admin chat-model "Model" field and
+# the GPU_CONTROL_CHAT_MODELS id.
+# --max-num-seqs 64 is REQUIRED: this hybrid Gated-DeltaNet architecture
+# (Qwen3_5ForConditionalGeneration) fails to start under vLLM 0.35 with
+# "max_num_seqs (1024) exceeds available Mamba cache blocks (884)"
+# otherwise. --language-model-only skips the vision tower. The tool-call
+# and reasoning parsers give native tool_calls and a separate
+# reasoning field. The weights (~55 GB bf16) must already be in the
+# Hugging Face cache: `hf download
+# huihui-ai/Huihui-Qwen3.6-27B-abliterated`.
+ExecStart=/opt/vllm/bin/vllm serve huihui-ai/Huihui-Qwen3.6-27B-abliterated \
+  --served-model-name huihui-ai/Huihui-Qwen3.6-27B-abliterated \
+  --gpu-memory-utilization 0.7 --max-model-len 32768 --max-num-seqs 64 \
+  --language-model-only --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder --reasoning-parser qwen3 \
+  --host ${VLLM_BIND_ADDR} --port 8001
+Restart=no
+# A cold bf16 load of the 27B takes roughly 3-4 minutes; leave headroom.
+TimeoutStartSec=1800
+
+# No [Install] section on purpose: never enabled, only started and stopped
+# by gpu-control (see GPU_CONTROL_CHAT_MODELS).
