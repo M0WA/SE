@@ -295,17 +295,28 @@ func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) erro
 	// cheap gate turns concurrent requests away.
 	st.InProgress = true
 	s.cacheStatus(st)
+	return s.awaitChatReload(ctx, detached, cfg, model)
+}
+
+// awaitChatReload polls gpu-control until the reload it just started is no
+// longer in progress, then checks the host really serves model in chat
+// mode. ctx carries the max-block deadline; detached is what the timeout
+// answer (chatReloadTimedOut) re-reads gpu-control with.
+func (s *GPUModeService) awaitChatReload(ctx, detached context.Context, cfg domain.GPUModeSettings, model string) error {
 	ticker := time.NewTicker(s.chatPollInterval)
 	defer ticker.Stop()
 	for {
-		st, err = s.controller.ChatModel(ctx, cfg)
-		if err == nil {
-			if !st.InProgress {
-				break
-			}
-			s.cacheStatus(st)
-		} else {
+		st, err := s.controller.ChatModel(ctx, cfg)
+		if err != nil {
 			log.Printf("gpu mode: polling chat model reload: %v", err)
+		} else if !st.InProgress {
+			s.cacheStatus(st)
+			if st.ChatModel != model || st.Mode != domain.GPUModeChat {
+				return fmt.Errorf("%w: %s", ports.ErrChatModelSwitchFailed, st.Detail)
+			}
+			return nil
+		} else {
+			s.cacheStatus(st)
 		}
 		select {
 		case <-ctx.Done():
@@ -313,11 +324,6 @@ func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) erro
 		case <-ticker.C:
 		}
 	}
-	s.cacheStatus(st)
-	if st.ChatModel != model || st.Mode != domain.GPUModeChat {
-		return fmt.Errorf("%w: %s", ports.ErrChatModelSwitchFailed, st.Detail)
-	}
-	return nil
 }
 
 // chatReloadTimedOut is EnsureChatModel's answer once chatModelMaxBlock is

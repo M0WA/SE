@@ -341,38 +341,43 @@ func TestSwitchToChatStopsOtherChatUnitFirst(t *testing.T) {
 
 func TestSwitchChatModel_UnknownModeRecovers(t *testing.T) {
 	for _, id := range []string{defModel, llamaModel} {
-		t.Run(id, func(t *testing.T) {
-			units := newFakeUnits()
-			units.active[llamaUnit] = true
-			ready := newFakeReady()
-			ready.callsUntilReady["http://vllm/ready"] = 0
-			state := &fakeState{}
-			c := registryController(units, ready, state)
-			if c.Status().Mode != ModeUnknown {
-				t.Fatal("setup: want unknown mode")
-			}
-			// Same id as the selection must still act, not no-op.
-			st, code, err := c.SwitchChatModel(id)
-			if err != nil || code != http.StatusAccepted || st.ChatModel != id {
-				t.Fatalf("%d %v %+v", code, err, st)
-			}
-			st = waitForNotInProgress(t, c)
-			if st.Mode != ModeChat || st.ChatModel != id {
-				t.Fatalf("%+v", st)
-			}
-			unit := c.chatUnitFor(id)
-			other := defUnit
-			if unit == defUnit {
-				other = llamaUnit
-			}
-			want := []string{"stop:comfyui.service", "stop:" + other, "start:" + unit}
-			if !reflect.DeepEqual(units.calls, want) {
-				t.Fatalf("calls %v", units.calls)
-			}
-			if len(state.saved) != 1 || state.saved[0] != id {
-				t.Fatalf("saved %v", state.saved)
-			}
-		})
+		t.Run(id, func(t *testing.T) { checkUnknownModeRecovery(t, id) })
+	}
+}
+
+// checkUnknownModeRecovery starts from "llama unit active, mode unknown"
+// and asserts switching to id (even the id already selected) stops comfy and
+// the other unit, starts id's unit and persists the selection.
+func checkUnknownModeRecovery(t *testing.T, id string) {
+	t.Helper()
+	units := newFakeUnits()
+	units.active[llamaUnit] = true
+	ready := newFakeReady()
+	ready.callsUntilReady["http://vllm/ready"] = 0
+	state := &fakeState{}
+	c := registryController(units, ready, state)
+	if c.Status().Mode != ModeUnknown {
+		t.Fatal("setup: want unknown mode")
+	}
+	st, code, err := c.SwitchChatModel(id)
+	if err != nil || code != http.StatusAccepted || st.ChatModel != id {
+		t.Fatalf("%d %v %+v", code, err, st)
+	}
+	st = waitForNotInProgress(t, c)
+	if st.Mode != ModeChat || st.ChatModel != id {
+		t.Fatalf("%+v", st)
+	}
+	unit := c.chatUnitFor(id)
+	other := defUnit
+	if unit == defUnit {
+		other = llamaUnit
+	}
+	want := []string{"stop:comfyui.service", "stop:" + other, "start:" + unit}
+	if !reflect.DeepEqual(units.calls, want) {
+		t.Fatalf("calls %v", units.calls)
+	}
+	if len(state.saved) != 1 || state.saved[0] != id {
+		t.Fatalf("saved %v", state.saved)
 	}
 }
 

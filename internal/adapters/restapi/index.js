@@ -1363,7 +1363,7 @@
   function gpuUnavailableMessage(body) {
     let parsed;
     try { parsed = JSON.parse(body); } catch (_) { return null; }
-    if (!parsed || parsed.error !== 'gpu_mode_unavailable') return null;
+    if (parsed?.error !== 'gpu_mode_unavailable') return null;
     if (parsed.in_progress || !parsed.detail) {
       return 'The chat model is being switched or reloaded; this takes about a minute. Try again shortly.';
     }

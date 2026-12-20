@@ -3835,7 +3835,7 @@ func (c *client) checkPinnedChatModel(modelID string) (func(), error) {
 		"title": "e2e-check model", "agent_id": "", "model_id": modelID,
 		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
 	}, &pin); err != nil {
-		return func() {}, err
+		return func() { /* nothing was created, nothing to clean up */ }, err
 	}
 	cleanup := func() { _, _ = c.deleteRequest(pathAccountChats + "/" + pin.ID) }
 	if pin.ModelID != modelID {

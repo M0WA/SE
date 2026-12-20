@@ -13,7 +13,11 @@ import (
 )
 
 // headerContentType is the HTTP header this package sets and reads in several handlers.
-const headerContentType = "Content-Type"
+const (
+	headerContentType = "Content-Type"
+	// errInvalidJSONBody is the 400 body every JSON-reading route answers with.
+	errInvalidJSONBody = "invalid JSON body"
+)
 
 // requireToken gates a handler behind X-Internal-Token, constant-time
 // compared against token -- mirrors internal/adapters/restapi's own
@@ -177,7 +181,7 @@ const codeUnknownChatModel = "unknown_chat_model"
 func (c *Controller) handlePostMode(w http.ResponseWriter, r *http.Request) {
 	var req modeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		http.Error(w, errInvalidJSONBody, http.StatusBadRequest)
 		return
 	}
 	if req.Mode != ModeChat && req.Mode != ModeVision {
@@ -229,7 +233,7 @@ func (c *Controller) handlePostChatModel(w http.ResponseWriter, r *http.Request)
 	}
 	var req chatModelRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxChatModelBody)).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		http.Error(w, errInvalidJSONBody, http.StatusBadRequest)
 		return
 	}
 	if req.Model == "" {
@@ -275,7 +279,7 @@ type generateResponse struct {
 func (c *Controller) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	var req generateRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		http.Error(w, errInvalidJSONBody, http.StatusBadRequest)
 		return
 	}
 	promptID, err := c.Generate(r.Context(), GenerateParams{
