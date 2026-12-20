@@ -10,7 +10,7 @@ one per Prometheus `external_labels.site` value those directories set:
 | `dashboards/se-mo-sys-de.json` | `se.mo-sys.de` | `../prometheus/`'s `node`/`nginx`/`postgres` jobs (`site="se-mo-sys-de"`) |
 | `dashboards/postgres.json` | `postgres` | `../prometheus/`'s `postgres` job (query time, connections, cache hit ratio, replication lag) |
 | `dashboards/searxng.json` | `searxng` | `../prometheus/`'s `searxng` job -- per-engine request rate, result count, response time, reliability, selectable via an `engine_name` template variable |
-| `dashboards/gpu-mo-sys-de.json` | `gpu.mo-sys.de` | `../prometheus-gpu/`'s `node`/`gpu`/`vllm`/`vllm-chat` jobs (`site="gpu-h200"`) -- host/GPU utilization/memory/temperature/power, plus the chat instance's own request/latency/queue metrics |
+| `dashboards/gpu-mo-sys-de.json` | `gpu.mo-sys.de` | `../prometheus-gpu/`'s `node`/`gpu`/`vllm`/`vllm-chat` jobs (`site="gpu-h200"`) -- host/GPU utilization/memory/temperature/power, plus a request/latency/queue/token row per vLLM instance (embeddings `Qwen/Qwen3-VL-Embedding-8B`, chat `RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic`) |
 | `dashboards/vllm.json` | `vLLM` | `../prometheus-gpu/`'s `vllm`/`vllm-chat` jobs (`site="gpu-h200"`) -- request/latency/queue/token-throughput metrics, one panel repeated per active vLLM model on the GPU host (Grafana's native panel-repeat, driven by a `model_name` template variable populated from live label values -- no per-model panel to hand-maintain when a model is swapped) |
 
 Every dashboard queries the same Prometheus datasource (UID `efxuqky56wikgf`
