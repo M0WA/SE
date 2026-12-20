@@ -48,7 +48,7 @@ func (c *Client) Generate(ctx context.Context, cfg domain.GPUModeSettings, opts 
 		return "", fmt.Errorf("httpgpumode: building request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Internal-Token", cfg.ControlAPIKey)
+	req.Header.Set(headerInternalToken, cfg.ControlAPIKey)
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
@@ -89,7 +89,7 @@ func (c *Client) GenerateResult(ctx context.Context, cfg domain.GPUModeSettings,
 	if err != nil {
 		return domain.GPUGenerateResult{}, fmt.Errorf("httpgpumode: building request: %w", err)
 	}
-	req.Header.Set("X-Internal-Token", cfg.ControlAPIKey)
+	req.Header.Set(headerInternalToken, cfg.ControlAPIKey)
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
@@ -135,7 +135,7 @@ func (c *Client) ViewAsset(ctx context.Context, cfg domain.GPUModeSettings, view
 	if err != nil {
 		return "", nil, fmt.Errorf("httpgpumode: building request: %w", err)
 	}
-	req.Header.Set("X-Internal-Token", cfg.ControlAPIKey)
+	req.Header.Set(headerInternalToken, cfg.ControlAPIKey)
 
 	resp, err := c.httpClient().Do(req)
 	if err != nil {

@@ -1037,7 +1037,7 @@ button:focus-visible {
 .file-preview-body pre {
   margin: 0;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   font-family: "IBM Plex Mono", monospace;
   font-size: 0.85rem;
 }

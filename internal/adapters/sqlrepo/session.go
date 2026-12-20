@@ -21,7 +21,7 @@ func hashSessionToken(token string) string {
 // CreateSession persists a login session so every process sharing this
 // database recognizes it, not just the one that issued it. Opportunistically
 // deletes expired sessions first, so the table doesn't grow unbounded.
-func (r *Repository) CreateSession(ctx context.Context, token string, expiresAt time.Time, role string, userID string) error {
+func (r *Repository) CreateSession(ctx context.Context, token string, expiresAt time.Time, role, userID string) error {
 	now := time.Now().UTC().Format(crawledAtLayout)
 	if _, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM sessions WHERE expires_at < %s`, 1), now); err != nil {
 		return fmt.Errorf("pruning expired sessions: %w", err)

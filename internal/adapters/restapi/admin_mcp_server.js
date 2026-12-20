@@ -137,7 +137,7 @@
     if (isNew) return;
     try {
       applyServer(await getJSON('/admin/api/mcp-servers/' + encodeURIComponent(id)));
-      listTools();
+      void listTools();
     } catch (err) {
       titleEl.textContent = 'Not found';
       statusEl.textContent = 'Could not load this server: ' + err.message;
@@ -179,7 +179,7 @@
 
   renderAdminNav();
   wireSignOut();
-  load();
+  void load();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {

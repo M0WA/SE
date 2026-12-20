@@ -3333,7 +3333,7 @@ func (r *Repository) UpdateUserMCPServer(ctx context.Context, userID string, s d
 
 // DeleteUserMCPServer removes the server (userID, id), returning
 // ports.ErrUserMCPServerNotFound if no such row exists.
-func (r *Repository) DeleteUserMCPServer(ctx context.Context, userID string, id string) error {
+func (r *Repository) DeleteUserMCPServer(ctx context.Context, userID, id string) error {
 	deleteSQL := r.ph(`DELETE FROM user_mcp_servers WHERE user_id = %s AND id = %s`, 1, 2)
 	res, err := r.db.ExecContext(ctx, deleteSQL, userID, id)
 	if err != nil {

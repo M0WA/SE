@@ -12,6 +12,9 @@ import (
 	"strings"
 )
 
+// headerContentType is the HTTP header this package sets and reads in several handlers.
+const headerContentType = "Content-Type"
+
 // requireToken gates a handler behind X-Internal-Token, constant-time
 // compared against token -- mirrors internal/adapters/restapi's own
 // requestHasSecretHeader idiom, reimplemented here rather than imported
@@ -132,8 +135,8 @@ func newComfyViewProxy(comfyReadyURL string) http.HandlerFunc {
 			return
 		}
 		defer resp.Body.Close()
-		if ct := resp.Header.Get("Content-Type"); ct != "" {
-			w.Header().Set("Content-Type", ct)
+		if ct := resp.Header.Get(headerContentType); ct != "" {
+			w.Header().Set(headerContentType, ct)
 		}
 		w.WriteHeader(resp.StatusCode)
 		_, _ = io.Copy(w, resp.Body)
@@ -261,7 +264,7 @@ func (c *Controller) handleGenerateResult(w http.ResponseWriter, r *http.Request
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set(headerContentType, "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

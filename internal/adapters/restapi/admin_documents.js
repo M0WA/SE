@@ -113,7 +113,7 @@
   document.getElementById('domain-search-form').addEventListener('submit', (e) => {
     e.preventDefault();
     clearTimeout(searchTimer);
-    searchDomains();
+    void searchDomains();
   });
 
   renderAdminNav();

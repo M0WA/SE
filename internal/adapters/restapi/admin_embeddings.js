@@ -82,7 +82,7 @@
       kvRow(recomputeResultEl, 'Duration', s.duration_ms + ' ms');
     }
 
-    pollTimer = pollWhileInProgress(s.in_progress, pollTimer, () => { pollTimer = null; loadRecomputeStatus(); });
+    pollTimer = pollWhileInProgress(s.in_progress, pollTimer, () => { pollTimer = null; void loadRecomputeStatus(); });
   }
 
   async function loadRecomputeStatus() {
@@ -138,9 +138,9 @@
 
   renderAdminNav();
   wireSignOut();
-  loadConfig();
-  loadRecomputeStatus();
-  loadConcurrency();
+  void loadConfig();
+  void loadRecomputeStatus();
+  void loadConcurrency();
 
   // Exports for the Node test runner only -- `typeof module` is undefined in
   // a browser's <script> tag, so this is a no-op there. See admin_embeddings.test.js.

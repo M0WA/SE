@@ -30,7 +30,7 @@
       kvRow(recomputeResultEl, 'Duration', s.duration_ms + ' ms');
     }
 
-    pollTimer = pollWhileInProgress(s.in_progress, pollTimer, () => { pollTimer = null; loadRecomputeStatus(); });
+    pollTimer = pollWhileInProgress(s.in_progress, pollTimer, () => { pollTimer = null; void loadRecomputeStatus(); });
   }
 
   async function loadRecomputeStatus() {
@@ -117,17 +117,17 @@
   }
 
   document.getElementById('dedup-groups-prev').addEventListener('click', () => {
-    if (groupsPage > 0) { groupsPage--; loadGroups(); }
+    if (groupsPage > 0) { groupsPage--; void loadGroups(); }
   });
   document.getElementById('dedup-groups-next').addEventListener('click', () => {
     groupsPage++;
-    loadGroups();
+    void loadGroups();
   });
 
   renderAdminNav();
   wireSignOut();
-  loadRecomputeStatus();
-  loadGroups();
+  void loadRecomputeStatus();
+  void loadGroups();
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {

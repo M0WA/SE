@@ -228,7 +228,7 @@ func (c *Controller) Generate(ctx context.Context, params GenerateParams) (strin
 	if err != nil {
 		return "", fmt.Errorf("building request: %w", err)
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(headerContentType, "application/json")
 	resp, err := c.generateHTTPClient().Do(req)
 	if err != nil {
 		return "", fmt.Errorf("calling ComfyUI: %w", err)

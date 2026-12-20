@@ -494,7 +494,7 @@
       const nodes = parseLatex(src, pos);
       if (pos.i !== src.length) throw new Error('trailing unparsed input');
       return '<span class="' + wrapperClass + '">' + renderLatexNodes(nodes) + '</span>';
-    } catch (err) {
+    } catch {
       return '<span class="' + wrapperClass + '">' + flattenLatexMacrosOnly(src) + '</span>';
     }
   }
@@ -688,7 +688,7 @@
             details.appendChild(target);
             // Also refresh #chat-files so a model-created file shows up as
             // its own box below the transcript, not just this inline link.
-            loadChatFiles();
+            void loadChatFiles();
           }
           details.appendChild(buildToolResponseFold(tr, 'Raw output'));
           msg.appendChild(details);
@@ -868,7 +868,7 @@
     renderTabs();
     renderActiveTab();
     refreshTabFileState();
-    if (signedIn) pinTab(tab);
+    if (signedIn) void pinTab(tab);
     return tab;
   }
 
@@ -904,7 +904,7 @@
     if (!trimmed || trimmed === tab.title) return;
     tab.title = trimmed;
     renderTabs();
-    resyncPersistedChat(tab);
+    void resyncPersistedChat(tab);
   }
 
   // resyncPersistedChat pushes tab's title/agent/history to its server-side row -- called after
@@ -963,9 +963,9 @@
     const tab = tabs.find((t) => t.id === id);
     if (!tab) return;
     if (tab.persisted) {
-      unpinTab(tab);
+      void unpinTab(tab);
     } else {
-      pinTab(tab);
+      void pinTab(tab);
     }
   }
 
@@ -1089,7 +1089,7 @@
     try {
       const uploaded = await uploadAttachedFile(file);
       chatStatus.textContent = 'Attached "' + uploaded.filename + '" -- ask about it and the model will read it.';
-      loadChatFiles();
+      void loadChatFiles();
     } catch (err) {
       chatStatus.textContent = 'Could not attach file: ' + err.message;
     }
@@ -1106,10 +1106,10 @@
   // anything else (a PDF, a zip, ...) falls back to a plain "no preview" message plus its
   // existing download link, rather than guessing at how to display it.
   function isPreviewableImage(contentType) {
-    return /^image\//.test(contentType || '');
+    return (contentType || '').startsWith('image/');
   }
   function isPreviewableText(contentType) {
-    return /^text\//.test(contentType || '') || /^application\/(json|javascript|xml|x-yaml|yaml)\b/.test(contentType || '');
+    return (contentType || '').startsWith('text/') || /^application\/(json|javascript|xml|x-yaml|yaml)\b/.test(contentType || '');
   }
 
   // previewObjectURL tracks the last image preview's blob: URL so it can be revoked before the
@@ -1235,7 +1235,7 @@
   // active tab -- called after anything that changes the active tab or its persisted state.
   function refreshTabFileState() {
     updateAttachAvailability();
-    loadChatFiles();
+    void loadChatFiles();
   }
 
   // loadPersistedChats reloads every pinned chat on page load, replacing the default empty tab
@@ -1328,7 +1328,7 @@
         context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
       });
       tab.tokenUsage = data.token_usage;
-      resyncPersistedChat(tab);
+      void resyncPersistedChat(tab);
       if (tab.id === activeTabId) {
         renderChatMessage('assistant', data.answer, data.context_trimmed, data.tool_results || []);
         renderTokenUsage(tab.tokenUsage);
@@ -1412,7 +1412,7 @@
   // only meaningful while the shared GPU is actually in Vision mode and
   // not itself mid-switch.
   function updateVisionGenerateAvailability() {
-    const canGenerate = visionEnabled && visionStatus && visionStatus.mode === 'vision' && !visionStatus.in_progress;
+    const canGenerate = visionEnabled && visionStatus?.mode === 'vision' && !visionStatus.in_progress;
     visionGenerateBtn.disabled = !canGenerate;
     visionGenerateBtn.title = canGenerate ? '' : 'Switch to Vision mode first';
   }
@@ -1461,7 +1461,7 @@
     visionGenerateJobID = jobID;
     visionResultEl.hidden = false;
     visionResultError.textContent = 'Generating — this can take a few minutes…';
-    pollVisionResult();
+    void pollVisionResult();
   }
 
   // stopVisionGeneratePolling clears the polling timer above -- exported
@@ -1513,7 +1513,7 @@
         visionResultError.textContent = data.error || 'Generation failed.';
       }
       updateVisionGenerateAvailability();
-    } catch (err) {
+    } catch {
       visionResultError.textContent = 'Could not reach the server to check the generation status.';
       updateVisionGenerateAvailability();
     }
@@ -1534,10 +1534,10 @@
     visionResultError.textContent = 'Submitting…';
     try {
       const tab = activeTab();
-      const chatID = tab && tab.persisted ? (tab.chatId || '') : '';
+      const chatID = tab?.persisted ? (tab.chatId || '') : '';
       const aspectRatio = visionAspectRatioEl ? visionAspectRatioEl.value : '';
-      const durationSeconds = visionDurationEl ? parseInt(visionDurationEl.value, 10) || 0 : 0;
-      const megapixels = visionMegapixelsEl ? parseFloat(visionMegapixelsEl.value) || 0 : 0;
+      const durationSeconds = visionDurationEl ? Number.parseInt(visionDurationEl.value, 10) || 0 : 0;
+      const megapixels = visionMegapixelsEl ? Number.parseFloat(visionMegapixelsEl.value) || 0 : 0;
       const negativePrompt = visionNegativePromptEl ? visionNegativePromptEl.value.trim() : '';
       const enhancePrompt = visionEnhancePromptEl ? visionEnhancePromptEl.checked : false;
       const resp = await fetch('/vision/api/generate', {
@@ -1559,7 +1559,7 @@
       storeVisionGenerateJobID(data.job_id);
       visionResultError.textContent = 'Generating — this can take a few minutes…';
       await pollVisionResult();
-    } catch (err) {
+    } catch {
       visionResultError.textContent = 'Could not reach the server to start generation.';
       updateVisionGenerateAvailability();
     }
@@ -1616,7 +1616,7 @@
       }
       const text = await resp.text();
       visionStatusEl.textContent = 'Could not switch: ' + text;
-    } catch (err) {
+    } catch {
       // err's own message isn't shown -- a plain, stable status line reads
       // better here than a raw fetch/network exception's own wording.
       visionStatusEl.textContent = 'Could not reach the server to switch modes.';
@@ -1746,9 +1746,9 @@
     }
 
     updateModeSwitchIndicator();
-    const suppressSwitch = !!(opts && opts.suppressSwitch);
+    const suppressSwitch = !!opts?.suppressSwitch;
     if (!suppressSwitch && visionEnabled && mode !== previousMode && (mode === 'chat' || mode === 'vision')) {
-      requestVisionSwitch(mode);
+      void requestVisionSwitch(mode);
     }
   }
 
@@ -1762,7 +1762,7 @@
   renderActiveTab();
   updateAttachAvailability();
   setMode('chat');
-  loadAgentOptions();
+  void loadAgentOptions();
 
   chatForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1773,7 +1773,7 @@
       return;
     }
     chatInput.value = '';
-    sendChatMessage(content);
+    void sendChatMessage(content);
   });
 
   // chat-input is a <textarea> (for multi-line questions) -- unlike <input>, it never submits
@@ -1797,7 +1797,7 @@
       correctionNote.hidden = true;
       return;
     }
-    runSearch(query, sortSelect.value);
+    void runSearch(query, sortSelect.value);
   });
 
   // loadSession asks which role the session has and shows #admin-link/#account-link
@@ -1819,15 +1819,15 @@
         accountLink.hidden = false;
         visionComfyLink.hidden = false;
         signedIn = true;
-        loadPersistedChats();
-        loadVisionMode();
+        void loadPersistedChats();
+        void loadVisionMode();
       }
     } catch (err) {
       // Non-critical: both links simply stay hidden.
     }
   }
 
-  loadSession();
+  void loadSession();
 
   // Mirrors admin.js's wireSignOut -- this page doesn't load admin.js (it's the public site), so
   // the same few lines are inlined rather than pulling in the whole script for one function.

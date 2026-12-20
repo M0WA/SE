@@ -135,7 +135,7 @@ func (f *fakeUserMCPServerStore) UpdateUserMCPServer(ctx context.Context, userID
 	return ports.ErrUserMCPServerNotFound
 }
 
-func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID string, id string) error {
+func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID, id string) error {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}

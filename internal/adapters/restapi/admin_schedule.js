@@ -161,7 +161,7 @@
 
   renderAdminNav();
   wireSignOut();
-  load();
+  void load();
 
   // Exports for the Node test runner only -- `typeof module` is undefined in
   // a browser's <script> tag, so this is a no-op there. See admin_schedule.test.js.
