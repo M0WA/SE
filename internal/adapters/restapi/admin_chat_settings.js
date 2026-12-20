@@ -164,6 +164,150 @@
 
   saveChatSettingsBtn.addEventListener('click', saveChatEndpoint);
 
+  const chatModelsStatusEl = document.getElementById('chat-models-status');
+  const chatModelsTableEl = document.getElementById('chat-models-table');
+  const chatModelNewNameEl = document.getElementById('chat-model-new-name');
+  const chatModelNewModelEl = document.getElementById('chat-model-new-model');
+  const chatModelNewPositionEl = document.getElementById('chat-model-new-position');
+  const addChatModelBtn = document.getElementById('add-chat-model-btn');
+  const chatModelAddStatusEl = document.getElementById('chat-model-add-status');
+
+  function setChatModelsError(msg) {
+    chatModelsStatusEl.style.color = 'var(--accent)';
+    chatModelsStatusEl.textContent = msg;
+  }
+
+  // deleteChatModelRequest is a local DELETE helper: admin.js's deleteRequest always parses a JSON
+  // body, but this endpoint answers 204 No Content.
+  async function deleteChatModelRequest(url) {
+    await checkResponse(await fetch(url, { method: 'DELETE' }));
+  }
+
+  function chatModelBody(m) {
+    return { name: m.name, model: m.model, enabled: m.enabled, position: m.position };
+  }
+
+  // saveChatModelRow PATCHes one row (full replace) from its inline inputs, then reloads the list.
+  async function saveChatModelRow(m, inputs) {
+    chatModelsStatusEl.textContent = '';
+    try {
+      await patchJSON('/admin/api/chat-models/' + encodeURIComponent(m.id), chatModelBody({
+        name: inputs.name.value,
+        model: inputs.model.value,
+        enabled: inputs.enabled.checked,
+        position: Number.parseInt(inputs.position.value, 10) || 0,
+      }));
+      await loadChatModels();
+    } catch (err) {
+      // Resync the row from the server so a failed toggle doesn't look saved, then re-show the error
+      // (a successful reload clears the status line).
+      await loadChatModels();
+      setChatModelsError('Could not save "' + m.name + '": ' + err.message);
+    }
+  }
+
+  async function deleteChatModel(m) {
+    if (!window.confirm('Remove the "' + m.name + '" model from the list?')) return;
+    chatModelsStatusEl.textContent = '';
+    try {
+      await deleteChatModelRequest('/admin/api/chat-models/' + encodeURIComponent(m.id));
+      await loadChatModels();
+    } catch (err) {
+      setChatModelsError('Could not delete "' + m.name + '": ' + err.message);
+    }
+  }
+
+  function chatModelInput(type, value, label) {
+    const el = document.createElement('input');
+    el.type = type;
+    el.className = 'field';
+    el.value = value;
+    el.setAttribute('aria-label', label);
+    return el;
+  }
+
+  function chatModelRowCells(m) {
+    const inputs = {
+      name: chatModelInput('text', m.name, 'Display name'),
+      model: chatModelInput('text', m.model, 'Model id'),
+      enabled: chatModelInput('checkbox', '', 'Enabled'),
+      position: chatModelInput('number', String(m.position || 0), 'Position'),
+    };
+    inputs.enabled.className = '';
+    inputs.enabled.checked = !!m.enabled;
+    // Toggling Enabled saves immediately, along with any other pending edits in this row.
+    inputs.enabled.addEventListener('change', () => saveChatModelRow(m, inputs));
+    const cell = (el) => {
+      const td = document.createElement('td');
+      td.appendChild(el);
+      return td;
+    };
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'text-button';
+    saveBtn.textContent = 'Save';
+    saveBtn.addEventListener('click', () => saveChatModelRow(m, inputs));
+    actions.appendChild(saveBtn);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'text-button';
+    setIconLabel(delBtn, 'delete', 'Delete');
+    delBtn.addEventListener('click', () => deleteChatModel(m));
+    actions.appendChild(delBtn);
+    return [cell(inputs.name), cell(inputs.model), cell(inputs.enabled), cell(inputs.position), actions];
+  }
+
+  function renderChatModels(models) {
+    clear(chatModelsTableEl);
+    if (models.length === 0) {
+      chatModelsStatusEl.style.color = 'var(--ink-muted)';
+      chatModelsStatusEl.textContent = 'No selectable models yet -- users only get the endpoint\'s default model.';
+      return;
+    }
+    chatModelsTableEl.appendChild(buildTable(
+      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'position' }, { label: '' }],
+      models,
+      chatModelRowCells,
+    ));
+  }
+
+  async function loadChatModels() {
+    try {
+      const models = await getJSON('/admin/api/chat-models');
+      chatModelsStatusEl.textContent = '';
+      renderChatModels(Array.isArray(models) ? models : []);
+    } catch (err) {
+      clear(chatModelsTableEl);
+      setChatModelsError('Could not load models: ' + err.message);
+    }
+  }
+
+  async function addChatModel() {
+    setButtonLoading(addChatModelBtn, true, 'Adding…');
+    chatModelAddStatusEl.textContent = '';
+    try {
+      await postJSON('/admin/api/chat-models', {
+        name: chatModelNewNameEl.value,
+        model: chatModelNewModelEl.value,
+        enabled: true,
+        position: Number.parseInt(chatModelNewPositionEl.value, 10) || 0,
+      });
+      chatModelNewNameEl.value = '';
+      chatModelNewModelEl.value = '';
+      chatModelNewPositionEl.value = '0';
+      await loadChatModels();
+    } catch (err) {
+      chatModelAddStatusEl.style.color = 'var(--accent)';
+      chatModelAddStatusEl.textContent = 'Could not add: ' + err.message;
+    } finally {
+      setButtonLoading(addChatModelBtn, false);
+    }
+  }
+
+  addChatModelBtn.addEventListener('click', addChatModel);
+
   // loadEmbeddingProviderOptions populates "Embedding provider" from every configured HTTP
   // embedding endpoint, mirroring loadAgentOptions' pattern -- best-effort: a failure just leaves
   // the built-in "(none)" option.
@@ -288,6 +432,7 @@
   renderAdminNav();
   wireSignOut();
   void loadChatEndpoint();
+  void loadChatModels();
   void loadChatVision();
   void loadGPUModeSettings();
 
@@ -297,5 +442,6 @@
       applyChatEndpoint, loadChatEndpoint, saveChatEndpoint, renderTokenUsageDonut, loadAgentOptions,
       applyChatVision, loadChatVision, saveChatVision, loadEmbeddingProviderOptions,
       applyGPUModeSettings, loadGPUModeSettings, saveGPUModeSettings,
+      renderChatModels, loadChatModels, addChatModel, deleteChatModel, saveChatModelRow,
     };
   }

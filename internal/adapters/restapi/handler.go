@@ -282,6 +282,12 @@ type Handler struct {
 	// agents backs the admin API's agent CRUD -- set on admin-server only,
 	// same *sqlrepo.Repository as chatEndpoints/mcpServers.
 	agents ports.AgentStore
+	// chatModels backs the admin chat-model allow-list CRUD API (admin-server)
+	// and the public GET /chat/models picker list (search-server).
+	chatModels ports.ChatModelStore
+	// chatModelsMu serializes admin create/update so the read-then-write
+	// uniqueness check on model/ID can't race.
+	chatModelsMu sync.Mutex
 	// users backs the admin API's user CRUD and handleLogin's DB-backed
 	// lookup on admin-server (the only login path -- there is no separate
 	// hardcoded admin account), plus search-server's /account routes and
@@ -409,6 +415,10 @@ type Config struct {
 	// Agents is set on admin-server only, backing the agent CRUD API -- the
 	// same *sqlrepo.Repository ChatEndpoints/MCPServers uses.
 	Agents ports.AgentStore
+	// ChatModels is the allow-list of selectable chat models: set on
+	// admin-server (CRUD) and search-server (picker list) -- same
+	// *sqlrepo.Repository as ChatEndpoints.
+	ChatModels ports.ChatModelStore
 	// Users is set on admin-server (user CRUD, handleLogin's DB-backed
 	// lookup) and search-server (/account routes, handleChat's per-user
 	// prompt lookup) -- same *sqlrepo.Repository as ChatEndpoints/MCPServers.
@@ -499,6 +509,7 @@ func New(cfg Config) *Handler {
 		mcpServers:            cfg.MCPServers,
 		mcpTools:              cfg.MCPTools,
 		agents:                cfg.Agents,
+		chatModels:            cfg.ChatModels,
 		users:                 cfg.Users,
 		userMCPServers:        cfg.UserMCPServers,
 		files:                 cfg.Files,
@@ -558,6 +569,7 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/search", h.requireAuthAPIOrInternalKey(h.handleSearch))
 	mux.HandleFunc("POST /chat", h.requireAuthAPI(h.handleChat))
 	mux.HandleFunc("/agents", h.requireAuthAPI(h.handleChatAgents))
+	mux.HandleFunc("/chat/models", h.requireAuthAPI(h.handleChatModels))
 	mux.HandleFunc("/session", h.requireAuthAPI(h.handleSession))
 	mux.HandleFunc("/account", h.requireAuthPage(h.handleAccountPage))
 	mux.HandleFunc("/account.js", h.handleAccountJS)
@@ -681,6 +693,9 @@ func (h *Handler) RoutesAdmin() http.Handler {
 	mux.HandleFunc("GET /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminGetMCPServer))
 	mux.HandleFunc("PATCH /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminUpdateMCPServer))
 	mux.HandleFunc("DELETE /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminDeleteMCPServer))
+	mux.HandleFunc("/admin/api/chat-models", h.requireAdminAuthAPI(h.handleAdminChatModels))
+	mux.HandleFunc("PATCH /admin/api/chat-models/{id}", h.requireAdminAuthAPI(h.handleAdminUpdateChatModel))
+	mux.HandleFunc("DELETE /admin/api/chat-models/{id}", h.requireAdminAuthAPI(h.handleAdminDeleteChatModel))
 	mux.HandleFunc("/admin/api/agents", h.requireAdminAuthAPI(h.handleAdminAgents))
 	mux.HandleFunc("GET /admin/api/agents/{id}", h.requireAdminAuthAPI(h.handleAdminGetAgent))
 	mux.HandleFunc("PATCH /admin/api/agents/{id}", h.requireAdminAuthAPI(h.handleAdminUpdateAgent))

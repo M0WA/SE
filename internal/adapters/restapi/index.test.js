@@ -1044,7 +1044,7 @@ test('sendChatMessage on success appends both turns to history and renders the a
   assert.equal(gotOpts.headers['Content-Type'], 'application/json');
   // At request time the active tab's history held only the user's turn -- the assistant's reply
   // is pushed only once the response comes back.
-  assert.deepEqual(JSON.parse(gotOpts.body), { messages: [{ role: 'user', content: 'what is the answer?' }], web_search: true, agent_id: '', chat_id: '' });
+  assert.deepEqual(JSON.parse(gotOpts.body), { messages: [{ role: 'user', content: 'what is the answer?' }], web_search: true, agent_id: '', model_id: '', chat_id: '' });
 
   const history = activeTab().history;
   assert.equal(history.length, 2);
@@ -2675,4 +2675,202 @@ test('loadVisionMode resumes an in-flight generation job left over from before a
   window.localStorage.setItem('se-vision-job-id', 'abc-123');
   await loadVisionMode();
   assert.ok(calls.includes('/vision/api/result?job_id=abc-123'));
+});
+
+// ---- model picker ----
+
+function modelSelect() { return document.getElementById('chat-model-select'); }
+const twoModels = () => [
+  { id: '', name: 'Default (llama-3)', default: true },
+  { id: 'big', name: 'Big', default: false },
+];
+
+test('renderModelSelectOptions: default entry relabels the "" option and shows the picker for 2+ entries', () => {
+  const { renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  const opts = Array.from(modelSelect().options).map((o) => [o.value, o.textContent]);
+  assert.deepEqual(opts, [['', 'Default (llama-3)'], ['big', 'Big']]);
+  assert.equal(modelSelect().hidden, false);
+});
+
+test('renderModelSelectOptions hides the picker for 0 or 1 entries and resets stale options', () => {
+  const { renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  renderModelSelectOptions([{ id: '', name: 'Default (llama-3)', default: true }]);
+  assert.equal(modelSelect().hidden, true);
+  assert.equal(modelSelect().options.length, 1);
+  renderModelSelectOptions([]);
+  assert.equal(modelSelect().hidden, true);
+  assert.equal(modelSelect().options[0].textContent, 'Default model');
+});
+
+test('renderModelSelectOptions falls back to the default when the tab\'s model is no longer offered', () => {
+  const { renderModelSelectOptions, activeTab } = loadFixture();
+  activeTab().modelId = 'gone';
+  renderModelSelectOptions(twoModels());
+  assert.equal(activeTab().modelId, '');
+  assert.equal(modelSelect().value, '');
+});
+
+test('renderModelSelectOptions keeps a still-offered model selected', () => {
+  const { renderModelSelectOptions, activeTab } = loadFixture();
+  activeTab().modelId = 'big';
+  renderModelSelectOptions(twoModels());
+  assert.equal(activeTab().modelId, 'big');
+  assert.equal(modelSelect().value, 'big');
+});
+
+test('loadModelOptions fetches /chat/models', async () => {
+  global.fetch = async (url) => {
+    if (url === '/chat/models') return { ok: true, json: async () => twoModels() };
+    return { ok: true, json: async () => [] };
+  };
+  const { loadModelOptions } = loadFixture();
+  await loadModelOptions();
+  assert.equal(modelSelect().options.length, 2);
+  assert.equal(modelSelect().hidden, false);
+});
+
+test('loadModelOptions treats a non-array body as no models', async () => {
+  global.fetch = async (url) => ({ ok: true, json: async () => (url === '/chat/models' ? {} : []) });
+  const { loadModelOptions } = loadFixture();
+  await loadModelOptions();
+  assert.equal(modelSelect().hidden, true);
+});
+
+test('loadModelOptions leaves the picker hidden on a failed fetch or network error', async () => {
+  const { loadModelOptions } = loadFixture();
+  global.fetch = async () => ({ ok: false, status: 500, text: async () => 'db down' });
+  await loadModelOptions();
+  assert.equal(modelSelect().hidden, true);
+  global.fetch = async () => { throw new Error('network down'); };
+  await loadModelOptions();
+  assert.equal(modelSelect().hidden, true);
+});
+
+test('choosing a model sets the tab\'s modelId and resyncs a persisted tab', async () => {
+  const calls = [];
+  global.fetch = async (url, opts) => {
+    if (url === '/chat/models') return { ok: true, json: async () => twoModels() };
+    calls.push([url, opts && opts.method, opts && opts.body && JSON.parse(opts.body)]);
+    return { ok: true, json: async () => ({}) };
+  };
+  const { renderModelSelectOptions, activeTab } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  const tab = activeTab();
+  tab.persisted = true;
+  tab.chatId = 'c9';
+  modelSelect().value = 'big';
+  modelSelect().dispatchEvent(new window.Event('change'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(tab.modelId, 'big');
+  const patch = calls.find((c) => c[0] === '/account/api/chats/c9');
+  assert.equal(patch[2].model_id, 'big');
+});
+
+test('switching tabs reflects each tab\'s own modelId; a stale one falls back to the default', () => {
+  const { renderModelSelectOptions, newChatTab, switchTab, activeTab } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  const first = activeTab();
+  first.modelId = 'big';
+  const second = newChatTab();
+  assert.equal(modelSelect().value, '');
+  switchTab(first.id);
+  assert.equal(modelSelect().value, 'big');
+  second.modelId = 'removed';
+  switchTab(second.id);
+  assert.equal(modelSelect().value, '');
+  assert.equal(second.modelId, '');
+});
+
+test('sendChatMessage includes the tab\'s model_id in the request body', async () => {
+  let gotBody;
+  global.fetch = async (url, opts) => {
+    if (url === '/chat') gotBody = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ answer: 'answer' }) };
+  };
+  const { sendChatMessage, activeTab, renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  activeTab().modelId = 'big';
+  await sendChatMessage('q');
+  assert.equal(gotBody.model_id, 'big');
+});
+
+test('sendChatMessage omits model_id when the model list never loaded', async () => {
+  let gotBody;
+  global.fetch = async (url, opts) => {
+    if (url === '/chat') gotBody = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ answer: 'answer' }) };
+  };
+  const { sendChatMessage, activeTab } = loadFixture();
+  activeTab().modelId = 'stale';
+  await sendChatMessage('q');
+  assert.equal(gotBody.model_id, '');
+});
+
+test('a 400 for a chosen model resets to the default, refreshes the picker and hints', async () => {
+  let modelFetches = 0;
+  global.fetch = async (url) => {
+    if (url === '/chat') return { ok: false, status: 400, text: async () => 'model not available\n' };
+    if (url === '/chat/models') {
+      modelFetches++;
+      // The load-time fetch still offers 'big'; the refresh after the 400 no longer does.
+      return { ok: true, json: async () => (modelFetches === 1 ? twoModels() : [{ id: '', name: 'Default (llama-3)', default: true }]) };
+    }
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+  };
+  const { sendChatMessage, activeTab, renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  activeTab().modelId = 'big';
+  await sendChatMessage('q');
+  assert.equal(activeTab().modelId, '');
+  assert.equal(modelFetches, 2);
+  assert.match(document.getElementById('chat-status').textContent, /no longer available, switched to default/);
+});
+
+test('a 400 for a chosen model on a background tab leaves the status line alone', async () => {
+  global.fetch = async (url) => {
+    if (url === '/chat') return { ok: false, status: 400, text: async () => 'model not available\n' };
+    if (url === '/chat/models') return { ok: true, json: async () => twoModels() };
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+  };
+  const { sendChatMessage, activeTab, newChatTab, renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  const first = activeTab();
+  first.modelId = 'big';
+  const pending = sendChatMessage('q');
+  newChatTab();
+  await pending;
+  assert.equal(first.modelId, '');
+});
+
+test('forkActiveTab carries over modelId', async () => {
+  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'a' }) });
+  const { forkActiveTab, activeTab } = loadFixture();
+  activeTab().modelId = 'big';
+  assert.equal(forkActiveTab().modelId, 'big');
+});
+
+test('export/import round trips model_id and defaults to empty', () => {
+  const { serializeTab, deserializeTab, importTabFromJSON, activeTab } = loadFixture();
+  const parsed = deserializeTab(serializeTab({ title: 't', history: [], agentId: '', modelId: 'big' }));
+  assert.equal(parsed.modelId, 'big');
+  assert.equal(JSON.parse(serializeTab({ title: 't', history: [] })).model_id, '');
+  assert.equal(deserializeTab(JSON.stringify({ history: [] })).modelId, '');
+  importTabFromJSON(JSON.stringify({ title: 'I', history: [], model_id: 'big' }));
+  assert.equal(activeTab().modelId, 'big');
+});
+
+test('loadPersistedChats restores model_id', async () => {
+  global.fetch = async (url) => {
+    if (url === '/account/api/chats') {
+      return { ok: true, json: async () => [{ id: 'c1', title: 'T', model_id: 'big', history: [] }, { id: 'c2', title: 'U', history: [] }] };
+    }
+    if (url === '/chat/models') return { ok: true, json: async () => twoModels() };
+    return { ok: true, json: async () => [] };
+  };
+  const { loadPersistedChats, tabs } = loadFixture();
+  await loadPersistedChats();
+  assert.equal(tabs[0].modelId, 'big');
+  assert.equal(tabs[1].modelId, '');
 });

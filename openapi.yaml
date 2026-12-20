@@ -174,11 +174,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatResponse" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          description: >-
+            Invalid body or message role, or ChatRequest.model_id names an
+            unknown or disabled model (plain-text body "model not available").
+          content:
+            text/plain:
+              schema: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "405": { $ref: "#/components/responses/BadRequest" }
         "502": { $ref: "#/components/responses/BadGateway" }
         "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /chat/models:
+    get:
+      tags: [search]
+      summary: List the models a signed-in session may pick for a chat turn
+      description: >-
+        Reachable by any signed-in session. When the chat endpoint is
+        configured the first entry is always the synthetic default
+        (id "", name "Default (<endpoint model>)", default true), so the
+        picker's empty value means "use the default". It is followed by
+        every ENABLED row of the admin allow-list (/admin/api/chat-models)
+        in position order; only the synthetic entry carries default true. The
+        upstream model id of a row is never exposed. Pass an entry's id as ChatRequest.model_id.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatModelPublic" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "500":
+          description: The allow-list store failed.
+          content:
+            text/plain:
+              schema: { type: string }
 
   /agents:
     get:
@@ -1631,6 +1665,88 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MCPServerToolsList" }
         "400": { $ref: "#/components/responses/BadRequest" }
+
+  /admin/api/chat-models:
+    get:
+      tags: [admin]
+      summary: List every selectable chat model (enabled or not)
+      description: >-
+        The allow-list of upstream model ids users may pick per chat turn.
+        All rows share the single chat endpoint's base URL and API key;
+        only the model id sent upstream differs. Ordered by position, then name.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatModel" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    post:
+      tags: [admin]
+      summary: Add a selectable chat model
+      description: >-
+        The id is minted server-side from name (deduped). 400 on an empty
+        or oversize name (max 100) or model (max 200), or a model value
+        already present in another row (case-sensitive).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatModelRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatModel" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/chat-models/{id}:
+    patch:
+      tags: [admin]
+      summary: Replace a selectable chat model's editable fields
+      description: Full replace, same validation as POST (the duplicate-model check excludes this row).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatModelRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatModel" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    delete:
+      tags: [admin]
+      summary: Remove a selectable chat model
+      description: >-
+        Pinned chats that stored this id fall back to the endpoint default
+        (POST /chat rejects an unknown model_id with 400).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/agents:
     get:
@@ -3148,6 +3264,12 @@ components:
             server's own prompt injected) as native tool-calling functions,
             letting the model invoke one if it chooses to; false makes none
             of them available.
+        model_id:
+          type: string
+          description: >-
+            The id of an enabled chat model (see GET /chat/models) to use
+            for this turn instead of the endpoint's default model -- omit
+            or send empty for the default. An unknown or disabled id is a 400.
         agent_id:
           type: string
           description: >-
@@ -3632,12 +3754,43 @@ components:
         size: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
 
+    ChatModelPublic:
+      type: object
+      description: One chat model picker entry. No upstream model id.
+      properties:
+        id: { type: string, description: 'Empty for the synthetic default entry.' }
+        name: { type: string }
+        default: { type: boolean }
+
+    ChatModelRequest:
+      type: object
+      required: [name, model]
+      properties:
+        name: { type: string, maxLength: 100, description: Display label. }
+        model: { type: string, maxLength: 200, description: Upstream model id sent to the chat backend; unique among rows. }
+        enabled: { type: boolean }
+        position: { type: integer, description: Ascending sort order. }
+
+    ChatModel:
+      allOf:
+        - $ref: "#/components/schemas/ChatModelRequest"
+        - type: object
+          properties:
+            id: { type: string, description: Minted from name at creation; never changed. }
+
     PersistedChatRequest:
       type: object
       required: [title]
       properties:
         title: { type: string, description: "Must not be empty." }
         agent_id: { type: string }
+        model_id:
+          type: string
+          maxLength: 20
+          description: >-
+            The chat model id picked for this chat (see GET /chat/models).
+            Not validated against the allow-list on save, since the model
+            may be disabled later -- POST /chat is the validator.
         history:
           type: array
           items: { $ref: "#/components/schemas/ChatMessage" }
@@ -3658,6 +3811,7 @@ components:
         id: { type: string, description: "A random opaque token -- see sqlrepo.randomChatID." }
         title: { type: string }
         agent_id: { type: string }
+        model_id: { type: string }
         history:
           type: array
           items: { $ref: "#/components/schemas/ChatMessage" }

@@ -41,6 +41,7 @@
   const chatAttachInput = document.getElementById('chat-attach-input');
   const chatWebSearch = document.getElementById('chat-web-search');
   const chatAgentSelect = document.getElementById('chat-agent-select');
+  const chatModelSelect = document.getElementById('chat-model-select');
   const chatTokenUsage = document.getElementById('chat-token-usage');
   const chatTokenUsageMini = document.getElementById('chat-token-usage-mini');
   const chatTokenUsageSummary = document.getElementById('chat-token-usage-summary');
@@ -63,7 +64,7 @@
   function makeTab(overrides) {
     const id = nextTabId++;
     return {
-      id: id, title: 'Chat ' + id, history: [], tokenUsage: null, agentId: '',
+      id: id, title: 'Chat ' + id, history: [], tokenUsage: null, agentId: '', modelId: '',
       // persisted/chatId: whether this tab is pinned to a server-side PersistedChat row -- only
       // a persisted tab may attach files or survive a page reload.
       persisted: false, chatId: null,
@@ -118,6 +119,61 @@
 
   chatAgentSelect.addEventListener('change', () => {
     activeTab().agentId = chatAgentSelect.value;
+  });
+
+  // modelOptionsLoaded gates the stale-model fallback: until GET /chat/models has answered, the
+  // picker has no options, so a restored tab's stored model must not be mistaken for a removed one.
+  let modelOptionsLoaded = false;
+
+  // syncModelSelect reflects tab's model in the picker; once the options are known, a model that
+  // is no longer offered (disabled/removed since it was chosen) falls back to the default.
+  function syncModelSelect(tab) {
+    chatModelSelect.value = tab.modelId || '';
+    if (modelOptionsLoaded && chatModelSelect.value !== (tab.modelId || '')) {
+      tab.modelId = '';
+      chatModelSelect.value = '';
+    }
+  }
+
+  // renderModelSelectOptions populates the model picker from GET /chat/models. The server's
+  // first entry (id "") is the endpoint's default and relabels the built-in "" option; every other
+  // entry is an enabled allow-list model. The picker stays hidden unless there is a real choice
+  // (2+ entries). A tab whose stored model is no longer offered falls back to the default.
+  function renderModelSelectOptions(models) {
+    while (chatModelSelect.options.length > 1) chatModelSelect.remove(1);
+    chatModelSelect.options[0].textContent = 'Default model';
+    for (const m of models) {
+      if (m.id === '') {
+        chatModelSelect.options[0].textContent = m.name;
+        continue;
+      }
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.name;
+      chatModelSelect.appendChild(opt);
+    }
+    chatModelSelect.hidden = models.length < 2;
+    modelOptionsLoaded = true;
+    syncModelSelect(activeTab());
+  }
+
+  // loadModelOptions fetches the picker's options once on load -- best-effort: a failure leaves
+  // the picker hidden rather than blocking the page.
+  async function loadModelOptions() {
+    try {
+      const resp = await fetch('/chat/models');
+      if (!resp.ok) return;
+      const models = await resp.json();
+      renderModelSelectOptions(Array.isArray(models) ? models : []);
+    } catch (err) {
+      // Leave the picker hidden.
+    }
+  }
+
+  chatModelSelect.addEventListener('change', () => {
+    const tab = activeTab();
+    tab.modelId = chatModelSelect.value;
+    void resyncPersistedChat(tab);
   });
 
   // buildDonutSVG/buildDonutLegend render a per-turn token-usage chart -- a small local
@@ -799,6 +855,8 @@
     // Reflect this tab's chosen agent in the picker -- falls back to "Default agent" if none was
     // selected, or it names an agent with no matching option (e.g. imported, or since deleted).
     chatAgentSelect.value = tab.agentId || '';
+    // Same for the model picker: an unknown/disabled model id falls back to the default option.
+    syncModelSelect(tab);
   }
 
   // renderTabs rebuilds the tab strip from `tabs` -- called after any change to the list or
@@ -883,6 +941,7 @@
       history: source.history.map((m) => ({ ...m })),
       tokenUsage: source.tokenUsage,
       agentId: source.agentId,
+      modelId: source.modelId,
     });
     tabs.push(tab);
     activeTabId = tab.id;
@@ -916,7 +975,7 @@
       await fetch('/account/api/chats/' + encodeURIComponent(tab.chatId), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', history: tab.history }),
+        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', model_id: tab.modelId || '', history: tab.history }),
       });
     } catch (err) {
       // Non-critical: see doc comment above.
@@ -930,7 +989,7 @@
       const resp = await fetch('/account/api/chats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', history: tab.history }),
+        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', model_id: tab.modelId || '', history: tab.history }),
       });
       if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
       const data = await resp.json();
@@ -1001,7 +1060,7 @@
   // from the DOM-triggering functions below so the format is testable without a real file round
   // trip.
   function serializeTab(tab) {
-    return JSON.stringify({ title: tab.title, history: tab.history, agent_id: tab.agentId || '' }, null, 2);
+    return JSON.stringify({ title: tab.title, history: tab.history, agent_id: tab.agentId || '', model_id: tab.modelId || '' }, null, 2);
   }
 
   // deserializeTab validates/normalizes an imported chat export -- tolerant of a hand-edited/
@@ -1022,7 +1081,8 @@
       }));
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
     const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id : '';
-    return { title: title, history: history, agentId: agentId };
+    const modelId = typeof parsed.model_id === 'string' ? parsed.model_id : '';
+    return { title: title, history: history, agentId: agentId, modelId: modelId };
   }
 
   // exportActiveTab downloads the active tab as JSON via a throwaway <a download> link -- the
@@ -1042,7 +1102,7 @@
 
   function importTabFromJSON(jsonText) {
     const parsedTab = deserializeTab(jsonText);
-    const tab = makeTab({ title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId });
+    const tab = makeTab({ title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId, modelId: parsedTab.modelId });
     tabs.push(tab);
     activeTabId = tab.id;
     renderTabs();
@@ -1259,6 +1319,7 @@
           title: c.title,
           history: (c.history || []).map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [] })),
           agentId: c.agent_id || '',
+          modelId: c.model_id || '',
           persisted: true,
           chatId: c.id,
         }));
@@ -1312,6 +1373,9 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: toWireHistory(tab.history), web_search: chatWebSearch.checked, agent_id: tab.agentId || '',
+          // model_id only once the picker's options are known: until then (or after a failed fetch)
+          // a stored id can't be validated or changed by the user, and a stale one would 400 forever.
+          model_id: (modelOptionsLoaded ? tab.modelId : '') || '',
           // chat_id, only for a pinned tab -- scopes this turn's file-access token to this chat,
           // so the file-operations MCP server only sees this chat's files.
           chat_id: tab.persisted ? (tab.chatId || '') : '',
@@ -1319,6 +1383,14 @@
       });
       if (!resp.ok) {
         const msg = await resp.text();
+        if (resp.status === 400 && tab.modelId) {
+          // The chosen model was disabled/removed while the page was open: drop it, refresh the
+          // picker, and tell the user their next send uses the default.
+          tab.modelId = '';
+          await loadModelOptions();
+          if (tab.id === activeTabId) chatStatus.textContent = 'Model no longer available, switched to default. Send again.';
+          return;
+        }
         if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: ' + msg.trim();
         return;
       }
@@ -1763,6 +1835,7 @@
   updateAttachAvailability();
   setMode('chat');
   void loadAgentOptions();
+  void loadModelOptions();
 
   chatForm.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1853,7 +1926,7 @@
       escapeHTML, renderInline, renderMarkdown, normalizeMathDelimiters,
       parseLatex, renderLatexNodes, renderMathSpan, flattenLatexMacrosOnly,
       buildDonutSVG, buildDonutLegend, tokenUsageSegments, renderTokenUsage,
-      loadSession, renderAgentSelectOptions, loadAgentOptions,
+      loadSession, renderAgentSelectOptions, loadAgentOptions, renderModelSelectOptions, loadModelOptions,
       uploadAttachedFile, renderChatFiles, loadChatFiles, deleteChatFile,
       loadVisionMode, requestVisionSwitch, refreshVisionStatus, renderVisionStatus,
       updateChatAvailability, updateModeSwitchIndicator, visionModePollWhileInProgress,

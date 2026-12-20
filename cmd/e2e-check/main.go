@@ -155,6 +155,8 @@ func main() {
 		{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
 		{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
 		{"chat: over-length message rejected", c.checkChatValidationBoundary},
+		{"chat models: public list has a default entry", c.checkChatModelsPublicList},
+		{"chat models: unknown model_id rejected", c.checkChatModelUnknownRejected},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
 		{"vision generate: empty prompt rejected", c.checkVisionGenerateValidatesEmptyPrompt},
 		{"vision generate: invalid aspect_ratio rejected", c.checkVisionGenerateValidatesAspectRatio},
@@ -189,6 +191,7 @@ func main() {
 		{"admin: comfyui proxy authenticates to gpu-control", c.checkAdminComfyProxyAuth},
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
+		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
@@ -2936,6 +2939,7 @@ func (c *client) checkUploadSizeLimitEnforced() error {
 type pinnedChatResponse struct {
 	ID      string           `json:"id"`
 	Title   string           `json:"title"`
+	ModelID string           `json:"model_id"`
 	History []map[string]any `json:"history"`
 }
 
@@ -3562,4 +3566,178 @@ func (c *client) checkAccountPasswordRoundTrip(username, originalPassword string
 		}
 		return nil
 	}
+}
+
+const (
+	pathChatModels      = "/chat/models"
+	pathAdminChatModels = "/admin/api/chat-models"
+	defaultModelPrefix  = "Default ("
+)
+
+type publicChatModel struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Default bool   `json:"default"`
+}
+
+type adminChatModel struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Model    string `json:"model"`
+	Enabled  bool   `json:"enabled"`
+	Position int    `json:"position"`
+}
+
+// checkChatModelsPublicList proves GET /chat/models answers 200 and, when
+// the chat endpoint is configured, leads with the synthetic default entry
+// (id "", default true) that the picker's empty value maps to.
+func (c *client) checkChatModelsPublicList() error {
+	var models []publicChatModel
+	if _, err := c.getJSON(pathChatModels, &models); err != nil {
+		return err
+	}
+	if len(models) == 0 {
+		return skip("chat endpoint not configured (empty model list)")
+	}
+	if models[0].ID != "" || !models[0].Default {
+		return fmt.Errorf("expected the first entry to be the default (id \"\", default true), got %+v", models[0])
+	}
+	return nil
+}
+
+// checkChatModelUnknownRejected proves POST /chat with a model_id that is
+// not in the allow-list is a 400, not a silent fallback to the default.
+// Never reaches the model, so it is safe while the GPU host is busy; a 503
+// (chat disabled/unconfigured, or GPU in Vision mode) is a skip.
+func (c *client) checkChatModelUnknownRejected() error {
+	status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": smokeTestMessage}},
+		"model_id": "e2e-check-no-such-model",
+	})
+	if err != nil {
+		return err
+	}
+	if status == http.StatusServiceUnavailable {
+		return skip("chat unavailable (503)")
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for an unknown model_id, got %d: %s", status, truncate(body, 200))
+	}
+	return nil
+}
+
+// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
+// list (admin and public), duplicate upstream id rejected, pinned chat
+// stores/returns model_id, delete, second delete 404. The row reuses the
+// current default's upstream id (parsed from the synthetic "Default (...)"
+// entry), so enabling it never switches the live GPU host to another model.
+// The final /chat round trip with that model_id is skipped when chat is
+// unavailable.
+func (c *client) checkAdminChatModelCRUD() error {
+	var public []publicChatModel
+	if _, err := c.getJSON(pathChatModels, &public); err != nil {
+		return err
+	}
+	upstream := "e2e-check-scratch-model"
+	if len(public) > 0 && strings.HasPrefix(public[0].Name, defaultModelPrefix) {
+		upstream = strings.TrimSuffix(strings.TrimPrefix(public[0].Name, defaultModelPrefix), ")")
+	}
+	body := map[string]any{"name": scratchName, "model": upstream, "enabled": true, "position": 999}
+	var created adminChatModel
+	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+		return err
+	}
+	if created.ID == "" {
+		return fmt.Errorf("expected a minted id, got %+v", created)
+	}
+	deleted := false
+	defer func() {
+		if !deleted {
+			_, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID)
+		}
+	}()
+
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return err
+	}
+	if !containsChatModel(all, created.ID) {
+		return fmt.Errorf("created model %q not in the admin list", created.ID)
+	}
+
+	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
+	}
+
+	var listed []publicChatModel
+	if _, err := c.getJSON(pathChatModels, &listed); err != nil {
+		return err
+	}
+	found := false
+	for _, m := range listed {
+		if m.ID == created.ID {
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("enabled model %q not in GET /chat/models", created.ID)
+	}
+
+	var pin pinnedChatResponse
+	if _, err := c.postJSON(pathAccountChats, map[string]any{
+		"title": "e2e-check model", "agent_id": "", "model_id": created.ID,
+		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
+	}, &pin); err != nil {
+		return err
+	}
+	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + pin.ID) }()
+	if pin.ModelID != created.ID {
+		return fmt.Errorf("expected pinned chat model_id %q, got %q", created.ID, pin.ModelID)
+	}
+	var chats []pinnedChatResponse
+	if _, err := c.getJSON(pathAccountChats, &chats); err != nil {
+		return err
+	}
+	read := false
+	for _, ch := range chats {
+		if ch.ID == pin.ID && ch.ModelID == created.ID {
+			read = true
+		}
+	}
+	if !read {
+		return fmt.Errorf("pinned chat %q did not return model_id %q on read", pin.ID, created.ID)
+	}
+
+	cStatus, cBody, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "Reply with exactly the single word: PONG"}},
+		"model_id": created.ID,
+	})
+	if err != nil {
+		return err
+	}
+	if cStatus != http.StatusOK && cStatus != http.StatusServiceUnavailable {
+		return fmt.Errorf("POST /chat with model_id: expected 200 (or 503 when chat is unavailable), got %d: %s", cStatus, truncate(cBody, 200))
+	}
+
+	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
+		return err
+	}
+	deleted = true
+	if st, _ := c.deleteRequest(pathAdminChatModels + "/" + created.ID); st != http.StatusNotFound {
+		return fmt.Errorf("expected 404 on a second delete, got %d", st)
+	}
+	return nil
+}
+
+func containsChatModel(models []adminChatModel, id string) bool {
+	for _, m := range models {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
 }

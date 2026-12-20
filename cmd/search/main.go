@@ -100,6 +100,7 @@ func main() {
 		Sessions:             repo,
 		ChatEndpoints:        repo,
 		Agents:               repo,
+		ChatModels:           repo,
 		Users:                repo,
 		UserMCPServers:       repo,
 		Files:                repo,
@@ -109,7 +110,7 @@ func main() {
 		EmbeddingRepo:        repo,
 		Embedders:            embedders,
 		InternalVisionAPIKey: internalVisionAPIKey,
-		Chat:                 application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey}),
+		Chat:                 application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey}),
 		GPUModeService:       gpuModeService,
 	})
 

@@ -230,6 +230,12 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			system_prompt TEXT NOT NULL DEFAULT '', mcp_server_ids TEXT NOT NULL DEFAULT '[]',
 			enabled BOOLEAN NOT NULL DEFAULT true
 		)`,
+		// chat_models is the admin-curated allow-list of upstream model ids a
+		// user may pick per chat turn (see domain.ChatModel).
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0
+		)`,
 		// content_dedup_lock is a single sentinel row (id=1) whose
 		// in_progress flag TryAcquireContentDedupLock/ReleaseContentDedupLock
 		// claim/clear via a conditional UPDATE -- a real DB row so every
@@ -317,6 +323,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS chats (
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
+			model_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
@@ -531,6 +538,11 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			system_prompt TEXT NOT NULL, mcp_server_ids TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true
 		) ENGINE=InnoDB`,
+		// See the sqlite dialect's chat_models comment.
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, model VARCHAR(255) NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0
+		) ENGINE=InnoDB`,
 		// See the sqlite dialect's content_dedup_lock comment.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
 			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
@@ -586,6 +598,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS chats (
 			id VARCHAR(32) NOT NULL, user_id VARCHAR(20) NOT NULL,
 			title VARCHAR(255) NOT NULL, agent_id VARCHAR(20) NOT NULL DEFAULT '',
+			model_id VARCHAR(20) NOT NULL DEFAULT '',
 			history LONGTEXT NOT NULL,
 			created_at VARCHAR(64) NOT NULL, updated_at VARCHAR(64) NOT NULL,
 			PRIMARY KEY (id),
@@ -791,6 +804,11 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			system_prompt TEXT NOT NULL DEFAULT '', mcp_server_ids TEXT NOT NULL DEFAULT '[]',
 			enabled BOOLEAN NOT NULL DEFAULT true
 		)`,
+		// See the sqlite dialect's chat_models comment.
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0
+		)`,
 		// See the sqlite dialect's content_dedup_lock comment.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
 			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
@@ -845,6 +863,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS chats (
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
+			model_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,

@@ -190,6 +190,9 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if err := r.migrateChatEndpointColumns(ctx); err != nil {
 		return err
 	}
+	if err := r.migrateChatColumns(ctx); err != nil {
+		return err
+	}
 	if err := r.migrateSessionColumns(ctx); err != nil {
 		return err
 	}
@@ -365,6 +368,16 @@ func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 		return err
 	}
 	return r.addColumnIfMissing(ctx, "chat_endpoint", existing, "default_agent_id", "default_agent_id TEXT NOT NULL DEFAULT ''")
+}
+
+// migrateChatColumns adds chats.model_id (see domain.PersistedChat.ModelID)
+// to a table predating it; the default ” means "the endpoint's default model".
+func (r *Repository) migrateChatColumns(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "chats")
+	if err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chats", existing, "model_id", "model_id VARCHAR(20) NOT NULL DEFAULT ''")
 }
 
 // migrateSessionColumns adds role/user_id to a sessions table that predates

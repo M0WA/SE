@@ -1399,6 +1399,10 @@ button:focus-visible {
   color: var(--ink-muted);
 }
 
+.chat-agent-select[hidden] {
+  display: none;
+}
+
 .chat-status {
   margin: 1rem 0 0;
   color: var(--ink-muted);

@@ -18,6 +18,7 @@ type pinnedChatResp struct {
 	ID        string               `json:"id"`
 	Title     string               `json:"title"`
 	AgentID   string               `json:"agent_id"`
+	ModelID   string               `json:"model_id"`
 	History   []domain.ChatMessage `json:"history"`
 	CreatedAt string               `json:"created_at"`
 	UpdatedAt string               `json:"updated_at"`

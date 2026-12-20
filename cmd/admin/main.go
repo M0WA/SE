@@ -97,6 +97,7 @@ func main() {
 		MCPServers:            repo,
 		MCPTools:              mcpclient.New(),
 		Agents:                repo,
+		ChatModels:            repo,
 		Users:                 repo,
 		Health:                repo,
 		Sessions:              repo,

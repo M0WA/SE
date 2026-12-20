@@ -12,7 +12,11 @@ type PersistedChat struct {
 	OwnerUserID string
 	Title       string
 	AgentID     string
-	History     []ChatMessage
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// ModelID is the chat_models row id picked for this chat; empty means
+	// the endpoint's default model. Not validated on save (the row may be
+	// disabled later) -- ChatService rejects an unavailable one per turn.
+	ModelID   string
+	History   []ChatMessage
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }

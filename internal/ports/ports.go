@@ -816,6 +816,28 @@ type AgentStore interface {
 	DeleteAgent(ctx context.Context, id string) error
 }
 
+// ErrChatModelNotFound is returned by ChatModelStore's Update and Delete when
+// no chat model with the given ID exists -- AgentStore's sibling of
+// ErrAgentNotFound above.
+var ErrChatModelNotFound = errors.New("chat model not found")
+
+// ErrChatModelUnavailable is returned by the chat service when a turn asks for
+// a model id that is unknown, disabled, or not resolvable (no store wired).
+var ErrChatModelUnavailable = errors.New("chat model not available")
+
+// ChatModelStore persists the admin-configured domain.ChatModel allow-list --
+// a list of many, like AgentStore.
+type ChatModelStore interface {
+	// ListChatModels lists every row (enabled or not), ordered by position
+	// then name.
+	ListChatModels(ctx context.Context) ([]domain.ChatModel, error)
+	CreateChatModel(ctx context.Context, m domain.ChatModel) error
+	// UpdateChatModel returns ErrChatModelNotFound if no row with m.ID exists.
+	UpdateChatModel(ctx context.Context, m domain.ChatModel) error
+	// DeleteChatModel returns ErrChatModelNotFound if no row with id exists.
+	DeleteChatModel(ctx context.Context, id string) error
+}
+
 // MCPToolProvider opens one session per chat turn, spanning tool discovery
 // through every follow-up round's tool calls -- MCP's session-oriented
 // usage pattern, not a fresh spawn+handshake per call. Open is best-effort

@@ -656,3 +656,179 @@ test('clicking "Save GPU mode settings" invokes saveGPUModeSettings', async () =
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(patched, true);
 });
+
+// ---- Selectable models ----
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function modelsFetch(state) {
+  // state.models: list returned by GET; state.calls: recorded non-GET calls; state.fail: {method: status}.
+  return async (url, opts) => {
+    const method = (opts && opts.method) || 'GET';
+    if (url.includes('/admin/api/chat-models')) {
+      if (method !== 'GET') {
+        state.calls.push({ url, method, body: opts.body ? JSON.parse(opts.body) : null });
+      }
+      if (state.fail && state.fail[method]) {
+        return { ok: false, status: 400, text: async () => state.fail[method], json: async () => ({}) };
+      }
+      if (method === 'DELETE') return { ok: true, status: 204, text: async () => '', json: async () => { throw new Error('no body'); } };
+      if (method === 'GET') return { ok: true, json: async () => state.models };
+      return { ok: true, json: async () => ({}) };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint() };
+    if (url.includes('/admin/api/chat-vision')) return { ok: true, json: async () => baseChatVision() };
+    if (url.includes('/admin/api/gpu-mode')) return { ok: true, json: async () => baseGPUMode() };
+    return { ok: true, json: async () => [] };
+  };
+}
+
+const sampleModels = () => [
+  { id: 'fast', name: 'Fast <b>', model: 'org/fast-7b', enabled: true, position: 1 },
+  { id: 'big', name: 'Big', model: 'org/big-70b', enabled: false, position: 2 },
+];
+
+test('loadChatModels shows the empty-state message with no models', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  assert.equal(document.getElementById('chat-models-table').children.length, 0);
+  assert.match(document.getElementById('chat-models-status').textContent, /No selectable models/);
+});
+
+test('loadChatModels renders one editable row per model and escapes names', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const rows = document.querySelectorAll('#chat-models-table tbody tr');
+  assert.equal(rows.length, 2);
+  const first = rows[0].querySelectorAll('input');
+  assert.equal(first[0].value, 'Fast <b>');
+  assert.equal(first[1].value, 'org/fast-7b');
+  assert.equal(first[2].checked, true);
+  assert.equal(first[3].value, '1');
+  assert.equal(rows[1].querySelectorAll('input')[2].checked, false);
+  assert.equal(rows[0].querySelector('b'), null, 'name must not be parsed as HTML');
+  assert.equal(document.getElementById('chat-models-status').textContent, '');
+});
+
+test('loadChatModels tolerates a non-array response and reports a load failure', async () => {
+  const state = { models: {}, calls: [] };
+  const mod = loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  assert.match(document.getElementById('chat-models-status').textContent, /No selectable models/);
+
+  global.fetch = async () => ({ ok: false, status: 500, text: async () => 'db down' });
+  await mod.loadChatModels();
+  assert.match(document.getElementById('chat-models-status').textContent, /Could not load models: db down/);
+});
+
+test('addChatModel POSTs the form, clears it, and reloads', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  document.getElementById('chat-model-new-name').value = 'Fast';
+  document.getElementById('chat-model-new-model').value = 'org/fast-7b';
+  document.getElementById('chat-model-new-position').value = '3';
+  state.models = sampleModels();
+  document.getElementById('add-chat-model-btn').dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.deepEqual(state.calls[0], {
+    url: '/admin/api/chat-models', method: 'POST',
+    body: { name: 'Fast', model: 'org/fast-7b', enabled: true, position: 3 },
+  });
+  assert.equal(document.getElementById('chat-model-new-name').value, '');
+  assert.equal(document.getElementById('chat-model-new-position').value, '0');
+  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 2);
+  assert.equal(document.getElementById('add-chat-model-btn').disabled, false);
+});
+
+test('addChatModel shows the server error inline and keeps the form', async () => {
+  const state = { models: [], calls: [], fail: { POST: 'duplicate model' } };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  document.getElementById('chat-model-new-name').value = 'Fast';
+  document.getElementById('chat-model-new-position').value = 'abc';
+  document.getElementById('add-chat-model-btn').dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.match(document.getElementById('chat-model-add-status').textContent, /Could not add: duplicate model/);
+  assert.equal(document.getElementById('chat-model-new-name').value, 'Fast');
+  assert.equal(state.calls[0].body.position, 0);
+  assert.equal(document.getElementById('add-chat-model-btn').disabled, false);
+});
+
+test('toggling Enabled PATCHes the full row immediately', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const row = document.querySelectorAll('#chat-models-table tbody tr')[1];
+  const cb = row.querySelectorAll('input')[2];
+  cb.checked = true;
+  cb.dispatchEvent(new window.Event('change'));
+  await tick(); await tick();
+  assert.deepEqual(state.calls[0], {
+    url: '/admin/api/chat-models/big', method: 'PATCH',
+    body: { name: 'Big', model: 'org/big-70b', enabled: true, position: 2 },
+  });
+});
+
+function saveButton(root) {
+  return Array.from(root.querySelectorAll('button')).find((b) => b.textContent === 'Save');
+}
+
+test('the row Save button PATCHes edited fields; a bad position falls back to 0', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const row = document.querySelectorAll('#chat-models-table tbody tr')[0];
+  const inputs = row.querySelectorAll('input');
+  inputs[0].value = 'Faster';
+  inputs[3].value = '';
+  saveButton(row).dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.name, 'Faster');
+  assert.equal(state.calls[0].body.position, 0);
+});
+
+test('a failed row save shows an inline error', async () => {
+  const state = { models: sampleModels(), calls: [], fail: { PATCH: 'model already listed' } };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  saveButton(document.querySelector('#chat-models-table')).dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.match(document.getElementById('chat-models-status').textContent, /Could not save "Fast <b>": model already listed/);
+  // The table was reloaded (still rendered) after the failure.
+  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 2);
+});
+
+test('deleteChatModel confirms, DELETEs (204 body-less) and reloads', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  window.confirm = () => true;
+  state.models = [sampleModels()[1]];
+  document.querySelector('#chat-models-table button[aria-label="Delete"]').dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.deepEqual(state.calls[0], { url: '/admin/api/chat-models/fast', method: 'DELETE', body: null });
+  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 1);
+});
+
+test('deleteChatModel does nothing when the confirm is declined', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  window.confirm = () => false;
+  document.querySelector('#chat-models-table button[aria-label="Delete"]').dispatchEvent(new window.Event('click'));
+  await tick();
+  assert.equal(state.calls.length, 0);
+});
+
+test('deleteChatModel shows an inline error on failure', async () => {
+  const state = { models: sampleModels(), calls: [], fail: { DELETE: 'chat model not found' } };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  window.confirm = () => true;
+  document.querySelector('#chat-models-table button[aria-label="Delete"]').dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  assert.match(document.getElementById('chat-models-status').textContent, /Could not delete "Fast <b>": chat model not found/);
+});

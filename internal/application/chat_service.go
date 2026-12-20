@@ -28,6 +28,9 @@ type ChatService struct {
 	// rows are never subject to an Agent's MCPServerIDs scope (see
 	// domain.Agent.AllowsServer) and are merged in unconditionally.
 	userMCPServers ports.UserMCPServerStore
+	// chatModels backs ChatOptions.ModelID validation -- nil-safe: unwired
+	// means any non-empty ModelID is ErrChatModelUnavailable.
+	chatModels ports.ChatModelStore
 	// visionSettings backs cmd/mcp-vision's env-var configuration (see
 	// Chat's env-building block) -- nil-safe, same as mcpServers/mcpTools:
 	// unwired just means the vision tools stay unconfigured for this turn.
@@ -43,11 +46,11 @@ type ChatService struct {
 // NewChatService wires a ChatService from its collaborators: the endpoint
 // config store, the completion client, the admin MCP server store/tool
 // provider (see mcp_tools.go), the agent store (see resolveAgent), and
-// the per-user MCP server store.
-func NewChatService(endpoints ports.ChatEndpointStore, completer ports.ChatCompleter, mcpServers ports.MCPServerStore, mcpTools ports.MCPToolProvider, agents ports.AgentStore, userMCPServers ports.UserMCPServerStore, vision VisionConfig) *ChatService {
+// the per-user MCP server store, and the chat model allow-list.
+func NewChatService(endpoints ports.ChatEndpointStore, completer ports.ChatCompleter, mcpServers ports.MCPServerStore, mcpTools ports.MCPToolProvider, agents ports.AgentStore, userMCPServers ports.UserMCPServerStore, chatModels ports.ChatModelStore, vision VisionConfig) *ChatService {
 	return &ChatService{
 		endpoints: endpoints, completer: completer, mcpServers: mcpServers, mcpTools: mcpTools,
-		agents: agents, userMCPServers: userMCPServers,
+		agents: agents, userMCPServers: userMCPServers, chatModels: chatModels,
 		visionSettings: vision.Settings, internalVisionAPIKey: vision.InternalAPIKey,
 	}
 }
@@ -85,6 +88,10 @@ type ChatOptions struct {
 	// empty-means-default convention as UserCustomPrompt, not WebSearch's
 	// nil-pointer one.
 	AgentID string
+	// ModelID, when non-empty, is the ChatModel.ID (an enabled allow-list
+	// row) whose upstream Model replaces the endpoint's default for this
+	// question only. Unknown/disabled ids yield ports.ErrChatModelUnavailable.
+	ModelID string
 	// UserID, when non-empty, is whose self-service MCP servers (see
 	// ports.UserMCPServerStore) get merged into this turn's server list,
 	// unconditionally -- never narrowed by an Agent's MCPServerIDs scope.
@@ -149,6 +156,18 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	}
 	if !endpoint.Enabled {
 		return ChatResult{}, ports.ErrChatEndpointNotConfigured
+	}
+
+	if opts.ModelID != "" {
+		m, err := s.resolveModel(ctx, opts.ModelID)
+		if err != nil {
+			return ChatResult{}, err
+		}
+		// endpoint is a struct copy, so this covers every Complete call in
+		// the turn (tool rounds, forced final, leaked-tool-call retry).
+		// MaxContextTokens is deliberately left as-is: it was detected for
+		// the default model, and 0 would mean "no trimming", the less safe choice.
+		endpoint.Model = m.Model
 	}
 
 	useWebSearch := endpoint.WebSearchEnabled
@@ -407,6 +426,25 @@ const maxHookFollowUpRounds = 4
 // toolResultMessages feeds back into the follow-up call -- guards against
 // a misbehaving MCP tool blowing up the prompt with unbounded text.
 const maxHookOutputCharsForModel = 8000
+
+// resolveModel finds the enabled allow-list row with id. No store, no match,
+// or a disabled match is ports.ErrChatModelUnavailable; a list error is
+// wrapped and returned as-is.
+func (s *ChatService) resolveModel(ctx context.Context, id string) (domain.ChatModel, error) {
+	if s.chatModels == nil {
+		return domain.ChatModel{}, ports.ErrChatModelUnavailable
+	}
+	models, err := s.chatModels.ListChatModels(ctx)
+	if err != nil {
+		return domain.ChatModel{}, fmt.Errorf("listing chat models: %w", err)
+	}
+	for _, m := range models {
+		if m.ID == id && m.Enabled {
+			return m, nil
+		}
+	}
+	return domain.ChatModel{}, ports.ErrChatModelUnavailable
+}
 
 // estimateTokens sums messages' char-count-based estimate (see
 // domain.ApproxCharsPerToken) -- exact tokenization isn't worth it since

@@ -20,6 +20,25 @@ Injected as a system message ahead of every turn, regardless of which agent (if 
 
 Default agent picks one of the agents on Chat -> Agents to specialize every conversation by default; its prompt is injected after the instance-wide prompt above, and a visitor can override the choice per question. Leaving it at (none) means no specialization — only the global prompt applies. The list includes every agent, even ones not yet enabled, so you can line up a default ahead of turning one on.
 
+## Selectable models
+
+An allow-list of upstream model ids that users can switch between from the chat page, all served by the chat endpoint above (same Base URL and API key -- there is no per-model URL or key). The endpoint's own Model stays the default: it is what a chat uses when the user leaves the picker on its first entry, "Default (<model>)". Each row has:
+
+| Field | Meaning |
+|---|---|
+| Display name | Label shown in the chat page's model picker. Required, up to 100 characters. Also used to mint the row's id. |
+| Model id | Sent verbatim as the request's `model` field when a user picks this row. Required, up to 200 characters, and unique across the list (case-sensitive); a duplicate is rejected. Must be a name the backend actually serves. |
+| Enabled | Only enabled rows appear in the picker, and only enabled rows are accepted by the server. Disabling a row hides it without losing its settings. |
+| Position | Ascending sort order in the picker; ties sort by display name. |
+
+Add a row with the "Add model" form below the table; Edit and Delete icons act on an existing row, and the Enabled checkbox in the table saves immediately. Errors (empty or oversize field, duplicate Model id) appear inline next to the form or table.
+
+> **Worth knowing (Selectable models):**
+> - The chat page shows the picker only when at least one row is enabled; with none, users cannot switch and the endpoint's Model is used for every chat.
+> - A chat request naming a model that is unknown or disabled is rejected with HTTP 400 ("model not available") rather than silently falling back to the default. A pinned chat remembers the row id it used, so if an admin later disables that row, the chat page falls back to the default in the picker.
+> - The context budget above is auto-detected for the endpoint's default Model only. It is not re-probed for a selected model, so with Max conversation length at 0 a different model's own limit is not applied -- set an explicit number if the models differ a lot in context size.
+> - Models listed here must be served by the same backend as the endpoint. Adding a model the GPU host has not loaded makes that choice fail at chat time, not at save time.
+
 ## Web search
 
 Search the web is the site-wide default for whether chat turns can search the web; a visitor can flip it per question with the chat page's own Web toggle. There's no separate feature toggle beyond this: turning it on makes every MCP server marked "gated by web search" (Chat -> MCP servers) available for that turn — the model still decides whether to actually call web_search or web_fetch. SearXNG base URL points at your self-hosted instance, e.g. http://127.0.0.1:8888; it's passed to every active MCP server process, so it must be reachable from wherever those run, not just your browser. Result count caps how many results web_search returns per call; 0 means no cap. Keep it generous (50 is the suggested starting point) — too small a cap can leave the model with only a couple of same-domain results, and nothing to fall back to if that domain blocks fetching; lower it only if you specifically need to keep context budget tight.
