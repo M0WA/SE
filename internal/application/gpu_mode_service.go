@@ -253,9 +253,9 @@ func (s *GPUModeService) recordAccountSwitchLocked(accountID string, now time.Ti
 // thrash the shared GPU the way a chat<->vision mode switch does.
 // userID/chatID are recorded (not sent to the controller) so
 // GenerateResult can later save the finished video into that account's
-// own files -- chatID may be empty (an unpinned/session-only tab), in
-// which case that save step is simply skipped, same as every other
-// files-requires-a-pinned-chat path in this codebase.
+// own files -- chatID may be empty (vision mode has no pinned chat, nor
+// does an unpinned tab), in which case the video is still saved to the
+// account's files, just not attached to any chat.
 func (s *GPUModeService) Generate(ctx context.Context, userID, chatID string, opts domain.VisionGenerateOptions) (string, error) {
 	cfg, enabled, err := s.loadEnabledConfig(ctx)
 	if err != nil {
@@ -323,7 +323,7 @@ func (s *GPUModeService) GenerateResult(ctx context.Context, userID, jobID strin
 func (s *GPUModeService) saveGeneratedFileOnce(ctx context.Context, cfg domain.GPUModeSettings, jobID string, result domain.GPUGenerateResult) string {
 	s.mu.Lock()
 	rec, ok := s.generateJobs[jobID]
-	alreadyHandled := !ok || rec.saved || rec.chatID == "" || s.files == nil
+	alreadyHandled := !ok || rec.saved || s.files == nil
 	if ok && !rec.saved {
 		rec.saved = true
 		s.generateJobs[jobID] = rec

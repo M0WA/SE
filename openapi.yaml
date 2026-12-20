@@ -308,14 +308,14 @@ paths:
                 chat_id:
                   type: string
                   description: >-
-                    One of this account's own already-pinned chats (same
-                    convention as /chat's own chat_id). Once the job
-                    finishes, the resulting video is saved into that
-                    chat's files (GET /account/api/files), so it shows up
-                    in the account's existing file list and survives a
-                    lost browser-side job id -- left empty (e.g. an
-                    unpinned/session-only tab), that save step is simply
-                    skipped.
+                    Optional: one of this account's own already-pinned chats
+                    (same convention as /chat's own chat_id). Once the job
+                    finishes, the resulting video is saved into the
+                    account's files (GET /account/api/files), so it shows
+                    up in the existing file list and survives a lost
+                    browser-side job id -- attached to that chat when
+                    given, otherwise saved unattached (vision mode has no
+                    pinned chat).
                 aspect_ratio:
                   type: string
                   description: >-

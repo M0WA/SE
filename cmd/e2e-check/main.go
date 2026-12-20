@@ -1344,6 +1344,7 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 		var result struct {
 			Status  string `json:"status"`
 			ViewURL string `json:"view_url"`
+			FileID  string `json:"file_id"`
 			Error   string `json:"error"`
 		}
 		for {
@@ -1363,6 +1364,11 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 		}
 		if result.ViewURL == "" {
 			return fmt.Errorf("expected a view_url once done")
+		}
+		// Vision mode has no pinned chat, so the video must still be saved
+		// into the account's files without a chat_id.
+		if result.FileID == "" {
+			return fmt.Errorf("expected the finished video to be saved to the account's files (file_id), got none")
 		}
 		assetStatus, assetBody, err := c.getJSONRaw(result.ViewURL)
 		if err != nil {
