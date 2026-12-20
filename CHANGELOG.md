@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.110 - 2026-12-19
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* decrypt stored API keys where they were sent sealed (chat endpoint, ComfyUI proxy) by @M0WA in https://github.com/M0WA/SE/pull/429
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.109...v4.13.110
+
+
 ## v4.13.109 - 2026-09-28
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
