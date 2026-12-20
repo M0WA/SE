@@ -9,7 +9,7 @@ import (
 
 // defaultAgents is a small starter set of personas for this deployment's
 // tooling (web_search/web_fetch, get_datetime, run_python/run_go,
-// read_file_base64, vision_similarity/vision_caption) -- see
+// file_ids for binary files, vision_similarity/vision_caption) -- see
 // docs/manual/agents.md's "Suggested global agents" for rationale. IDs are
 // fixed literals, not domain.NewAgentID-
 // minted, since SeedDefaultAgents only ever runs once (no existing-ID set
