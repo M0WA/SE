@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.111 - 2026-12-20
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* vision: save a generated video to the account's files even without a chat by @M0WA in https://github.com/M0WA/SE/pull/431
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.110...v4.13.111
+
+
 ## v4.13.110 - 2026-12-19
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
