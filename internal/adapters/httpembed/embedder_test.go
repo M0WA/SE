@@ -1431,6 +1431,59 @@ func TestEmbedder_EmbedImageStreamSendsTheSameShapeAsEmbedImage(t *testing.T) {
 	}
 }
 
+// TestEmbedder_EmbedImageStreamEscapesQuotesInModelAndMimeType proves a model
+// name or mime type containing JSON-significant characters (a double quote, a
+// backslash) is escaped by the encoder, so the body stays valid JSON and
+// round-trips the exact strings -- never breaking out of its string.
+func TestEmbedder_EmbedImageStreamEscapesQuotesInModelAndMimeType(t *testing.T) {
+	var gotBody map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Errorf("request body is not valid JSON: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{{"embedding": []float32{0.1, 0.2, 0.3}}},
+		})
+	}))
+	defer srv.Close()
+
+	const model = `evil","x":"y\model`
+	const mime = `image/png"};{"a":"b\`
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Model: model, Dimensions: 3})
+	if _, err := e.EmbedImageStream(context.Background(), strings.NewReader("ABC"), mime); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if gotBody["model"] != model {
+		t.Errorf("expected model %q to round-trip, got %v", model, gotBody["model"])
+	}
+	if _, extra := gotBody["x"]; extra {
+		t.Errorf("model name broke out of its JSON string: %v", gotBody)
+	}
+	content := gotBody["messages"].([]interface{})[0].(map[string]interface{})["content"].([]interface{})[0].(map[string]interface{})
+	wantURL := "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString([]byte("ABC"))
+	if got := content["image_url"].(map[string]interface{})["url"]; got != wantURL {
+		t.Errorf("expected url %q to round-trip, got %v", wantURL, got)
+	}
+}
+
+// TestEmbedder_EmbedImageStreamRejectsPlaceholderCollision proves a mime type
+// containing the internal splice placeholder is refused rather than producing
+// a malformed body.
+func TestEmbedder_EmbedImageStreamRejectsPlaceholderCollision(t *testing.T) {
+	called := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called = true }))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Model: "m", Dimensions: 3})
+	_, err := e.EmbedImageStream(context.Background(), strings.NewReader("ABC"), "image/@@STREAM-PAYLOAD@@")
+	if err == nil {
+		t.Fatal("expected an error for a mime type containing the placeholder")
+	}
+	if called {
+		t.Error("no request should have been sent")
+	}
+}
+
 // TestEmbedder_EmbedImageStreamEmptyMimeTypeFallsBackToOctetStream mirrors
 // TestEmbedder_EmbedImageEmptyMimeTypeFallsBackToOctetStream.
 func TestEmbedder_EmbedImageStreamEmptyMimeTypeFallsBackToOctetStream(t *testing.T) {

@@ -386,32 +386,47 @@ func (e *Embedder) EmbedImage(ctx context.Context, base64Data, mimeType string) 
 // are base64-encoded on the fly into the exact same request shape
 // EmbedImage builds, but never materialized as a single in-memory string
 // first: an io.Pipe carries a base64.NewEncoder-wrapped copy of r,
-// sandwiched between literal JSON prefix/suffix fragments (safe to splice
-// around a base64 stream verbatim, since base64's output alphabet -- A-Za
-// -z0-9+/= -- never contains a byte that needs JSON escaping) into one
+// sandwiched between the JSON prefix/suffix that encoding/json produced
+// around a placeholder (safe to splice around a base64 stream verbatim,
+// since base64's output alphabet -- A-Za-z0-9+/= -- never contains a byte
+// that needs JSON escaping) into one
 // io.MultiReader sent as the request body with no Content-Length (chunked
 // transfer encoding). A single attempt only -- see EmbedImageStream's own
 // interface doc comment for why there's no retry-on-429 here, unlike
 // Embed/EmbedImage's embedWithRetry.
+// streamPayloadPlaceholder marks where EmbedImageStream splices the base64
+// stream into the marshaled request. Its characters are never escaped by
+// encoding/json, and a collision with the model/mime type is rejected.
+const streamPayloadPlaceholder = "@@STREAM-PAYLOAD@@"
+
 func (e *Embedder) EmbedImageStream(ctx context.Context, r io.Reader, mimeType string) ([]float32, error) {
 	e.rate.wait(ctx, e.rateLimitPerSecond)
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
-	modelJSON, err := json.Marshal(e.model)
+	// Marshal the whole request once, with a placeholder where the base64
+	// payload goes, then split around the placeholder: the prefix/suffix are
+	// then exactly what encoding/json produced (every dynamic value -- model,
+	// mime type -- escaped by the encoder), never JSON text assembled by hand.
+	reqJSON, err := json.Marshal(imageEmbeddingRequest{
+		Model: e.model,
+		Messages: []imageEmbeddingMessage{{
+			Role: "user",
+			Content: []imageEmbeddingContent{{
+				Type:     "image_url",
+				ImageURL: imageEmbeddingImage{URL: "data:" + mimeType + ";base64," + streamPayloadPlaceholder},
+			}},
+		}},
+	})
 	if err != nil {
-		return nil, fmt.Errorf("httpembed: encoding model name: %w", err)
+		return nil, fmt.Errorf("httpembed: encoding image request: %w", err)
 	}
-	dataURIPrefixJSON, err := json.Marshal("data:" + mimeType + ";base64,")
-	if err != nil {
-		return nil, fmt.Errorf("httpembed: encoding mime type: %w", err)
+	// A model name or mime type that itself contains the placeholder would
+	// make the split ambiguous -- refuse rather than send a malformed body.
+	if strings.Count(string(reqJSON), streamPayloadPlaceholder) != 1 {
+		return nil, fmt.Errorf("httpembed: model name or mime type collides with the stream placeholder")
 	}
-	// dataURIPrefixJSON is `"data:...;base64,"` (with the closing quote) --
-	// drop it so the base64 payload streams in as a continuation of the
-	// same JSON string, re-closed by jsonSuffix below.
-	jsonPrefix := `{"model":` + string(modelJSON) + `,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":` +
-		string(dataURIPrefixJSON[:len(dataURIPrefixJSON)-1])
-	const jsonSuffix = `"}}]}]}`
+	jsonPrefix, jsonSuffix, _ := strings.Cut(string(reqJSON), streamPayloadPlaceholder)
 
 	pr, pw := io.Pipe()
 	go func() {
