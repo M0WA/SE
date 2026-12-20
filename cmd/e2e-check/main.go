@@ -1474,7 +1474,8 @@ func (c *client) chatTurnUntilServed(modelID string) error {
 // way). It adds a scratch admin chat-model row for switchModel, sends a
 // turn with that row (the first turn triggers the reload and is retried
 // through the 503 in_progress window), then sends a turn with the default
-// model (model_id "") to switch back, and always deletes the scratch row.
+// model (model_id "") to switch back. It reuses an already-configured enabled
+// row for switchModel when there is one; a scratch row it creates is always deleted.
 // Skipped when GPU mode is not enabled.
 func (c *client) checkChatModelSwitchRoundTrip(switchModel string) func() error {
 	return func() error {
@@ -1485,17 +1486,16 @@ func (c *client) checkChatModelSwitchRoundTrip(switchModel string) func() error 
 		if status == http.StatusNotFound {
 			return skip("GPU mode is not enabled on this deployment")
 		}
-		var created adminChatModel
-		body := map[string]any{"name": scratchName, "model": switchModel, "enabled": true, "position": 999}
-		if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+		modelRowID, cleanup, err := c.ensureSwitchModelRow(switchModel)
+		if err != nil {
 			return err
 		}
-		defer func() { _, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID) }()
+		defer cleanup()
 
 		// However far this gets, try to leave the default backend loaded.
 		defer func() { _ = c.chatTurnUntilServed("") }()
 
-		if err := c.chatTurnUntilServed(created.ID); err != nil {
+		if err := c.chatTurnUntilServed(modelRowID); err != nil {
 			return fmt.Errorf("switching to %q: %w", switchModel, err)
 		}
 		if err := c.chatTurnUntilServed(""); err != nil {
@@ -1503,6 +1503,28 @@ func (c *client) checkChatModelSwitchRoundTrip(switchModel string) func() error 
 		}
 		return nil
 	}
+}
+
+// ensureSwitchModelRow returns the id of an enabled admin chat-model row for
+// upstream model switchModel, plus a cleanup func. An already-configured row
+// (a real deployment normally has one) is used as is and left alone; only
+// when none exists is a scratch row created, and then cleanup deletes it.
+func (c *client) ensureSwitchModelRow(switchModel string) (string, func(), error) {
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return "", nil, err
+	}
+	for _, m := range all {
+		if m.Model == switchModel && m.Enabled {
+			return m.ID, func() { /* pre-existing row: leave it in place */ }, nil
+		}
+	}
+	var created adminChatModel
+	body := map[string]any{"name": scratchName, "model": switchModel, "enabled": true, "position": 999}
+	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+		return "", nil, err
+	}
+	return created.ID, func() { _, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID) }, nil
 }
 
 func (c *client) checkChatValidationBoundary() error {
