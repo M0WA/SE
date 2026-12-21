@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"context"
 	"net/http"
 	"unicode/utf8"
 
@@ -103,6 +104,27 @@ func (h *Handler) handleAdminChatModels(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
+// allowChatModelEdit rejects (409) an update that would disable the active or
+// switching-to row or change its upstream model id; renames and reordering
+// stay allowed. Reports false after writing the response.
+func (h *Handler) allowChatModelEdit(ctx context.Context, w http.ResponseWriter, id string, req chatModelRequest, existing []domain.ChatModel) bool {
+	inUse, err := h.chatModelInUse(ctx, id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return false
+	}
+	if !inUse {
+		return true
+	}
+	for _, m := range existing {
+		if m.ID == id && (!req.Enabled || m.Model != req.Model) {
+			http.Error(w, msgChatModelIsActive, http.StatusConflict)
+			return false
+		}
+	}
+	return true
+}
+
 // handleAdminUpdateChatModel fully replaces a row's editable fields; ID is
 // never editable.
 func (h *Handler) handleAdminUpdateChatModel(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +146,9 @@ func (h *Handler) handleAdminUpdateChatModel(w http.ResponseWriter, r *http.Requ
 	if !validateChatModelRequest(w, req, existing, id) {
 		return
 	}
+	if !h.allowChatModelEdit(r.Context(), w, id, req, existing) {
+		return
+	}
 	m := domain.ChatModel{ID: id, Name: req.Name, Model: req.Model, Enabled: req.Enabled, Position: req.Position}
 	err = h.chatModels.UpdateChatModel(r.Context(), m)
 	respondOrNotFound(w, err, ports.ErrChatModelNotFound, msgChatModelNotFound, toChatModelResponse(m))
@@ -133,7 +158,17 @@ func (h *Handler) handleAdminDeleteChatModel(w http.ResponseWriter, r *http.Requ
 	if !requireConfigured(w, h.chatModels != nil, chatModelsFeatureName) {
 		return
 	}
-	err := h.chatModels.DeleteChatModel(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	inUse, err := h.chatModelInUse(r.Context(), id)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if inUse {
+		http.Error(w, msgChatModelIsActive, http.StatusConflict)
+		return
+	}
+	err = h.chatModels.DeleteChatModel(r.Context(), id)
 	if err == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return

@@ -28,19 +28,10 @@ const (
 	gpuModeRateLimitWindow = time.Hour
 )
 
-// chatModelPollInterval is the default EnsureChatModel poll gap.
-// chatModelMaxBlock caps how long the request that triggered a reload
-// blocks on it: kept under nginx's 300s proxy_read_timeout so the caller
-// gets a structured 503 (reload still running, retry shortly) instead of a
-// 504. A reload that outlasts it (a failed switch plus rollback can take
-// twice gpu-control's own switch timeout) simply carries on in
-// gpu-control; later requests see its progress. chatModelReadTimeout
-// bounds the one final status read after the cap is hit.
-const (
-	chatModelPollInterval = 2 * time.Second
-	chatModelMaxBlock     = 280 * time.Second
-	chatModelReadTimeout  = 10 * time.Second
-)
+// chatModelReadTimeout bounds each gpu-control chat-model call (the status
+// read and the reload request) EnsureChatModel makes; the reload itself runs
+// inside gpu-control, never in the caller's request.
+const chatModelReadTimeout = 10 * time.Second
 
 // ErrGPUModeNotEnabled is returned by Status/Switch when the
 // admin's GPUModeSettings.Enabled master switch is off (or never
@@ -76,16 +67,6 @@ type GPUModeService struct {
 	files      ports.FileStore
 	now        func() time.Time
 
-	// chatSwitchMu serializes EnsureChatModel across requests; held for
-	// the whole reload and deliberately separate from mu.
-	chatSwitchMu sync.Mutex
-	// chatPollInterval is how often EnsureChatModel polls gpu-control
-	// while a reload runs (injectable for tests).
-	chatPollInterval time.Duration
-	// chatTimeoutOverride, when > 0, replaces the computed overall
-	// reload bound (tests only).
-	chatTimeoutOverride time.Duration
-
 	mu                   sync.Mutex
 	cacheEnabled         bool
 	cachedStatus         domain.GPUModeStatus
@@ -118,9 +99,8 @@ type generateJobRecord struct {
 func NewGPUModeService(settings ports.GPUModeStore, controller ports.GPUModeController, files ports.FileStore) *GPUModeService {
 	return &GPUModeService{
 		settings: settings, controller: controller, files: files, now: time.Now,
-		chatPollInterval: chatModelPollInterval,
-		accountSwitches:  make(map[string][]time.Time),
-		generateJobs:     make(map[string]generateJobRecord),
+		accountSwitches: make(map[string][]time.Time),
+		generateJobs:    make(map[string]generateJobRecord),
 	}
 }
 
@@ -228,13 +208,17 @@ func (s *GPUModeService) cacheStatus(st domain.GPUModeStatus) {
 	s.mu.Unlock()
 }
 
-// EnsureChatModel implements ports.ChatModelEnsurer: makes the GPU host's
-// single chat backend serve model before a turn is sent, reloading it via
-// cmd/gpu-control when it reports a different one. A no-op when GPU mode
-// is disabled, model is empty, or gpu-control has no chat-model registry.
-// Concurrent callers never queue behind a reload: they get
-// ErrChatModelSwitching at once. The reload runs on a detached context so
-// a client disconnect can't abort it half way.
+// EnsureChatModel implements ports.ChatModelEnsurer: the self-heal that keeps
+// the GPU host's single chat backend serving model (the admin-activated one).
+// A no-op when GPU mode is disabled, model is empty, gpu-control has no chat-
+// model registry, or the backend already serves model in chat mode.
+//
+// It never blocks on a reload and holds no lock: the no-op path is one live
+// status read, so any number of concurrent turns pass it without ever seeing a
+// spurious ErrChatModelSwitching. Only a real mismatch asks gpu-control to
+// reload -- gpu-control itself serializes switches (409 busy) -- and then
+// returns ErrChatModelSwitching at once; the turn is answered 503 and retried
+// by the client once the reload is done.
 func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) error {
 	if s == nil || model == "" {
 		return nil
@@ -246,17 +230,9 @@ func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) erro
 	if !enabled {
 		return nil
 	}
-	if !s.chatSwitchMu.TryLock() {
-		return ports.ErrChatModelSwitching
-	}
-	defer s.chatSwitchMu.Unlock()
-
-	timeout := chatModelMaxBlock
-	if s.chatTimeoutOverride > 0 {
-		timeout = s.chatTimeoutOverride
-	}
-	detached := context.WithoutCancel(ctx)
-	ctx, cancel := context.WithTimeout(detached, timeout)
+	// Detached from the caller's cancellation so a client disconnect can't
+	// abort the reload request half way; bounded by its own timeout.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatModelReadTimeout)
 	defer cancel()
 
 	st, err := s.controller.ChatModel(ctx, cfg)
@@ -295,55 +271,7 @@ func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) erro
 	// cheap gate turns concurrent requests away.
 	st.InProgress = true
 	s.cacheStatus(st)
-	return s.awaitChatReload(ctx, detached, cfg, model)
-}
-
-// awaitChatReload polls gpu-control until the reload it just started is no
-// longer in progress, then checks the host really serves model in chat
-// mode. ctx carries the max-block deadline; detached is what the timeout
-// answer (chatReloadTimedOut) re-reads gpu-control with.
-func (s *GPUModeService) awaitChatReload(ctx, detached context.Context, cfg domain.GPUModeSettings, model string) error {
-	ticker := time.NewTicker(s.chatPollInterval)
-	defer ticker.Stop()
-	for {
-		st, err := s.controller.ChatModel(ctx, cfg)
-		if err != nil {
-			log.Printf("gpu mode: polling chat model reload: %v", err)
-		} else if !st.InProgress {
-			s.cacheStatus(st)
-			if st.ChatModel != model || st.Mode != domain.GPUModeChat {
-				return fmt.Errorf("%w: %s", ports.ErrChatModelSwitchFailed, st.Detail)
-			}
-			return nil
-		} else {
-			s.cacheStatus(st)
-		}
-		select {
-		case <-ctx.Done():
-			return s.chatReloadTimedOut(detached, cfg, model)
-		case <-ticker.C:
-		}
-	}
-}
-
-// chatReloadTimedOut is EnsureChatModel's answer once chatModelMaxBlock is
-// spent: re-reads gpu-control's status once, and if the reload is still
-// running (or finished and matches) says so instead of reporting a
-// failure -- gpu-control keeps working on its own detached context.
-func (s *GPUModeService) chatReloadTimedOut(ctx context.Context, cfg domain.GPUModeSettings, model string) error {
-	rctx, cancel := context.WithTimeout(ctx, chatModelReadTimeout)
-	defer cancel()
-	st, err := s.controller.ChatModel(rctx, cfg)
-	if err == nil {
-		s.cacheStatus(st)
-		switch {
-		case st.InProgress:
-			return ports.ErrChatModelSwitching
-		case st.ChatModel == model && st.Mode == domain.GPUModeChat:
-			return nil
-		}
-	}
-	return fmt.Errorf("%w: timed out waiting for %s", ports.ErrChatModelSwitchFailed, model)
+	return ports.ErrChatModelSwitching
 }
 
 // Switch is POST /vision/api/mode's use case: enforces the dwell/rate-

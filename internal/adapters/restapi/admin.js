@@ -147,6 +147,14 @@ async function patchJSON(url, body) {
   }))).json();
 }
 
+async function putJSON(url, body) {
+  return (await checkResponse(await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }))).json();
+}
+
 // textCell builds a plain <td>; opts.num right-aligns and monospaces it
 // (for numeric/technical columns).
 function textCell(text, opts) {
@@ -623,7 +631,7 @@ function buildDonutLegend(segments) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     clear, setButtonLoading, normalizeURL, kvRow, listItem, buildTile, checkResponse,
-    getJSON, postJSON, deleteRequest, patchJSON,
+    getJSON, postJSON, deleteRequest, patchJSON, putJSON,
     textCell, snippetCell, urlCell, seedSummary, formatTimestamp, buildTable,
     linesToText, parseLines, regexFilter,
     ADMIN_NAV_GROUPS, renderAdminNav,

@@ -214,48 +214,6 @@ func (c *client) checkAgentDepthLimit() error {
 	return nil
 }
 
-// checkAgentsNonDefaultModel proves sub-agents under a non-default chat
-// model never trigger a backend reload: the parent turn pins the model
-// (switching the backend itself, tolerated through chatTurnUntilServed's
-// 503 window), then three concurrent sub-agents must all run without any
-// "switching"/gpu_mode_unavailable error. Opt-in (-include-model-switch) --
-// the reload is reversible but disruptive; the default model is restored.
-func (c *client) checkAgentsNonDefaultModel() error {
-	if !c.agentServer.ready {
-		return skip(skipNoAgentServer)
-	}
-	var models []publicChatModel
-	if _, err := c.getJSON(pathChatModels, &models); err != nil {
-		return err
-	}
-	modelID := ""
-	for _, m := range models {
-		if !m.Default && m.ID != "" {
-			modelID = m.ID
-			break
-		}
-	}
-	if modelID == "" {
-		return skip("no second enabled chat model configured")
-	}
-	// However far this gets, leave the default backend loaded.
-	defer func() { _ = c.chatTurnUntilServed("") }()
-	if err := c.chatTurnUntilServed(modelID); err != nil {
-		return fmt.Errorf("switching to model %q: %w", modelID, err)
-	}
-	out, results, err := c.chatForAgentTool(agentParallelPrompt, agentToolBatch, chatOptions{modelID: modelID})
-	if err != nil {
-		return err
-	}
-	for _, tr := range out.ToolResults {
-		lower := strings.ToLower(tr.Err + " " + tr.Output)
-		if strings.Contains(lower, "switch") || strings.Contains(lower, "gpu_mode_unavailable") {
-			return fmt.Errorf("a sub-agent hit a model switch under model %q (tool %s): %s%s", modelID, tr.ToolName, tr.Err, truncate([]byte(tr.Output), 300))
-		}
-	}
-	return checkAgentBatchResults(results)
-}
-
 // ensureAgentServerIfUser wraps ensureAgentServer: the row is only needed
 // by the regular-user phase, so without a test user nothing is created.
 func (c *client) ensureAgentServerIfUser(testUser string) func() error {

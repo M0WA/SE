@@ -47,15 +47,16 @@ var (
 // agentTokenRecord is what one per-turn agent token stands for. Every
 // claim is fixed at mint time from the parent turn's own request --
 // never taken from tool arguments or the callback's HTTP body, so a
-// sub-run cannot widen its own scope (model, web search, user, chat).
+// sub-run cannot widen its own scope (web search, user, chat).
 type agentTokenRecord struct {
 	userID string
 	// chatID is set only when the parent's chat_id was verified as one of
 	// userID's own pinned chats at mint time, "" otherwise.
 	chatID string
-	// modelID/agentID are the parent's chatRequest values as sent ("" =
-	// endpoint default, which Chat resolves identically for the sub-run).
-	modelID   string
+	// agentID is the parent's chatRequest value as sent ("" = endpoint
+	// default, which Chat resolves identically for the sub-run). There is
+	// no model claim: every turn, sub-runs included, uses the one global
+	// admin-activated chat model, which ChatService resolves itself.
 	agentID   string
 	webSearch *bool
 	// subRun marks a token belonging to a sub-agent run, which the
@@ -148,7 +149,7 @@ func (h *Handler) agentAccessTokenFor(ctx context.Context, userID string, req ch
 	if userID == "" || h.agentTokens == nil {
 		return ""
 	}
-	rec := agentTokenRecord{userID: userID, modelID: req.ModelID, agentID: req.AgentID}
+	rec := agentTokenRecord{userID: userID, agentID: req.AgentID}
 	if req.ChatID != "" && h.userOwnsChat(ctx, userID, req.ChatID) {
 		rec.chatID = req.ChatID
 	}
@@ -237,9 +238,9 @@ func agentBeginStatus(err error) int {
 // POST /account/api/agent/run, bearer-authenticated by the parent turn's
 // agent token (never a session cookie, deliberately not wrapped in
 // requireAuthAPI; see RoutesSearch). The sub-run is a fresh, stateless
-// ChatService turn as the token's user: pinned to the parent's model
-// (SkipModelEnsure -- the parent already ensured the backend, and
-// concurrent sub-runs must never contend for the reload mutex), without
+// ChatService turn as the token's user: on the instance's active
+// chat model like the parent (SkipModelEnsure -- the parent turn already
+// passed the switch-in-progress check and ensured the backend), without
 // any agent tools (SubAgent), and never persisted as a chat.
 func (h *Handler) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 	// Registered without a method prefix (a "POST " pattern would 404 a
@@ -296,7 +297,7 @@ func (h *Handler) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 	ran = true
 	result, err := h.chat.Chat(ctx, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: task}}, application.ChatOptions{
 		WebSearch: rec.webSearch, UserCustomPrompt: h.userCustomPromptForUser(ctx, rec.userID),
-		UserAgent: h.userAgentForMCPFetch(), AgentID: agentID, ModelID: rec.modelID,
+		UserAgent: h.userAgentForMCPFetch(), AgentID: agentID,
 		UserID: rec.userID, FileAccessToken: h.fileAccessTokenFor(ctx, rec.userID, rec.chatID),
 		SubAgent: true, SkipModelEnsure: true,
 	})
@@ -307,8 +308,6 @@ func (h *Handler) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-	case errors.Is(err, ports.ErrChatModelUnavailable):
-		http.Error(w, "model not available", http.StatusBadRequest)
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		http.Error(w, "sub-agent timed out", http.StatusGatewayTimeout)
 	case err != nil:

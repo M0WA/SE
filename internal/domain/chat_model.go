@@ -1,11 +1,14 @@
 package domain
 
+import "time"
+
 // ChatModel is one entry in the admin-configured allow-list of upstream chat
-// model ids a user may pick per chat turn. All entries share the single
-// ChatEndpoint's BaseURL/APIKey; only the model id sent upstream differs.
+// model ids an administrator may activate for the whole instance (see
+// ActiveChatModel). All entries share the single ChatEndpoint's
+// BaseURL/APIKey; only the model id sent upstream differs.
 type ChatModel struct {
 	ID      string
-	Name    string // display label, shown in the chat model picker
+	Name    string // display label, shown in the admin's Active model dropdown
 	Model   string // upstream model id sent to the chat backend; unique among rows
 	Enabled bool
 	// Position orders the list ascending (ties broken by Name).
@@ -16,4 +19,73 @@ type ChatModel struct {
 // appending the shortest numeric suffix that avoids colliding with existing.
 func NewChatModelID(name string, existing map[string]bool) string {
 	return mintSlugID(name, existing, "model")
+}
+
+// ActiveChatModelSwitchStale is how long a "switching" marker (see
+// ActiveChatModel.SwitchingSince) is believed. It must exceed the admin
+// service's own bound on a reload (25 minutes) so a marker is only ever
+// ignored once its writer is certainly gone.
+const ActiveChatModelSwitchStale = 30 * time.Minute
+
+// ActiveChatModel is the single, instance-wide record of which chat model
+// every user talks to -- chosen by an administrator, never per chat or per
+// user. It lives in the shared SQL database so cmd/search reads it per turn.
+type ActiveChatModel struct {
+	// ModelID is the persisted ChatModel.ID; "" means the ChatEndpoint's own
+	// default model (ChatEndpoint.Model).
+	ModelID string
+	// TargetID is the switch target while a switch is running. "" is a valid
+	// target (the default), so it is only meaningful when Switching is true.
+	TargetID string
+	// SwitchingSince is when the running switch started; zero = no switch.
+	// It is written before the GPU host is touched, so cmd/search answers
+	// "being switched" and never self-heals against an admin-owned switch.
+	SwitchingSince time.Time
+	// LastError/LastErrorAt describe the most recent failed switch.
+	LastError   string
+	LastErrorAt time.Time
+	UpdatedAt   time.Time
+}
+
+// Switching reports whether a switch marker is set and still fresh at now.
+func (a ActiveChatModel) Switching(now time.Time) bool {
+	return !a.SwitchingSince.IsZero() && now.Sub(a.SwitchingSince) < ActiveChatModelSwitchStale
+}
+
+// ResolveActiveChatModel maps an active-model id to the upstream model id to
+// send. "" resolves to endpointModel. An enabled row resolves to its Model.
+// A missing or disabled id falls back to endpointModel with ok=false.
+func ResolveActiveChatModel(id string, models []ChatModel, endpointModel string) (upstream string, ok bool) {
+	if id == "" {
+		return endpointModel, true
+	}
+	for _, m := range models {
+		if m.ID == id && m.Enabled {
+			return m.Model, true
+		}
+	}
+	return endpointModel, false
+}
+
+// ActiveChatModelStatus is the admin-facing view of the active chat model
+// and of a running or failed switch (see application.ActiveChatModelService).
+type ActiveChatModelStatus struct {
+	// ActiveModelID is the persisted active id ("" = endpoint default);
+	// ActiveModel is the upstream model id it resolves to.
+	ActiveModelID string
+	ActiveModel   string
+	// DefaultModel is the ChatEndpoint's own model ("" when no endpoint).
+	DefaultModel string
+	// ServingModel is the model the GPU host reports it serves ("" when GPU
+	// mode is off or the state is unknown).
+	ServingModel string
+	InProgress   bool
+	// TargetModelID/TargetModel/Since/Detail are only meaningful while
+	// InProgress. Detail is the GPU host's own live progress text.
+	TargetModelID string
+	TargetModel   string
+	Since         time.Time
+	Detail        string
+	LastError     string
+	LastErrorAt   time.Time
 }

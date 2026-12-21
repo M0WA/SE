@@ -282,9 +282,11 @@ type Handler struct {
 	// agents backs the admin API's agent CRUD -- set on admin-server only,
 	// same *sqlrepo.Repository as chatEndpoints/mcpServers.
 	agents ports.AgentStore
-	// chatModels backs the admin chat-model allow-list CRUD API (admin-server)
-	// and the public GET /chat/models picker list (search-server).
+	// chatModels backs the admin chat-model allow-list CRUD API (admin-server).
 	chatModels ports.ChatModelStore
+	// activeChatModel backs /admin/api/chat-active-model and guards the
+	// allow-list CRUD (admin-server only) -- nil-safe.
+	activeChatModel activeChatModelService
 	// chatModelsMu serializes admin create/update so the read-then-write
 	// uniqueness check on model/ID can't race.
 	chatModelsMu sync.Mutex
@@ -419,10 +421,12 @@ type Config struct {
 	// Agents is set on admin-server only, backing the agent CRUD API -- the
 	// same *sqlrepo.Repository ChatEndpoints/MCPServers uses.
 	Agents ports.AgentStore
-	// ChatModels is the allow-list of selectable chat models: set on
-	// admin-server (CRUD) and search-server (picker list) -- same
-	// *sqlrepo.Repository as ChatEndpoints.
+	// ChatModels is the allow-list of activatable chat models: set on
+	// admin-server (CRUD) -- same *sqlrepo.Repository as ChatEndpoints.
 	ChatModels ports.ChatModelStore
+	// ActiveChatModel is set on admin-server only: it changes which chat
+	// model the whole instance uses and reloads the GPU host's backend.
+	ActiveChatModel *application.ActiveChatModelService
 	// Users is set on admin-server (user CRUD, handleLogin's DB-backed
 	// lookup) and search-server (/account routes, handleChat's per-user
 	// prompt lookup) -- same *sqlrepo.Repository as ChatEndpoints/MCPServers.
@@ -485,7 +489,7 @@ func New(cfg Config) *Handler {
 	if chatModelProber == nil {
 		chatModelProber = bootstrap.NewHTTPChatCompleter()
 	}
-	return &Handler{
+	h := &Handler{
 		search:                cfg.Search,
 		crawler:               cfg.Crawler,
 		crawlJobs:             cfg.CrawlJobs,
@@ -533,6 +537,11 @@ func New(cfg Config) *Handler {
 		semanticMatcher:       cfg.SemanticMatcher,
 		internalVisionAPIKey:  cfg.InternalVisionAPIKey,
 	}
+	// A typed-nil *ActiveChatModelService must not become a non-nil interface.
+	if cfg.ActiveChatModel != nil {
+		h.activeChatModel = cfg.ActiveChatModel
+	}
+	return h
 }
 
 // securityHeaders applies to every RoutesSearch/RoutesAdmin request -- a
@@ -574,7 +583,6 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/search", h.requireAuthAPIOrInternalKey(h.handleSearch))
 	mux.HandleFunc("POST /chat", h.requireAuthAPI(h.handleChat))
 	mux.HandleFunc("/agents", h.requireAuthAPI(h.handleChatAgents))
-	mux.HandleFunc("/chat/models", h.requireAuthAPI(h.handleChatModels))
 	mux.HandleFunc("/session", h.requireAuthAPI(h.handleSession))
 	mux.HandleFunc("/account", h.requireAuthPage(h.handleAccountPage))
 	mux.HandleFunc("/account.js", h.handleAccountJS)
@@ -703,6 +711,7 @@ func (h *Handler) RoutesAdmin() http.Handler {
 	mux.HandleFunc("GET /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminGetMCPServer))
 	mux.HandleFunc("PATCH /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminUpdateMCPServer))
 	mux.HandleFunc("DELETE /admin/api/mcp-servers/{id}", h.requireAdminAuthAPI(h.handleAdminDeleteMCPServer))
+	mux.HandleFunc("/admin/api/chat-active-model", h.requireAdminAuthAPI(h.handleAdminChatActiveModel))
 	mux.HandleFunc("/admin/api/chat-models", h.requireAdminAuthAPI(h.handleAdminChatModels))
 	mux.HandleFunc("PATCH /admin/api/chat-models/{id}", h.requireAdminAuthAPI(h.handleAdminUpdateChatModel))
 	mux.HandleFunc("DELETE /admin/api/chat-models/{id}", h.requireAdminAuthAPI(h.handleAdminDeleteChatModel))

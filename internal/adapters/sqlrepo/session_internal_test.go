@@ -72,14 +72,6 @@ func TestCreateSession_StoresHashedTokenNotPlaintext(t *testing.T) {
 	}
 }
 
-func TestMigrateChatColumns_ClosedDBErrors(t *testing.T) {
-	repo := newSessionInternalTestRepo(t)
-	_ = repo.Close()
-	if err := repo.migrateChatColumns(context.Background()); err == nil {
-		t.Error("expected an error introspecting columns on a closed DB")
-	}
-}
-
 func TestListChatModels_ScanErrorOnNullColumn(t *testing.T) {
 	repo := newSessionInternalTestRepo(t)
 	ctx := context.Background()

@@ -48,9 +48,9 @@ The "Web" checkbox controls whether the model can use live web search and page f
 
 The "Default agent" dropdown lets you choose a specific agent to answer with, if any are configured -- an agent bundles its own system prompt and enabled MCP tool servers, so picking one changes both behavior and available tools. Leaving it on "Default agent" uses whatever the administrator set as fallback. Each tab remembers its own agent choice independently, so different tabs can talk to different agents at once, and forking a tab carries its choice over.
 
-## Picking a model
+## Which model answers
 
-When the administrator has enabled one or more selectable models (see [Chat Settings](chat-settings.md)'s "Selectable models" section), a "Model" dropdown appears next to the agent dropdown. Its first entry, "Default (<model>)", uses the instance's default chat model; the others are the admin-approved alternatives. With no selectable models configured the dropdown stays hidden. Each tab remembers its own model choice independently, a pinned chat stores it, and forking, exporting and importing a tab carry it over. If a stored model is later disabled or removed, the dropdown falls back to the default. The choice applies to every call of the next question, including tool-calling follow-ups. On a deployment where the models run on a shared GPU host, choosing a different model than the one currently loaded makes the host reload it: expect about a minute of "switching" (HTTP 503) before the answer comes, and everyone else's chat is unavailable for that time too. Choosing the default switches back the same way.
+Every user chats with the one model an administrator activated (Chat Settings -> Active model, see [Chat Settings](chat-settings.md)); there is no per-chat or per-user choice. While an administrator switches it on a shared GPU host, chat answers "being switched" (HTTP 503) for about a minute, then works again with the new model.
 
 ## Chat tabs: new, fork, export, import
 

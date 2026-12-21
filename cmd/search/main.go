@@ -94,7 +94,11 @@ func main() {
 	bootstrap.PollRefresh(ctx, gpuModeCachePollInterval, func() { gpuModeService.RefreshCache(ctx) })
 
 	chatService := application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
-	// Reloads the GPU host's single chat backend when a turn's model differs.
+	// Every turn uses the one chat model an administrator activated (read
+	// from the shared DB; switched via cmd/admin) ...
+	chatService.SetActiveChatModelStore(repo)
+	// ... and self-heals the GPU host's single chat backend if it serves
+	// another one.
 	chatService.SetChatModelEnsurer(gpuModeService)
 
 	handler := restapi.New(restapi.Config{
@@ -104,7 +108,6 @@ func main() {
 		Sessions:             repo,
 		ChatEndpoints:        repo,
 		Agents:               repo,
-		ChatModels:           repo,
 		Users:                repo,
 		UserMCPServers:       repo,
 		Files:                repo,

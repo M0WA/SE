@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"searchengine/internal/adapters/crawlclient"
+	"searchengine/internal/adapters/httpgpumode"
 	"searchengine/internal/adapters/mcpclient"
 	"searchengine/internal/adapters/restapi"
 	"searchengine/internal/adapters/settingscrypto"
@@ -76,6 +77,17 @@ func main() {
 	crawlInternalToken := bootstrap.GetEnv("CRAWL_INTERNAL_TOKEN", "")
 	jobs := crawlclient.New(bootstrap.GetEnv("CRAWL_SERVER_URL", "http://127.0.0.1:8082"), crawlInternalToken)
 
+	// Admin-only switch of the instance-wide chat model. It talks to
+	// gpu-control from here (not through cmd/search, which is internet-facing
+	// and should not grow an admin route or a new internal secret): the same
+	// decrypting GPU-mode store cmd/search uses yields the plaintext
+	// X-Internal-Token, while GPUMode: repo below stays the raw, sealed store
+	// the settings PATCH must round-trip. gpu-control serializes switches
+	// (409 busy) and the shared DB marker keeps cmd/search from fighting an
+	// admin switch, so the two binaries never need to call each other.
+	gpuModeDecrypting := bootstrap.NewDecryptingGPUModeStore(repo, settingsEncryptionKey)
+	activeChatModel := application.NewActiveChatModelService(repo, repo, repo, gpuModeDecrypting, httpgpumode.New())
+
 	handler := restapi.New(restapi.Config{
 		Jobs:                  jobs,
 		Debug:                 debugSvc,
@@ -98,6 +110,7 @@ func main() {
 		MCPTools:              mcpclient.New(),
 		Agents:                repo,
 		ChatModels:            repo,
+		ActiveChatModel:       activeChatModel,
 		Users:                 repo,
 		Health:                repo,
 		Sessions:              repo,

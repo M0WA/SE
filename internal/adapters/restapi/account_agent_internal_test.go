@@ -27,7 +27,7 @@ func (s *stubAgentStore) DeleteAgent(context.Context, string) error       { retu
 func TestAgentTokenStore_IssueAndBegin(t *testing.T) {
 	s := newAgentTokenStore()
 	ws := true
-	tok := s.issue(agentTokenRecord{userID: "u1", chatID: "c1", modelID: "m", agentID: "a", webSearch: &ws, active: 9, runs: 9})
+	tok := s.issue(agentTokenRecord{userID: "u1", chatID: "c1", agentID: "a", webSearch: &ws, active: 9, runs: 9})
 	if tok == "" {
 		t.Fatal("empty token")
 	}
@@ -35,7 +35,7 @@ func TestAgentTokenStore_IssueAndBegin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.userID != "u1" || rec.chatID != "c1" || rec.modelID != "m" || rec.agentID != "a" || rec.webSearch == nil || !*rec.webSearch {
+	if rec.userID != "u1" || rec.chatID != "c1" || rec.agentID != "a" || rec.webSearch == nil || !*rec.webSearch {
 		t.Errorf("claims not preserved: %+v", rec)
 	}
 	release(true)
@@ -156,9 +156,9 @@ func TestAgentAccessTokenFor(t *testing.T) {
 		t.Error("nil store must mint nothing")
 	}
 	ws := false
-	tok := h.agentAccessTokenFor(ctx, "u1", chatRequest{ChatID: "mine", ModelID: "m", AgentID: "a", WebSearch: &ws})
+	tok := h.agentAccessTokenFor(ctx, "u1", chatRequest{ChatID: "mine", AgentID: "a", WebSearch: &ws})
 	rec := h.agentTokens.tokens[tok]
-	if rec == nil || rec.userID != "u1" || rec.chatID != "mine" || rec.modelID != "m" || rec.agentID != "a" {
+	if rec == nil || rec.userID != "u1" || rec.chatID != "mine" || rec.agentID != "a" {
 		t.Fatalf("record: %+v", rec)
 	}
 	if rec.webSearch == nil || *rec.webSearch || rec.webSearch == &ws {

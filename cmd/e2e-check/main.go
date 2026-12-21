@@ -100,8 +100,8 @@ func main() {
 	credsPath := flag.String("creds", "cmd/e2e-check/credentials.json", "path to a JSON credentials file for -host (see credentials.example.json)")
 	includeSlow := flag.Bool("include-slow", false, "also run slow/known-heavy checks (sandbox package install, image OCR) that can take minutes")
 	includeVisionGenerate := flag.Bool("include-vision-generate", false, "also run a real Vision-mode generation round trip -- switches the shared GPU to Vision mode itself (taking chat offline for every real user until the generation finishes and it switches back), unlike every other vision check here, which is validation-only and never triggers this live")
-	includeModelSwitch := flag.Bool("include-model-switch", false, "also run a real chat-model reload round trip -- sends a turn with -switch-model (the GPU host stops the default chat backend and loads that model, 30-60s, chat 503s for every real user meanwhile), then a turn with the default model (switches back); skipped when GPU mode is not enabled")
-	switchModel := flag.String("switch-model", defaultSwitchModel, "upstream model id (the llama.cpp --alias registered in gpu-control's GPU_CONTROL_CHAT_MODELS) used by -include-model-switch")
+	includeModelSwitch := flag.Bool("include-model-switch", false, "also run a real chat-model reload round trip -- an admin sets -switch-model as the ONE instance-wide active chat model via PUT /admin/api/chat-active-model (the GPU host stops the current chat backend and loads that model, 30-60s, chat 503s for every real user meanwhile), a chat turn is answered, then the previous active model is restored the same way; skipped when GPU mode is not enabled")
+	switchModel := flag.String("switch-model", defaultSwitchModel, "upstream model id (the llama.cpp --alias registered in gpu-control's GPU_CONTROL_CHAT_MODELS) an admin activates for -include-model-switch")
 	// 290s: nginx's own proxy_read_timeout is 300s
 	// (packaging/nginx/searchengine.conf) -- close enough to give a real,
 	// slow-but-legitimate turn the same headroom nginx itself grants (one
@@ -158,8 +158,7 @@ func main() {
 		{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
 		{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
 		{"chat: over-length message rejected", c.checkChatValidationBoundary},
-		{"chat models: public list has a default entry", c.checkChatModelsPublicList},
-		{"chat models: unknown model_id rejected", c.checkChatModelUnknownRejected},
+		{"chat model selection: not user-selectable", c.checkChatModelNotUserSelectable},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
 		{"chat model switching: public status exposes in_progress, never chat_model", c.checkChatModelSwitchStatusContract},
 		{"vision generate: empty prompt rejected", c.checkVisionGenerateValidatesEmptyPrompt},
@@ -196,6 +195,7 @@ func main() {
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
+		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation},
 		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
@@ -214,8 +214,8 @@ func main() {
 	}
 	if *includeModelSwitch {
 		run([]check{
-			{"chat model: real backend reload round trip + switch back (-include-model-switch)",
-				c.checkChatModelSwitchRoundTrip(*switchModel)},
+			{"admin: activate another chat model, chat answers, restore (-include-model-switch)",
+				c.checkActiveModelSwitchRoundTrip(*switchModel)},
 		})
 	}
 	run([]check{
@@ -232,6 +232,7 @@ func main() {
 			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
+			{"security: user forbidden from the admin active-model endpoint", c.checkUserForbiddenFromActiveModel},
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
@@ -261,10 +262,6 @@ func main() {
 				check{"sandbox file_ids (python+go): XLSX, formulas, embedded image", c.checkSandboxFileXLSXBothLanguages},
 				check{"sandbox file_ids (python+go): TXT", c.checkSandboxFileTXTBothLanguages},
 			)
-		}
-		if *includeModelSwitch {
-			phase3 = append(phase3,
-				check{"mcp-agent: sub-agents under a non-default model never reload the backend (-include-model-switch)", c.checkAgentsNonDefaultModel})
 		}
 		phase3 = append(phase3,
 			check{"persistent chat: delete (cascades files)", c.checkChatDelete},
@@ -767,9 +764,6 @@ type chatOptions struct {
 	webSearch bool
 	agentID   string
 	chatID    string
-	// modelID, when set, is sent as POST /chat's model_id (a non-default
-	// allow-listed chat model for this turn).
-	modelID string
 	// history, when non-empty, is sent as prior turns ahead of the new
 	// question -- lets a check build a real multi-turn conversation.
 	// Necessary because chatID alone does NOT do this: POST /chat's own
@@ -797,9 +791,6 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	}
 	if opts.chatID != "" {
 		body["chat_id"] = opts.chatID
-	}
-	if opts.modelID != "" {
-		body["model_id"] = opts.modelID
 	}
 	_, err := c.postJSON("/chat", body, &out)
 	return out, err
@@ -1430,9 +1421,10 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 	}
 }
 
-// checkChatModelSwitchStatusContract is the read-only half of the chat-
-// model reload feature (gpu-control's own /gpu/api/chat-model is internal
-// and unreachable from here): with GPU mode enabled, the public
+// checkChatModelSwitchStatusContract is the read-only public half of the
+// chat-model reload feature (an administrator's activation, see
+// checkAdminActiveModelContract; gpu-control's own /gpu/api/chat-model is
+// internal and unreachable from here): with GPU mode enabled, the public
 // GET /vision/api/mode must carry a boolean in_progress -- the field the
 // chat page and handleChat's availability gate read while a backend
 // reload is running -- and must not leak the gpu-control-only chat_model
@@ -1461,17 +1453,17 @@ func (c *client) checkChatModelSwitchStatusContract() error {
 	return nil
 }
 
-// chatTurnUntilServed sends one chat turn with the given model_id and
-// retries while the server answers 503 gpu_mode_unavailable (a backend
-// reload in progress, or one just finished failing), up to a 6 minute
-// deadline -- a llama.cpp load takes 30-60s, plus the stop of the old
-// backend. Any other non-200 status is an immediate error.
-func (c *client) chatTurnUntilServed(modelID string) error {
+// chatTurnUntilServed sends one plain chat turn (the instance has ONE
+// active chat model, so there is nothing to select) and retries while the
+// server answers 503 gpu_mode_unavailable (a backend reload in progress, or
+// one just finished failing), up to a 6 minute deadline -- a llama.cpp load
+// takes 30-60s, plus the stop of the old backend. Any other non-200 status
+// is an immediate error.
+func (c *client) chatTurnUntilServed() error {
 	deadline := time.Now().Add(6 * time.Minute)
 	for {
 		status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
 			"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
-			"model_id": modelID,
 		})
 		if err != nil {
 			return err
@@ -1480,49 +1472,12 @@ func (c *client) chatTurnUntilServed(modelID string) error {
 			return nil
 		}
 		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "gpu_mode_unavailable") {
-			return fmt.Errorf("POST /chat model_id=%q: expected 200 or 503 gpu_mode_unavailable, got %d: %s", modelID, status, truncate(body, 200))
+			return fmt.Errorf("POST /chat: expected 200 or 503 gpu_mode_unavailable, got %d: %s", status, truncate(body, 200))
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out waiting for model_id=%q to be served (last: %s)", modelID, truncate(body, 200))
+			return fmt.Errorf("timed out waiting for chat to be served again (last: %s)", truncate(body, 200))
 		}
 		time.Sleep(5 * time.Second)
-	}
-}
-
-// checkChatModelSwitchRoundTrip is the one real chat-backend reload check,
-// gated behind -include-model-switch (reversible but disruptive: chat
-// answers 503 for every real user while the GPU host reloads, 30-60s each
-// way). It adds a scratch admin chat-model row for switchModel, sends a
-// turn with that row (the first turn triggers the reload and is retried
-// through the 503 in_progress window), then sends a turn with the default
-// model (model_id "") to switch back. It reuses an already-configured enabled
-// row for switchModel when there is one; a scratch row it creates is always deleted.
-// Skipped when GPU mode is not enabled.
-func (c *client) checkChatModelSwitchRoundTrip(switchModel string) func() error {
-	return func() error {
-		status, _, err := c.getJSONRaw(pathVisionMode)
-		if err != nil {
-			return err
-		}
-		if status == http.StatusNotFound {
-			return skip("GPU mode is not enabled on this deployment")
-		}
-		modelRowID, cleanup, err := c.ensureSwitchModelRow(switchModel)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-
-		// However far this gets, try to leave the default backend loaded.
-		defer func() { _ = c.chatTurnUntilServed("") }()
-
-		if err := c.chatTurnUntilServed(modelRowID); err != nil {
-			return fmt.Errorf("switching to %q: %w", switchModel, err)
-		}
-		if err := c.chatTurnUntilServed(""); err != nil {
-			return fmt.Errorf("switching back to the default: %w", err)
-		}
-		return nil
 	}
 }
 
@@ -3088,7 +3043,6 @@ func (c *client) checkUploadSizeLimitEnforced() error {
 type pinnedChatResponse struct {
 	ID      string           `json:"id"`
 	Title   string           `json:"title"`
-	ModelID string           `json:"model_id"`
 	History []map[string]any `json:"history"`
 }
 
@@ -3718,19 +3672,21 @@ func (c *client) checkAccountPasswordRoundTrip(username, originalPassword string
 }
 
 const (
-	pathChatModels      = "/chat/models"
-	pathAdminChatModels = "/admin/api/chat-models"
+	pathAdminChatModels     = "/admin/api/chat-models"
+	pathAdminChatEndpoint   = "/admin/api/chat-endpoint"
+	pathAdminActiveModel    = "/admin/api/chat-active-model"
+	pathPublicChatModelList = "/chat/models" // removed route: must stay a 404
+	// noSuchChatModel is an id that is in no allow-list.
+	noSuchChatModel = "e2e-check-no-such-model"
 	// defaultSwitchModel is the llama.cpp --alias the packaged
 	// llama-chat.service serves (packaging/gpu-control/llama-chat.service).
 	defaultSwitchModel = "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF"
-	defaultModelPrefix = "Default ("
+	// activeModelWaitTimeout/activeModelPollInterval bound
+	// waitActiveModelIdle: the admin service itself gives a reload up to 25
+	// minutes, but a healthy llama.cpp load is 30-60s each way.
+	activeModelWaitTimeout  = 10 * time.Minute
+	activeModelPollInterval = 3 * time.Second
 )
-
-type publicChatModel struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Default bool   `json:"default"`
-}
 
 type adminChatModel struct {
 	ID       string `json:"id"`
@@ -3740,31 +3696,36 @@ type adminChatModel struct {
 	Position int    `json:"position"`
 }
 
-// checkChatModelsPublicList proves GET /chat/models answers 200 and, when
-// the chat endpoint is configured, leads with the synthetic default entry
-// (id "", default true) that the picker's empty value maps to.
-func (c *client) checkChatModelsPublicList() error {
-	var models []publicChatModel
-	if _, err := c.getJSON(pathChatModels, &models); err != nil {
-		return err
-	}
-	if len(models) == 0 {
-		return skip("chat endpoint not configured (empty model list)")
-	}
-	if models[0].ID != "" || !models[0].Default {
-		return fmt.Errorf("expected the first entry to be the default (id \"\", default true), got %+v", models[0])
-	}
-	return nil
+// activeModelStatus mirrors GET/PUT /admin/api/chat-active-model's body.
+type activeModelStatus struct {
+	ActiveModelID string `json:"active_model_id"`
+	ActiveModel   string `json:"active_model"`
+	DefaultModel  string `json:"default_model"`
+	ServingModel  string `json:"serving_model"`
+	InProgress    bool   `json:"in_progress"`
+	TargetModelID string `json:"target_model_id"`
+	TargetModel   string `json:"target_model"`
+	Detail        string `json:"detail"`
+	LastError     string `json:"last_error"`
 }
 
-// checkChatModelUnknownRejected proves POST /chat with a model_id that is
-// not in the allow-list is a 400, not a silent fallback to the default.
-// Never reaches the model, so it is safe while the GPU host is busy; a 503
-// (chat disabled/unconfigured, or GPU in Vision mode) is a skip.
-func (c *client) checkChatModelUnknownRejected() error {
-	status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+// checkChatModelNotUserSelectable proves the chat model is NOT a per-user
+// choice: the removed public picker route GET /chat/models is a 404, and a
+// stray model_id on POST /chat is ignored (never the old "unknown model_id"
+// 400). Never reaches the model beyond a 200/503 answer; a 503 (chat
+// disabled/unconfigured, GPU in Vision mode, or a reload in progress) is a
+// skip for the second half.
+func (c *client) checkChatModelNotUserSelectable() error {
+	status, body, err := c.getJSONRaw(pathPublicChatModelList)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("expected 404 from the removed %s, got %d: %s", pathPublicChatModelList, status, truncate(body, 200))
+	}
+	status, body, err = c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-		"model_id": "e2e-check-no-such-model",
+		"model_id": noSuchChatModel,
 	})
 	if err != nil {
 		return err
@@ -3772,27 +3733,255 @@ func (c *client) checkChatModelUnknownRejected() error {
 	if status == http.StatusServiceUnavailable {
 		return skip("chat unavailable (503)")
 	}
-	if status != http.StatusBadRequest {
-		return fmt.Errorf("expected 400 for an unknown model_id, got %d: %s", status, truncate(body, 200))
+	if status != http.StatusOK {
+		return fmt.Errorf("expected POST /chat to ignore a stray model_id (200), got %d: %s", status, truncate(body, 200))
 	}
 	return nil
 }
 
-// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
-// list (admin and public), duplicate upstream id rejected, pinned chat
-// stores/returns model_id, delete, second delete 404. The row reuses the
-// current default's upstream id (parsed from the synthetic "Default (...)"
-// entry), so enabling it never switches the live GPU host to another model.
-// The final /chat round trip with that model_id is skipped when chat is
-// unavailable.
-func (c *client) checkAdminChatModelCRUD() error {
-	var public []publicChatModel
-	if _, err := c.getJSON(pathChatModels, &public); err != nil {
+// getActiveModel reads GET /admin/api/chat-active-model.
+func (c *client) getActiveModel() (activeModelStatus, error) {
+	var st activeModelStatus
+	_, err := c.getJSON(pathAdminActiveModel, &st)
+	return st, err
+}
+
+// putActiveModel sends PUT /admin/api/chat-active-model and returns the raw
+// status code + body (callers assert on 200/202/400/409 themselves).
+func (c *client) putActiveModel(modelID string) (int, []byte, error) {
+	return c.doJSONRaw(http.MethodPut, pathAdminActiveModel, map[string]any{"model_id": modelID})
+}
+
+// waitActiveModelIdle polls the admin status until no switch is running. A
+// non-empty last_error at that point is the failure (the service records it
+// and keeps the old id when gpu-control fails or rolls back).
+func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
+	deadline := time.Now().Add(activeModelWaitTimeout)
+	for {
+		st, err := c.getActiveModel()
+		if err != nil {
+			return st, err
+		}
+		if !st.InProgress {
+			if st.LastError != "" {
+				return st, fmt.Errorf("active-model switch failed: %s", st.LastError)
+			}
+			return st, nil
+		}
+		if time.Now().After(deadline) {
+			return st, fmt.Errorf("timed out after %s waiting for the switch to %q (detail: %s)", activeModelWaitTimeout, st.TargetModelID, st.Detail)
+		}
+		time.Sleep(activeModelPollInterval)
+	}
+}
+
+// checkAdminActiveModelContract is the read-mostly, never-reloading half of
+// the active-model feature: GET answers 200 with the typed status, a PUT of
+// an unknown id is a 400, and a PUT of the CURRENT active id is a 200 no-op
+// that leaves the status unchanged (it can never start a reload). 503 (chat
+// endpoint not configured) is a skip.
+func (c *client) checkAdminActiveModelContract() error {
+	status, body, err := c.getJSONRaw(pathAdminActiveModel)
+	if err != nil {
 		return err
 	}
-	upstream := "e2e-check-scratch-model"
-	if len(public) > 0 && strings.HasPrefix(public[0].Name, defaultModelPrefix) {
-		upstream = strings.TrimSuffix(strings.TrimPrefix(public[0].Name, defaultModelPrefix), ")")
+	if status == http.StatusServiceUnavailable {
+		return skip("chat endpoint not configured")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathAdminActiveModel, status, truncate(body, 200))
+	}
+	var before activeModelStatus
+	if err := json.Unmarshal(body, &before); err != nil {
+		return fmt.Errorf("decoding response body %q: %w", truncate(body, 200), err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return err
+	}
+	for _, k := range []string{"active_model_id", "active_model", "default_model", "serving_model", "target_model_id", "target_model", "detail", "last_error"} {
+		if _, ok := raw[k].(string); !ok {
+			return fmt.Errorf("expected a string %s field, got %s", k, truncate(body, 200))
+		}
+	}
+	if _, ok := raw["in_progress"].(bool); !ok {
+		return fmt.Errorf("expected a boolean in_progress field, got %s", truncate(body, 200))
+	}
+	if before.InProgress {
+		return skip("a switch is already running; not probing PUT")
+	}
+
+	status, body, err = c.putActiveModel(noSuchChatModel)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for an unknown model_id, got %d: %s", status, truncate(body, 200))
+	}
+
+	status, body, err = c.putActiveModel(before.ActiveModelID)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 (no-op) for the already-active model_id %q, got %d: %s", before.ActiveModelID, status, truncate(body, 200))
+	}
+	after, err := c.getActiveModel()
+	if err != nil {
+		return err
+	}
+	if after.ActiveModelID != before.ActiveModelID || after.InProgress {
+		return fmt.Errorf("a no-op PUT changed the status: before %+v, after %+v", before, after)
+	}
+	return nil
+}
+
+// checkUserForbiddenFromActiveModel proves a regular user cannot read or
+// change the instance-wide chat model: GET and PUT are both 403 (admin only).
+// Must run after "user login".
+func (c *client) checkUserForbiddenFromActiveModel() error {
+	status, body, err := c.getJSONRaw(pathAdminActiveModel)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("expected %d from GET %s as a regular user, got %d: %s", http.StatusForbidden, pathAdminActiveModel, status, truncate(body, 200))
+	}
+	status, body, err = c.putActiveModel("")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("expected %d from PUT %s as a regular user, got %d: %s", http.StatusForbidden, pathAdminActiveModel, status, truncate(body, 200))
+	}
+	return nil
+}
+
+// checkActiveModelSwitchRoundTrip is the one real chat-backend reload check,
+// gated behind -include-model-switch (reversible but disruptive: chat
+// answers 503 for every real user while the GPU host reloads, 30-60s each
+// way). As the admin it records the current active model, activates a row
+// for switchModel (reusing an already-configured enabled row, else a scratch
+// row that is always deleted), waits for the reload to finish, checks the
+// recorded state and that a chat turn is answered, checks the 409 guard on
+// deleting/disabling the active row, then restores the previous active
+// model the same way. Skipped when GPU mode is not enabled.
+func (c *client) checkActiveModelSwitchRoundTrip(switchModel string) func() error {
+	return func() error {
+		status, _, err := c.getJSONRaw(pathVisionMode)
+		if err != nil {
+			return err
+		}
+		if status == http.StatusNotFound {
+			return skip("GPU mode is not enabled on this deployment")
+		}
+		prev, err := c.getActiveModel()
+		if err != nil {
+			return err
+		}
+		if prev.InProgress {
+			return skip("a switch is already running; not starting another")
+		}
+		rowID, cleanup, err := c.ensureSwitchModelRow(switchModel)
+		if err != nil {
+			return err
+		}
+		// Deferred first so it runs LAST: the scratch row can only be
+		// deleted once it is no longer the active model.
+		defer cleanup()
+		// However far this gets, try to leave the previous model serving.
+		defer func() {
+			_, _, _ = c.putActiveModel(prev.ActiveModelID)
+			_, _ = c.waitActiveModelIdle()
+			_ = c.chatTurnUntilServed()
+		}()
+
+		if err := c.activateAndWait(rowID); err != nil {
+			return fmt.Errorf("activating %q: %w", switchModel, err)
+		}
+		st, err := c.getActiveModel()
+		if err != nil {
+			return err
+		}
+		if st.ActiveModelID != rowID || st.LastError != "" {
+			return fmt.Errorf("expected active_model_id %q with no last_error after the switch, got %+v", rowID, st)
+		}
+		if st.ServingModel != "" && st.ServingModel != switchModel {
+			return fmt.Errorf("expected the GPU host to serve %q, it serves %q", switchModel, st.ServingModel)
+		}
+		if err := c.chatTurnUntilServed(); err != nil {
+			return fmt.Errorf("chat after activating %q: %w", switchModel, err)
+		}
+
+		if rowID != prev.ActiveModelID {
+			// The 409 guard only applies to the row that is active now.
+			if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
+				return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
+			}
+			// PATCH replaces every editable field, so send the row's own.
+			var rows []adminChatModel
+			if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
+				return err
+			}
+			var row adminChatModel
+			for _, m := range rows {
+				if m.ID == rowID {
+					row = m
+				}
+			}
+			status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
+				map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
+			if err != nil {
+				return err
+			}
+			if status != http.StatusConflict {
+				return fmt.Errorf("expected 409 disabling the active chat model row, got %d: %s", status, truncate(body, 200))
+			}
+		}
+
+		if err := c.activateAndWait(prev.ActiveModelID); err != nil {
+			return fmt.Errorf("restoring active model %q: %w", prev.ActiveModelID, err)
+		}
+		if err := c.chatTurnUntilServed(); err != nil {
+			return fmt.Errorf("chat after restoring the previous model: %w", err)
+		}
+		return nil
+	}
+}
+
+// activateAndWait PUTs the active model: 202 means the reload started (wait
+// for it), 200 means nothing to reload (already serving, or no GPU host).
+func (c *client) activateAndWait(modelID string) error {
+	status, body, err := c.putActiveModel(modelID)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusAccepted:
+		_, err := c.waitActiveModelIdle()
+		return err
+	default:
+		return fmt.Errorf("expected 200 or 202 from PUT %s, got %d: %s", pathAdminActiveModel, status, truncate(body, 200))
+	}
+}
+
+// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
+// admin list, duplicate upstream id rejected, delete, second delete 404. The
+// row reuses the chat endpoint's own model as its upstream id (GET
+// /admin/api/chat-endpoint's model), and is never activated, so it can never
+// reload the live GPU host.
+func (c *client) checkAdminChatModelCRUD() error {
+	var endpoint struct {
+		Model string `json:"model"`
+	}
+	if _, err := c.getJSON(pathAdminChatEndpoint, &endpoint); err != nil {
+		return err
+	}
+	upstream := endpoint.Model
+	if upstream == "" {
+		upstream = "e2e-check-scratch-model"
 	}
 	body := map[string]any{"name": scratchName, "model": upstream, "enabled": true, "position": 999}
 	var created adminChatModel
@@ -3825,26 +4014,6 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
 	}
 
-	if err := c.checkModelListedPublicly(created.ID); err != nil {
-		return err
-	}
-	cleanup, err := c.checkPinnedChatModel(created.ID)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	cStatus, cBody, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
-		"model_id": created.ID,
-	})
-	if err != nil {
-		return err
-	}
-	if cStatus != http.StatusOK && cStatus != http.StatusServiceUnavailable {
-		return fmt.Errorf("POST /chat with model_id: expected 200 (or 503 when chat is unavailable), got %d: %s", cStatus, truncate(cBody, 200))
-	}
-
 	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
 		return err
 	}
@@ -3853,47 +4022,6 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 404 on a second delete, got %d", st)
 	}
 	return nil
-}
-
-// checkModelListedPublicly asserts an enabled model shows up in GET /chat/models.
-func (c *client) checkModelListedPublicly(modelID string) error {
-	var listed []publicChatModel
-	if _, err := c.getJSON(pathChatModels, &listed); err != nil {
-		return err
-	}
-	for _, m := range listed {
-		if m.ID == modelID {
-			return nil
-		}
-	}
-	return fmt.Errorf("enabled model %q not in GET /chat/models", modelID)
-}
-
-// checkPinnedChatModel pins a chat carrying model_id, asserts the model id
-// comes back on create and on a list read, and returns a cleanup func that
-// deletes the pinned chat.
-func (c *client) checkPinnedChatModel(modelID string) (func(), error) {
-	var pin pinnedChatResponse
-	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check model", "agent_id": "", "model_id": modelID,
-		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-	}, &pin); err != nil {
-		return func() { /* nothing was created, nothing to clean up */ }, err
-	}
-	cleanup := func() { _, _ = c.deleteRequest(pathAccountChats + "/" + pin.ID) }
-	if pin.ModelID != modelID {
-		return cleanup, fmt.Errorf("expected pinned chat model_id %q, got %q", modelID, pin.ModelID)
-	}
-	var chats []pinnedChatResponse
-	if _, err := c.getJSON(pathAccountChats, &chats); err != nil {
-		return cleanup, err
-	}
-	for _, ch := range chats {
-		if ch.ID == pin.ID && ch.ModelID == modelID {
-			return cleanup, nil
-		}
-	}
-	return cleanup, fmt.Errorf("pinned chat %q did not return model_id %q on read", pin.ID, modelID)
 }
 
 func containsChatModel(models []adminChatModel, id string) bool {

@@ -13,7 +13,7 @@ import (
 	"searchengine/internal/ports"
 )
 
-const chatColumns = "id, user_id, title, agent_id, model_id, history, created_at, updated_at"
+const chatColumns = "id, user_id, title, agent_id, history, created_at, updated_at"
 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
@@ -46,15 +46,15 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	now := time.Now()
 	c.ID = randomChatID()
 	c.CreatedAt, c.UpdatedAt = now, now
-	insertSQL := r.ph(`INSERT INTO chats (id, user_id, title, agent_id, model_id, history, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8)
-	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, c.ModelID, string(history),
+	insertSQL := r.ph(`INSERT INTO chats (id, user_id, title, agent_id, history, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7)
+	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
 		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout)); err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("creating chat: %w", err)
 	}
 	return c, nil
 }
 
-// UpdateChat replaces c's editable fields (Title/AgentID/ModelID/History) and
+// UpdateChat replaces c's editable fields (Title/AgentID/History) and
 // bumps UpdatedAt to now -- ports.ErrChatNotFound if no chat with
 // (c.OwnerUserID, c.ID) exists.
 func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) error {
@@ -62,8 +62,8 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return fmt.Errorf("encoding history: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE chats SET title = %s, agent_id = %s, model_id = %s, history = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4, 5, 6, 7)
-	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, c.ModelID, string(history), time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
+	updateSQL := r.ph(`UPDATE chats SET title = %s, agent_id = %s, history = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4, 5, 6)
+	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
 	}
@@ -103,7 +103,7 @@ func scanChat(row scanner) (domain.PersistedChat, error) {
 	var c domain.PersistedChat
 	var history sql.NullString
 	var createdAt, updatedAt string
-	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &c.ModelID, &history, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &createdAt, &updatedAt); err != nil {
 		return domain.PersistedChat{}, err
 	}
 	if history.Valid && history.String != "" {

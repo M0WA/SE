@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
-	"searchengine/internal/application"
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
@@ -70,12 +69,6 @@ type chatModelResp struct {
 	Model    string `json:"model"`
 	Enabled  bool   `json:"enabled"`
 	Position int    `json:"position"`
-}
-
-type publicChatModelResp struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Default bool   `json:"default"`
 }
 
 func adminChatModelsHandler(t *testing.T, store ports.ChatModelStore) (*restapi.Handler, *http.Cookie) {
@@ -235,155 +228,5 @@ func TestAdminChatModels_UpdateAndDelete(t *testing.T) {
 	}
 	if len(store.models) != 1 {
 		t.Errorf("expected 1 row left, got %d", len(store.models))
-	}
-}
-
-func publicChatModelsGet(t *testing.T, cfg restapi.Config, method string) *httptest.ResponseRecorder {
-	t.Helper()
-	cfg.Search = &fakeSearch{}
-	cfg.Users = testAdminUsersStore()
-	h := restapi.New(cfg)
-	body, _ := json.Marshal(map[string]string{"username": testAdminUser, "password": testAdminPass})
-	login := httptest.NewRecorder()
-	h.RoutesAdmin().ServeHTTP(login, httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body)))
-	req := httptest.NewRequest(method, "/chat/models", nil)
-	req.AddCookie(login.Result().Cookies()[0])
-	rec := httptest.NewRecorder()
-	h.RoutesSearch().ServeHTTP(rec, req)
-	return rec
-}
-
-func TestChatModels_Unauthenticated(t *testing.T) {
-	h := restapi.New(restapi.Config{Users: testAdminUsersStore()})
-	rec := httptest.NewRecorder()
-	h.RoutesSearch().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/chat/models", nil))
-	if rec.Code != http.StatusUnauthorized {
-		t.Errorf("expected 401, got %d", rec.Code)
-	}
-}
-
-func TestChatModels_ListShapes(t *testing.T) {
-	store := &fakeChatModelStore{models: []domain.ChatModel{
-		{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true},
-		{ID: "off", Name: "Off", Model: "off-up", Enabled: false},
-		{ID: "def", Name: "Same as default", Model: "dflt", Enabled: true},
-	}}
-	ep := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "dflt", APIKey: "sekret", BaseURL: "http://secret.example"}}
-	rec := publicChatModelsGet(t, restapi.Config{ChatModels: store, ChatEndpoints: ep}, http.MethodGet)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-	var got []publicChatModelResp
-	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	want := []publicChatModelResp{
-		{ID: "", Name: "Default (dflt)", Default: true},
-		{ID: "fast", Name: "Fast"},
-		{ID: "def", Name: "Same as default"},
-	}
-	if len(got) != len(want) {
-		t.Fatalf("expected %v, got %v", want, got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("entry %d: want %+v got %+v", i, want[i], got[i])
-		}
-	}
-	for _, leak := range []string{"fast-up", "off-up", "sekret", "secret.example"} {
-		if bytes.Contains(rec.Body.Bytes(), []byte(leak)) {
-			t.Errorf("response leaks %q: %s", leak, rec.Body.String())
-		}
-	}
-}
-
-func TestChatModels_NilStoreAndEndpointVariants(t *testing.T) {
-	// Nothing configured -> [].
-	rec := publicChatModelsGet(t, restapi.Config{}, http.MethodGet)
-	if rec.Code != http.StatusOK || bytes.TrimSpace(rec.Body.Bytes())[0] != '[' || string(bytes.TrimSpace(rec.Body.Bytes())) != "[]" {
-		t.Errorf("expected [], got %d %s", rec.Code, rec.Body.String())
-	}
-	// Nil store, endpoint configured -> only synthetic default.
-	ep := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "dflt"}}
-	rec = publicChatModelsGet(t, restapi.Config{ChatEndpoints: ep}, http.MethodGet)
-	var got []publicChatModelResp
-	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	if len(got) != 1 || got[0].ID != "" || !got[0].Default {
-		t.Errorf("unexpected list: %s", rec.Body.String())
-	}
-	// Endpoint error -> rows only, no default flag.
-	store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "a", Name: "A", Model: "m", Enabled: true}}}
-	rec = publicChatModelsGet(t, restapi.Config{ChatModels: store, ChatEndpoints: &fakeChatEndpointStore{getErr: errors.New("x")}}, http.MethodGet)
-	got = nil
-	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	if len(got) != 1 || got[0].ID != "a" || got[0].Default {
-		t.Errorf("unexpected list: %s", rec.Body.String())
-	}
-}
-
-func TestChatModels_StoreErrorHeadAndMethod(t *testing.T) {
-	rec := publicChatModelsGet(t, restapi.Config{ChatModels: &fakeChatModelStore{listErr: errors.New("db")}}, http.MethodGet)
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500, got %d", rec.Code)
-	}
-	rec = publicChatModelsGet(t, restapi.Config{}, http.MethodHead)
-	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
-		t.Errorf("HEAD: expected empty 200, got %d %q", rec.Code, rec.Body.String())
-	}
-	rec = publicChatModelsGet(t, restapi.Config{}, http.MethodPost)
-	if rec.Code != http.StatusMethodNotAllowed {
-		t.Errorf("expected 405, got %d", rec.Code)
-	}
-}
-
-func TestHandleChat_ModelID(t *testing.T) {
-	store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true}}}
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "dflt"}},
-		&fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, store, application.VisionConfig{})
-	h, cookie := chatAuthedHandler(t, svc)
-	msgs := []map[string]string{{"role": "user", "content": "hi"}}
-	if rec := postChat(t, h, cookie, map[string]interface{}{"messages": msgs, "model_id": "fast"}); rec.Code != http.StatusOK {
-		t.Errorf("known model: expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	rec := postChat(t, h, cookie, map[string]interface{}{"messages": msgs, "model_id": "bogus"})
-	if rec.Code != http.StatusBadRequest || !bytes.Contains(rec.Body.Bytes(), []byte("model not available")) {
-		t.Errorf("unknown model: expected 400, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestPinnedChat_ModelIDRoundTrip(t *testing.T) {
-	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
-	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])
-	code, created := createTestChat(t, h, cookie, map[string]interface{}{"title": "t", "model_id": "fast"})
-	if code != http.StatusCreated || created.ModelID != "fast" {
-		t.Fatalf("create: %d %+v", code, created)
-	}
-	patch := func(body map[string]interface{}) *httptest.ResponseRecorder {
-		data, _ := json.Marshal(body)
-		req := httptest.NewRequest(http.MethodPatch, "/account/api/chats/"+created.ID, bytes.NewReader(data))
-		req.AddCookie(cookie)
-		rec := httptest.NewRecorder()
-		h.RoutesSearch().ServeHTTP(rec, req)
-		return rec
-	}
-	rec := patch(map[string]interface{}{"title": "t", "model_id": "slow"})
-	var upd pinnedChatResp
-	_ = json.Unmarshal(rec.Body.Bytes(), &upd)
-	if rec.Code != http.StatusOK || upd.ModelID != "slow" {
-		t.Errorf("patch: %d %s", rec.Code, rec.Body.String())
-	}
-	long := string(bytes.Repeat([]byte("x"), 21))
-	if rec := patch(map[string]interface{}{"title": "t", "model_id": long}); rec.Code != http.StatusBadRequest {
-		t.Errorf("long model_id patch: expected 400, got %d", rec.Code)
-	}
-	if code, _ := createTestChat(t, h, cookie, map[string]interface{}{"title": "t", "model_id": long}); code != http.StatusBadRequest {
-		t.Errorf("long model_id create: expected 400, got %d", code)
-	}
-	req := httptest.NewRequest(http.MethodGet, "/account/api/chats", nil)
-	req.AddCookie(cookie)
-	lr := httptest.NewRecorder()
-	h.RoutesSearch().ServeHTTP(lr, req)
-	var list []pinnedChatResp
-	_ = json.Unmarshal(lr.Body.Bytes(), &list)
-	if len(list) != 1 || list[0].ModelID != "slow" {
-		t.Errorf("list: %s", lr.Body.String())
 	}
 }

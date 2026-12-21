@@ -76,15 +76,30 @@
   </section>
 
   <section class="panel">
+    <h2>Active model</h2>
+    <p class="lede" style="margin: 0 0 1rem;">The one chat model every user talks to. Changing it reloads the GPU host's chat backend (about a minute; longer for large models), and chat answers "being switched" (503) for everyone until it finishes.</p>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="active-model-select">Model</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"Default" is the endpoint's own Model above. The other entries are the enabled rows of the list below. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
+      </div>
+      <select id="active-model-select" class="field"><option value="">Default</option></select>
+    </div>
+    <button id="apply-active-model-btn" type="button">Apply</button>
+    <p id="active-model-status" class="lede" role="status" aria-live="polite" style="margin: 0.75rem 0 0;"></p>
+    <p id="active-model-error" class="error-text"></p>
+  </section>
+
+  <section class="panel">
     <h2>Selectable models</h2>
-    <p class="lede" style="margin: 0 0 1rem;">An allow-list of upstream model ids users can switch between from the chat page, using the endpoint above (same base URL and API key). The endpoint's own Model stays the default. The picker only appears on the chat page once at least one model is enabled here.</p>
+    <p class="lede" style="margin: 0 0 1rem;">An allow-list of upstream model ids an administrator can activate for the whole instance, served by the endpoint above (same base URL and API key). The endpoint's own Model stays the default. The active model's row can't be deleted, disabled or re-pointed until another model is activated.</p>
     <p id="chat-models-status" class="error-text"></p>
     <div id="chat-models-table"></div>
     <h3>Add model</h3>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-name">Display name</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the chat page's model picker (up to 100 characters).</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Active model dropdown above (up to 100 characters).</span></button>
       </div>
       <input id="chat-model-new-name" class="field" type="text" maxlength="100">
     </div>
@@ -98,7 +113,7 @@
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-position">Position</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the picker; ties sort by name.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the Active model dropdown; ties sort by name.</span></button>
       </div>
       <input id="chat-model-new-position" class="field" type="number" step="1" value="0">
     </div>

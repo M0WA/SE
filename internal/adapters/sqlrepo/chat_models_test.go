@@ -2,7 +2,6 @@ package sqlrepo_test
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"testing"
 
@@ -103,50 +102,5 @@ func TestChatModels_ClosedDBErrors(t *testing.T) {
 	}
 	if err := repo.DeleteChatModel(ctx, "a"); err == nil {
 		t.Error("delete: expected error")
-	}
-}
-
-func TestChat_ModelIDRoundTrips(t *testing.T) {
-	repo := newTestRepo(t)
-	ctx := context.Background()
-	createTestUser(t, repo, "alice")
-	c, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "t", ModelID: "fast"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, _ := repo.ListChats(ctx, "alice")
-	if len(got) != 1 || got[0].ModelID != "fast" {
-		t.Fatalf("expected ModelID round trip, got %+v", got)
-	}
-	c.ModelID = "slow"
-	if err := repo.UpdateChat(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = repo.ListChats(ctx, "alice")
-	if got[0].ModelID != "slow" {
-		t.Errorf("expected updated ModelID, got %+v", got[0])
-	}
-}
-
-func TestMigrateChatColumns_AddsModelID(t *testing.T) {
-	dsn := uniqueSQLiteDSN(t)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err := db.Exec(`CREATE TABLE chats (
-		id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
-		history TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-	)`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec(`INSERT INTO chats (id, user_id, title, created_at, updated_at) VALUES ('c1', 'alice', 'old', '2024-01-01T00:00:00Z', '2024-01-01T00:00:00Z')`); err != nil {
-		t.Fatal(err)
-	}
-	repo := reopenSQLiteTestRepo(t, dsn)
-	got, err := repo.ListChats(context.Background(), "alice")
-	if err != nil || len(got) != 1 || got[0].ModelID != "" || got[0].Title != "old" {
-		t.Fatalf("expected legacy row readable with empty ModelID, got %+v, %v", got, err)
 	}
 }

@@ -174,6 +174,8 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 		&fakeChatModelStore{models: []domain.ChatModel{{ID: "fast", Name: "Fast", Model: "fast-upstream", Enabled: true}}},
 		application.VisionConfig{})
 	svc.SetChatModelEnsurer(f.ensurer)
+	// The one global active model: sub-runs resolve it through ChatService.
+	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "fast"}})
 	f.h = restapi.New(restapi.Config{
 		Chat: svc, Agents: f.agents,
 		Users: &lockedUserStore{fakeUserStore: &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash, CustomPrompt: "Be kind."}}}},
@@ -183,7 +185,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 }
 
 func (f *agentRunFixture) token() string {
-	return restapi.AgentTokenForTest(f.h, "u1", testChatID, "fast", "a2", webSearchPtr(true))
+	return restapi.AgentTokenForTest(f.h, "u1", testChatID, "a2", webSearchPtr(true))
 }
 
 func postAgentRun(h *restapi.Handler, token string, body any) *httptest.ResponseRecorder {
@@ -230,7 +232,7 @@ func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
 		t.Errorf("sub-run must skip EnsureChatModel, got %d calls", got)
 	}
 	if len(f.completer.models) != 1 || f.completer.models[0] != "fast-upstream" {
-		t.Errorf("model must be pinned to the token's: %v", f.completer.models)
+		t.Errorf("sub-run must use the active model: %v", f.completer.models)
 	}
 	servers, env := f.provider.last()
 	var ids []string
@@ -277,16 +279,13 @@ func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
 
 func TestAgentRun_WebSearchClaimFalse_GatedServerInactive(t *testing.T) {
 	f := newAgentRunFixture(t)
-	tok := restapi.AgentTokenForTest(f.h, "u1", "", "", "", webSearchPtr(false))
+	tok := restapi.AgentTokenForTest(f.h, "u1", "", "", webSearchPtr(false))
 	decodeAgentRun(t, postAgentRun(f.h, tok, map[string]string{"task": "t"}))
 	servers, _ := f.provider.last()
 	for _, s := range servers {
 		if s.ID == "web" {
 			t.Error("gated web server must be inactive when the parent turned web search off")
 		}
-	}
-	if got := f.completer.models[0]; got != "default-model" {
-		t.Errorf("empty model claim must use the endpoint default, got %q", got)
 	}
 }
 
@@ -428,14 +427,6 @@ func TestAgentRun_UpstreamErrorMapping(t *testing.T) {
 			t.Errorf("got %d", rec.Code)
 		}
 	})
-	t.Run("model unavailable 400", func(t *testing.T) {
-		f := newAgentRunFixture(t)
-		tok := restapi.AgentTokenForTest(f.h, "u1", "", "gone", "", nil)
-		rec := postAgentRun(f.h, tok, map[string]string{"task": "t"})
-		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "model not available") {
-			t.Errorf("got %d %s", rec.Code, rec.Body.String())
-		}
-	})
 	t.Run("generic 502", func(t *testing.T) {
 		f := newAgentRunFixture(t)
 		f.completer.err = errors.New("upstream exploded")
@@ -539,7 +530,7 @@ func TestAgentRun_FullChain(t *testing.T) {
 	}
 	chatBody, _ := json.Marshal(map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-		"model_id": "fast", "agent_id": "a1", "chat_id": testChatID, "web_search": false,
+		"agent_id": "a1", "chat_id": testChatID, "web_search": false,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/chat", bytes.NewReader(chatBody))
 	req.AddCookie(login.Result().Cookies()[0])

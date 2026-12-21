@@ -10,7 +10,6 @@ import (
 )
 
 const (
-	maxChatModelIDLen       = 20
 	accountChatsFeatureName = "chats"
 	accountChatNotFound     = "chat not found"
 )
@@ -19,11 +18,8 @@ const (
 // History reuses domain.ChatMessage's JSON shape directly, so syncing a tab
 // is a straight round trip of what index.js already holds in memory.
 type pinnedChatRequest struct {
-	Title   string `json:"title"`
-	AgentID string `json:"agent_id"`
-	// ModelID is the chat_models row id; not validated here (the row may be
-	// disabled later) -- POST /chat is the validator.
-	ModelID string               `json:"model_id"`
+	Title   string               `json:"title"`
+	AgentID string               `json:"agent_id"`
 	History []domain.ChatMessage `json:"history"`
 }
 
@@ -31,7 +27,6 @@ type pinnedChatResponse struct {
 	ID        string               `json:"id"`
 	Title     string               `json:"title"`
 	AgentID   string               `json:"agent_id"`
-	ModelID   string               `json:"model_id"`
 	History   []domain.ChatMessage `json:"history"`
 	CreatedAt string               `json:"created_at"`
 	UpdatedAt string               `json:"updated_at"`
@@ -43,7 +38,7 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 		history = []domain.ChatMessage{}
 	}
 	return pinnedChatResponse{
-		ID: c.ID, Title: c.Title, AgentID: c.AgentID, ModelID: c.ModelID, History: history,
+		ID: c.ID, Title: c.Title, AgentID: c.AgentID, History: history,
 		CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: c.UpdatedAt.UTC().Format(time.RFC3339),
 	}
@@ -77,12 +72,8 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "title must not be empty", http.StatusBadRequest)
 			return
 		}
-		if len(req.ModelID) > maxChatModelIDLen {
-			http.Error(w, "model_id too long", http.StatusBadRequest)
-			return
-		}
 		c, err := h.chats.CreateChat(r.Context(), domain.PersistedChat{
-			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID, ModelID: req.ModelID, History: req.History,
+			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID, History: req.History,
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -113,13 +104,9 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 		http.Error(w, "title must not be empty", http.StatusBadRequest)
 		return
 	}
-	if len(req.ModelID) > maxChatModelIDLen {
-		http.Error(w, "model_id too long", http.StatusBadRequest)
-		return
-	}
 	c := domain.PersistedChat{
 		ID: r.PathValue("id"), OwnerUserID: userID,
-		Title: req.Title, AgentID: req.AgentID, ModelID: req.ModelID, History: req.History,
+		Title: req.Title, AgentID: req.AgentID, History: req.History,
 	}
 	err := h.chats.UpdateChat(r.Context(), c)
 	respondOrNotFound(w, err, ports.ErrChatNotFound, accountChatNotFound, toPinnedChatResponse(c))

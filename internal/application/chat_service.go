@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
+	"time"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
@@ -29,9 +31,16 @@ type ChatService struct {
 	// rows are never subject to an Agent's MCPServerIDs scope (see
 	// domain.Agent.AllowsServer) and are merged in unconditionally.
 	userMCPServers ports.UserMCPServerStore
-	// chatModels backs ChatOptions.ModelID validation -- nil-safe: unwired
-	// means any non-empty ModelID is ErrChatModelUnavailable.
+	// chatModels resolves the active model's id (activeModel) to its
+	// upstream model id -- nil-safe: unwired means a non-default active id
+	// can't be resolved and falls back to the endpoint's own model.
 	chatModels ports.ChatModelStore
+	// activeModel holds the instance-wide, admin-activated chat model (see
+	// domain.ActiveChatModel) -- nil-safe: unwired means every turn uses
+	// the endpoint's own model.
+	activeModel ports.ActiveChatModelStore
+	// now is injectable for tests; defaults to time.Now.
+	now func() time.Time
 	// visionSettings backs cmd/mcp-vision's env-var configuration (see
 	// Chat's env-building block) -- nil-safe, same as mcpServers/mcpTools:
 	// unwired just means the vision tools stay unconfigured for this turn.
@@ -42,10 +51,14 @@ type ChatService struct {
 	// restapi.Handler.internalVisionAPIKey, which must hold the identical
 	// value for that call to succeed.
 	internalVisionAPIKey string
-	// ensurer reloads the GPU host's chat backend when a turn's resolved
-	// model differs from the one it serves -- nil-safe, unwired means no check.
+	// ensurer self-heals the GPU host's chat backend when it serves a model
+	// other than the active one -- nil-safe, unwired means no check.
 	ensurer ports.ChatModelEnsurer
 }
+
+// SetActiveChatModelStore wires the store holding the admin-activated chat
+// model (nil disables it: every turn then uses the endpoint's own model).
+func (s *ChatService) SetActiveChatModelStore(a ports.ActiveChatModelStore) { s.activeModel = a }
 
 // SetChatModelEnsurer wires the optional GPU-host chat backend reloader
 // (nil disables it); a setter rather than a constructor parameter.
@@ -54,12 +67,14 @@ func (s *ChatService) SetChatModelEnsurer(e ports.ChatModelEnsurer) { s.ensurer 
 // NewChatService wires a ChatService from its collaborators: the endpoint
 // config store, the completion client, the admin MCP server store/tool
 // provider (see mcp_tools.go), the agent store (see resolveAgent), and
-// the per-user MCP server store, and the chat model allow-list.
+// the per-user MCP server store, and the chat model allow-list (used to
+// resolve the admin-activated model).
 func NewChatService(endpoints ports.ChatEndpointStore, completer ports.ChatCompleter, mcpServers ports.MCPServerStore, mcpTools ports.MCPToolProvider, agents ports.AgentStore, userMCPServers ports.UserMCPServerStore, chatModels ports.ChatModelStore, vision VisionConfig) *ChatService {
 	return &ChatService{
 		endpoints: endpoints, completer: completer, mcpServers: mcpServers, mcpTools: mcpTools,
 		agents: agents, userMCPServers: userMCPServers, chatModels: chatModels,
 		visionSettings: vision.Settings, internalVisionAPIKey: vision.InternalAPIKey,
+		now: time.Now,
 	}
 }
 
@@ -96,10 +111,6 @@ type ChatOptions struct {
 	// empty-means-default convention as UserCustomPrompt, not WebSearch's
 	// nil-pointer one.
 	AgentID string
-	// ModelID, when non-empty, is the ChatModel.ID (an enabled allow-list
-	// row) whose upstream Model replaces the endpoint's default for this
-	// question only. Unknown/disabled ids yield ports.ErrChatModelUnavailable.
-	ModelID string
 	// UserID, when non-empty, is whose self-service MCP servers (see
 	// ports.UserMCPServerStore) get merged into this turn's server list,
 	// unconditionally -- never narrowed by an Agent's MCPServerIDs scope.
@@ -125,11 +136,10 @@ type ChatOptions struct {
 	// (c) drops discovered tools named ask_agent/ask_agents, and (d)
 	// prepends subAgentSystemPrompt as an extra leading system message.
 	SubAgent bool
-	// SkipModelEnsure skips ports.ChatModelEnsurer.EnsureChatModel
-	// entirely (the model id is still resolved via ModelID). Sub-runs set
-	// it: the parent turn already ensured the backend, and concurrent
-	// EnsureChatModel callers would otherwise hit its TryLock and get
-	// ports.ErrChatModelSwitching.
+	// SkipModelEnsure skips the "switch in progress" marker check and
+	// ports.ChatModelEnsurer.EnsureChatModel (the active model is still
+	// resolved and used). Sub-runs set it: the parent turn already passed
+	// both, and re-running them per sub-run would only add GPU-host reads.
 	SkipModelEnsure bool
 }
 
@@ -185,21 +195,21 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		return ChatResult{}, ports.ErrChatEndpointNotConfigured
 	}
 
-	if opts.ModelID != "" {
-		m, err := s.resolveModel(ctx, opts.ModelID)
-		if err != nil {
-			return ChatResult{}, err
-		}
-		// endpoint is a struct copy, so this covers every Complete call in
-		// the turn (tool rounds, forced final, leaked-tool-call retry).
-		// MaxContextTokens is deliberately left as-is: it was detected for
-		// the default model, and 0 would mean "no trimming", the less safe choice.
-		endpoint.Model = m.Model
+	rec, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return ChatResult{}, err
 	}
-	// Covers model_id "" too: endpoint.Model is then the default, so a
-	// previous override is switched back. The error is returned
-	// unwrapped so restapi's errors.Is mapping works.
+	// Self-heal: if the GPU host's backend serves something other than the
+	// active model, EnsureChatModel starts a reload and reports it as
+	// ErrChatModelSwitching. A fresh switch marker means an admin-owned
+	// switch is running, so answer at once without touching the GPU host --
+	// otherwise this turn could reload the backend back to the old model in
+	// the window between gpu-control finishing and the admin persisting.
+	// Errors are returned unwrapped so restapi's errors.Is mapping works.
 	if s.ensurer != nil && !opts.SkipModelEnsure {
+		if rec.Switching(s.clock()) {
+			return ChatResult{}, ports.ErrChatModelSwitching
+		}
 		if err := s.ensurer.EnsureChatModel(ctx, endpoint.Model); err != nil {
 			return ChatResult{}, err
 		}
@@ -486,23 +496,44 @@ const maxHookFollowUpRounds = 4
 // a misbehaving MCP tool blowing up the prompt with unbounded text.
 const maxHookOutputCharsForModel = 8000
 
-// resolveModel finds the enabled allow-list row with id. No store, no match,
-// or a disabled match is ports.ErrChatModelUnavailable; a list error is
-// wrapped and returned as-is.
-func (s *ChatService) resolveModel(ctx context.Context, id string) (domain.ChatModel, error) {
-	if s.chatModels == nil {
-		return domain.ChatModel{}, ports.ErrChatModelUnavailable
+func (s *ChatService) clock() time.Time {
+	if s.now != nil {
+		return s.now()
 	}
-	models, err := s.chatModels.ListChatModels(ctx)
+	return time.Now()
+}
+
+// applyActiveModel reads the admin-activated chat model and, when it is not
+// the endpoint default, sets endpoint.Model to its upstream id (endpoint is a
+// struct copy, so this covers every Complete call in the turn: tool rounds,
+// forced final, leaked-tool-call retry). A stale, disabled or deleted id
+// falls back to the endpoint's own model. MaxContextTokens is deliberately
+// left as-is: it was detected for the default model, and 0 would mean "no
+// trimming", the less safe choice. A store error is returned, never swallowed
+// into the default, so a DB blip can't make the self-heal reload the backend.
+func (s *ChatService) applyActiveModel(ctx context.Context, endpoint *domain.ChatEndpoint) (domain.ActiveChatModel, error) {
+	if s.activeModel == nil {
+		return domain.ActiveChatModel{}, nil
+	}
+	rec, err := s.activeModel.GetActiveChatModel(ctx)
 	if err != nil {
-		return domain.ChatModel{}, fmt.Errorf("listing chat models: %w", err)
+		return domain.ActiveChatModel{}, fmt.Errorf("reading active chat model: %w", err)
 	}
-	for _, m := range models {
-		if m.ID == id && m.Enabled {
-			return m, nil
+	if rec.ModelID == "" {
+		return rec, nil
+	}
+	var models []domain.ChatModel
+	if s.chatModels != nil {
+		if models, err = s.chatModels.ListChatModels(ctx); err != nil {
+			return domain.ActiveChatModel{}, fmt.Errorf("listing chat models: %w", err)
 		}
 	}
-	return domain.ChatModel{}, ports.ErrChatModelUnavailable
+	upstream, ok := domain.ResolveActiveChatModel(rec.ModelID, models, endpoint.Model)
+	if !ok {
+		log.Printf("chat: active chat model %q is unavailable, using the endpoint default %q", rec.ModelID, upstream)
+	}
+	endpoint.Model = upstream
+	return rec, nil
 }
 
 // estimateTokens sums messages' char-count-based estimate (see

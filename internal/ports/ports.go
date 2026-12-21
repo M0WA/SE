@@ -704,9 +704,19 @@ type GPUModeController interface {
 // doc comment.
 var ErrGPUModeSwitchConflict = errors.New("a gpu mode switch is already in progress")
 
-// ChatModelEnsurer makes sure the GPU host's chat backend is serving the
-// given upstream model before a chat turn is sent to it, reloading it if
-// needed. A nil/disabled implementation is a no-op. Implemented by
+// ActiveChatModelStore persists the single instance-wide
+// domain.ActiveChatModel record (the chat model an administrator activated).
+type ActiveChatModelStore interface {
+	// GetActiveChatModel returns the zero value and a nil error when no row
+	// has been written yet.
+	GetActiveChatModel(ctx context.Context) (domain.ActiveChatModel, error)
+	// SetActiveChatModel upserts the single row.
+	SetActiveChatModel(ctx context.Context, a domain.ActiveChatModel) error
+}
+
+// ChatModelEnsurer self-heals the GPU host's chat backend: before a chat
+// turn it makes sure the backend serves the given upstream model (the
+// admin-activated one), starting a reload if it does not. A nil/disabled implementation is a no-op. Implemented by
 // application.GPUModeService.
 type ChatModelEnsurer interface {
 	EnsureChatModel(ctx context.Context, model string) error
@@ -850,12 +860,8 @@ type AgentStore interface {
 // ErrAgentNotFound above.
 var ErrChatModelNotFound = errors.New("chat model not found")
 
-// ErrChatModelUnavailable is returned by the chat service when a turn asks for
-// a model id that is unknown, disabled, or not resolvable (no store wired).
-var ErrChatModelUnavailable = errors.New("chat model not available")
-
-// ChatModelStore persists the admin-configured domain.ChatModel allow-list --
-// a list of many, like AgentStore.
+// ChatModelStore persists the admin-configured domain.ChatModel allow-list
+// (the models an administrator may activate) -- a list of many, like AgentStore.
 type ChatModelStore interface {
 	// ListChatModels lists every row (enabled or not), ordered by position
 	// then name.

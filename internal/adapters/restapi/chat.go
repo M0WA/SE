@@ -48,9 +48,6 @@ type chatRequest struct {
 	// belongs to -- fileAccessTokenFor scopes the turn's file-access token
 	// to it. Ignored unless it's actually one of this user's own pinned chats.
 	ChatID string `json:"chat_id,omitempty"`
-	// ModelID, when non-empty, names an enabled chat_models row to use for
-	// this turn instead of the endpoint default.
-	ModelID string `json:"model_id,omitempty"`
 }
 
 type chatResponse struct {
@@ -220,16 +217,12 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 	_, userID, _ := h.sessionRoleFor(r)
 	result, err := h.chat.Chat(r.Context(), req.Messages, application.ChatOptions{
 		WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
-		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID, ModelID: req.ModelID,
+		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
 		UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, req.ChatID),
 		AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
 	})
 	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	if errors.Is(err, ports.ErrChatModelUnavailable) {
-		http.Error(w, "model not available", http.StatusBadRequest)
 		return
 	}
 	if errors.Is(err, ports.ErrChatModelSwitching) {
@@ -279,46 +272,6 @@ func (h *Handler) handleChatAgents(w http.ResponseWriter, r *http.Request) {
 				if a.Enabled {
 					out = append(out, publicAgentResponse{ID: a.ID, Name: a.Name, Description: a.Description})
 				}
-			}
-		}
-	}
-	if r.Method == http.MethodHead {
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-// publicChatModelResponse is the browser-facing shape of one picker entry --
-// no upstream model id or other admin-only fields.
-type publicChatModelResponse struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Default bool   `json:"default"`
-}
-
-// handleChatModels lists the chat model picker's entries for any signed-in
-// session: a synthetic first entry (id "" = the endpoint default) when the
-// chat endpoint is configured, then every enabled allow-list row in order.
-// A nil store yields just the synthetic default (or [] if unconfigured).
-func (h *Handler) handleChatModels(w http.ResponseWriter, r *http.Request) {
-	if !requireGetOrHead(w, r) {
-		return
-	}
-	out := []publicChatModelResponse{}
-	if h.chatEndpoints != nil {
-		if ep, err := h.chatEndpoints.GetChatEndpoint(r.Context()); err == nil && ep.Model != "" {
-			out = append(out, publicChatModelResponse{Name: "Default (" + ep.Model + ")", Default: true})
-		}
-	}
-	if h.chatModels != nil {
-		models, err := h.chatModels.ListChatModels(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		for _, m := range models {
-			if m.Enabled {
-				out = append(out, publicChatModelResponse{ID: m.ID, Name: m.Name})
 			}
 		}
 	}

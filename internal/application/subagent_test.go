@@ -57,6 +57,7 @@ func subAgentFixture() (*ChatService, *fakeChatCompleter, *fakeMCPToolProvider, 
 	}}
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "default-model"}}
 	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, &fakeChatModelStore{models: testModels}, VisionConfig{})
+	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "fast"}})
 	ens := &fakeEnsurer{}
 	svc.SetChatModelEnsurer(ens)
 	return svc, completer, provider, ens
@@ -66,13 +67,13 @@ var subAgentHistory = []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: 
 
 func TestChatService_SkipModelEnsure(t *testing.T) {
 	svc, _, _, ens := subAgentFixture()
-	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{ModelID: "fast", SkipModelEnsure: true}); err != nil {
+	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{SkipModelEnsure: true}); err != nil {
 		t.Fatal(err)
 	}
 	if len(ens.calls) != 0 {
 		t.Errorf("ensurer must be skipped, got %v", ens.calls)
 	}
-	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{ModelID: "fast"}); err != nil {
+	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(ens.calls) != 1 || ens.calls[0] != "fast-upstream" {
@@ -80,9 +81,9 @@ func TestChatService_SkipModelEnsure(t *testing.T) {
 	}
 }
 
-func TestChatService_SkipModelEnsure_StillResolvesModel(t *testing.T) {
+func TestChatService_SkipModelEnsure_StillUsesActiveModel(t *testing.T) {
 	svc, completer, _, ens := subAgentFixture()
-	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{ModelID: "fast", SkipModelEnsure: true}); err != nil {
+	if _, err := svc.Chat(context.Background(), subAgentHistory, ChatOptions{SkipModelEnsure: true}); err != nil {
 		t.Fatal(err)
 	}
 	if completer.calledEndpt.Model != "fast-upstream" || len(ens.calls) != 0 {

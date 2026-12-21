@@ -20,32 +20,51 @@ Injected as a system message ahead of every turn, regardless of which agent (if 
 
 Default agent picks one of the agents on Chat -> Agents to specialize every conversation by default; its prompt is injected after the instance-wide prompt above, and a visitor can override the choice per question. Leaving it at (none) means no specialization — only the global prompt applies. The list includes every agent, even ones not yet enabled, so you can line up a default ahead of turning one on.
 
-## Selectable models
+## Active model
 
-An allow-list of upstream model ids that users can switch between from the chat page, all served by the chat endpoint above (same Base URL and API key -- there is no per-model URL or key). The endpoint's own Model stays the default: it is what a chat uses when the user leaves the picker on its first entry, "Default (<model>)". Each row has:
+The one chat model every user talks to. There is no per-user or per-chat choice anywhere: the chat page has no model picker, and a model named in a chat request is ignored. Only an administrator changes it, here.
 
 | Field | Meaning |
 |---|---|
-| Display name | Label shown in the chat page's model picker. Required, up to 100 characters. Also used to mint the row's id. |
-| Model id | Sent verbatim as the request's `model` field when a user picks this row. Required, up to 200 characters, and unique across the list (case-sensitive); a duplicate is rejected. Must be a name the backend actually serves. |
-| Enabled | Only enabled rows appear in the picker, and only enabled rows are accepted by the server. Disabling a row hides it without losing its settings. |
-| Position | Ascending sort order in the picker; ties sort by display name. |
+| Model | A dropdown listing "Default (<endpoint model>)" (the chat endpoint's own Model above) followed by every enabled row of Selectable models below, in position order. |
+| Apply | Makes the chosen model the active one. Picking what is already active just answers "Already active". |
+| Status line | What is active (and, with GPU mode on, which model the GPU host reports it serves), or "Switching to ..." with the GPU host's progress text while a switch runs. The page checks every 2 seconds while a switch is running; the dropdown and Apply are disabled until it ends. |
+| Error line | "Last switch failed: ..." after a switch that did not complete, until the next switch starts. |
+
+> **Worth knowing (Active model):**
+> - **Apply starts the reload at once.** With GPU mode (Vision) enabled and gpu-control's chat-model registry configured, clicking Apply makes the GPU host stop the running chat backend and start the matching one (only ever one chat backend at a time). It runs in the background, so closing or reloading this page does not interrupt it; reopen the page to watch it.
+> - **Chat is unavailable meanwhile.** For roughly 30-60 seconds for a llama.cpp GGUF (longer for a large vLLM model), `/chat` answers 503 `gpu_mode_unavailable` for every user, and the chat page shows "The chat model is being switched by an administrator; this takes about a minute. Try again shortly." Turns are refused, not queued.
+> - **The new model is stored only after the reload succeeded.** If gpu-control fails or rolls back (it restores the previous backend), the previous model stays active and the Error line shows why. Nothing is half-applied.
+> - **A switch already running** (started from another tab, or by another admin) makes Apply fail with a 409 message; the page resyncs and shows the running switch. A switch marker left behind by a crash expires after 30 minutes.
+> - **No reload needed.** With GPU mode disabled, gpu-control without a registry, a model gpu-control does not know (an external endpoint's model), or the GPU in Vision mode (the selection is recorded and loaded when it switches back to Chat), Apply completes immediately without a reload.
+> - **Self-healing.** If the GPU host ends up serving a different model than the active one (for example after a manual change on the host), the next chat turn starts the reload itself and is answered with the same "being switched" 503 first. Editing the chat endpoint's own Model while "Default" is active has the same effect, so switch to the new default deliberately.
+> - The active row cannot be deleted, disabled or re-pointed while it is active (see Selectable models below), so chat does not silently fall back; if its row is gone anyway (for example removed straight in the database), chat uses the endpoint's own Model for that turn.
+
+## Selectable models
+
+An allow-list of upstream model ids an administrator can activate (see Active model above), all served by the chat endpoint above (same Base URL and API key -- there is no per-model URL or key). The endpoint's own Model stays the default: it is what chat uses when "Default" is the active model. Each row has:
+
+| Field | Meaning |
+|---|---|
+| Display name | Label shown in the Active model dropdown. Required, up to 100 characters. Also used to mint the row's id. |
+| Model id | Sent verbatim as the request's `model` field while this row is active. Required, up to 200 characters, and unique across the list (case-sensitive); a duplicate is rejected. Must be a name the backend actually serves. |
+| Enabled | Only enabled rows appear in the Active model dropdown, and only enabled rows can be activated. Disabling a row hides it without losing its settings. |
+| Position | Ascending sort order in the dropdown; ties sort by display name. |
 
 Add a row with the "Add model" form below the table; Edit and Delete icons act on an existing row, and the Enabled checkbox in the table saves immediately. Errors (empty or oversize field, duplicate Model id) appear inline next to the form or table.
 
 > **Worth knowing (Selectable models):**
-> - The chat page shows the picker only when at least one row is enabled; with none, users cannot switch and the endpoint's Model is used for every chat.
-> - A chat request naming a model that is unknown or disabled is rejected with HTTP 400 ("model not available") rather than silently falling back to the default. A pinned chat remembers the row id it used, so if an admin later disables that row, the chat page falls back to the default in the picker.
-> - The context budget above is auto-detected for the endpoint's default Model only. It is not re-probed for a selected model, so with Max conversation length at 0 a different model's own limit is not applied -- set an explicit number if the models differ a lot in context size.
-> - Models listed here must be served by the same backend as the endpoint. Adding a model the GPU host has not loaded makes that choice fail at chat time, not at save time.
-> - **GPU-host model reload.** With GPU mode (Vision) enabled and gpu-control's chat-model registry configured, picking a model that is not the one currently loaded makes the GPU host stop the running chat backend and start the matching one (only ever one chat backend at a time); picking the default switches back. The reload takes roughly 30-60 seconds for a llama.cpp GGUF, longer for a large vLLM model; meanwhile `/chat` answers 503 `gpu_mode_unavailable` for every user (the chat page shows "The chat model is being switched or reloaded; this takes about a minute") and concurrent turns are refused rather than queued. The turn that triggers the reload waits up to about 280 seconds (below nginx's 300 second read timeout); a longer reload keeps running and the turn gets the same "being switched" 503. If the reload fails, gpu-control restores the previous backend and the turn gets a 503 with a `detail` text ("Switching the chat model failed: ..."). A model that is listed here but not registered in gpu-control (not a GPU-host model) is sent as is, with no reload. With GPU mode disabled, or gpu-control without a registry, no reload happens and the list is only a per-turn `model` override.
+> - Users never see this list. It only feeds the Active model dropdown above.
+> - **The active row is protected.** Deleting the active row (or the one a running switch is moving to), disabling it, or changing its Model id is refused with a 409 ("chat model is the active model; activate another first"). Activate another model first. Renaming it and changing its position stay allowed.
+> - The context budget above is auto-detected for the endpoint's default Model only. It is not re-probed for another active model, so with Max conversation length at 0 a different model's own limit is not applied -- set an explicit number if the models differ a lot in context size.
+> - Models listed here must be served by the same backend as the endpoint. Adding a model the GPU host has not loaded makes that activation fail when you apply it (the previous model stays active), not when you save the row.
 
 ### Registering a model on the GPU host (reloadable models)
 
 1. Put the GGUF into `/opt/models/` on the GPU host.
 2. For a llama.cpp GGUF, install a unit (for a vLLM safetensors model see the Huihui example below): the `searchengine-gpu-control` package ships `llama-chat.service` (not enabled) preconfigured for `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`. For another GGUF copy it under a new name or override `LLAMA_BIND_ADDR`, `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` in `/etc/vllm/chat.env`. It reuses `VLLM_API_KEY` as the llama.cpp key (handed to the container through its environment, not its command line), so the existing endpoint API key keeps working. Verify `LLAMA_BIND_ADDR` equals the address `vllm-chat.service` listens on (`ip a`), then `systemctl daemon-reload`.
 3. In `/etc/searchengine/gpu-control.env` set `GPU_CONTROL_DEFAULT_CHAT_MODEL` to the vLLM served model name and add `<alias>=llama-chat.service` to `GPU_CONTROL_CHAT_MODELS`; then `systemctl restart searchengine-gpu-control`. See [Environment variables](environment-variables.md).
-4. Add a row above with Model id equal to the alias.
+4. Add a row above with Model id equal to the alias, then activate it in Active model.
 
 #### Example: the Huihui 27B vLLM model
 
@@ -54,11 +73,11 @@ The package also ships `vllm-chat-huihui.service` (safetensors, bf16, ~55 GB, Ap
 1. `hf download huihui-ai/Huihui-Qwen3.6-27B-abliterated` on the GPU host (the unit does not download).
 2. Verify the bind address with `ip a`: the unit binds `${VLLM_BIND_ADDR}`, default `10.7.226.30`, and it must equal the address `vllm-chat.service` listens on. Override with `VLLM_BIND_ADDR=...` in `/etc/vllm/chat.env` (a variable set there wins over the unit's own default), and make `GPU_CONTROL_VLLM_READY_URL` in `/etc/searchengine/gpu-control.env` use the same host (e.g. `http://10.7.226.30:8001/v1/models`) when it differs from the built-in default, or the switch times out.
 3. In `/etc/searchengine/gpu-control.env` add `huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service` to `GPU_CONTROL_CHAT_MODELS` and set `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS=600` (a cold load takes roughly 3-4 minutes, over the 300 second default window); then `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
-4. Add a model row above with **Model** = `huihui-ai/Huihui-Qwen3.6-27B-abliterated` (equal to the unit's `--served-model-name`) and a label such as `Huihui Qwen3.6 27B (abliterated)`.
+4. Add a model row above with **Model** = `huihui-ai/Huihui-Qwen3.6-27B-abliterated` (equal to the unit's `--served-model-name`) and a label such as `Huihui Qwen3.6 27B (abliterated)`, then activate it in Active model.
 
-The turn that triggers the reload waits up to about 280 seconds on the search side, so for this model it may get the "being switched" 503 while the load finishes; later turns succeed once it is up. If the unit crashes, gpu-control notices about 15 seconds after the start (a 10 second grace period, then two polls) and restores the previous backend instead of waiting out the timeout. The model reasons before answering (the server splits the reasoning out) and supports native tool calls.
+For this model Active model's status line shows "Switching to ..." for several minutes while the load finishes; the admin side waits for the reload for up to 25 minutes, and users' chat turns get the "being switched" 503 until it is up. If the unit crashes, gpu-control notices about 15 seconds after the start (a 10 second grace period, then two polls) and restores the previous backend instead of waiting out the timeout; the previous model then stays active and the Error line says why. The model reasons before answering (the server splits the reasoning out) and supports native tool calls.
 
-The GPU-mode "Switch timeout" bounds a chat<->vision switch; a model reload is waited on for at most about 280 seconds per request on the search side (gpu-control itself keeps going for up to its own switch timeout, twice that if it has to roll back). Details: [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md).
+The GPU-mode "Switch timeout" bounds a chat<->vision switch; a model reload is waited on by the admin side for at most 25 minutes (gpu-control itself keeps going for up to its own switch timeout, twice that if it has to roll back). Details: [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md).
 
 ## Web search
 

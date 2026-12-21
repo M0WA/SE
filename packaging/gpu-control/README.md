@@ -4,12 +4,14 @@ A small, root-privileged HTTP control service that switches the shared
 GPU on `gpu.mo-sys.de` between its normal chat role (`vllm-chat.service`)
 and image/video generation (`comfyui.service`, running LTX-2.5), since
 both can't fit in VRAM at once. It can also reload the chat backend
-itself (vLLM or a llama.cpp GGUF server) when the web UI switches chat
-model -- see "Chat model switching" below. Backs the public chat page's "Vision"
+itself (vLLM or a llama.cpp GGUF server) when an administrator activates a
+different chat model in searchengine's Chat Settings -- see "Chat model
+switching" below. Backs the public chat page's "Vision"
 mode -- see `internal/adapters/httpgpumode`/`ports.GPUModeController`
 for the searchengine-side client (called by both `cmd/search`, for
-switching/generating, and `cmd/admin`, for the direct ComfyUI-UI proxy
-below), and `docs/manual/chat-settings.md`'s "GPU mode (Vision)" section
+Vision switching/generating and the chat path's self-heal, and `cmd/admin`,
+for the direct ComfyUI-UI proxy below and the admin's active-chat-model
+switch), and `docs/manual/chat-settings.md`'s "GPU mode (Vision)" section
 for the admin-configured settings this service's own token/URL
 correspond to.
 
@@ -126,8 +128,10 @@ own package -- see that file's own doc comment for why).
 
 Optional. With `GPU_CONTROL_DEFAULT_CHAT_MODEL` (the id served by
 `vllm-chat.service`) and `GPU_CONTROL_CHAT_MODELS` (`id=unit.service,...`)
-set, searchengine's chat page can switch the chat model and the GPU host
-reloads the backend to match. Both unset: nothing changes. The registry
+set, an administrator can activate a different chat model on searchengine's
+Chat Settings page (`PUT /admin/api/chat-active-model`, run by `cmd/admin`)
+and the GPU host reloads the backend to match. Users never choose a model:
+there is one active chat model for the whole instance. Both unset: nothing changes. The registry
 is `[default -> vllm-chat.service] + GPU_CONTROL_CHAT_MODELS`; the first
 entry is the fallback selection.
 
@@ -135,7 +139,8 @@ entry is the fallback selection.
 unit and waits for the stop before starting the new one; every switch into
 chat (including vision->chat and recovery below) first stops *every other*
 registered chat unit, so a leftover backend can never run beside the new
-one; searchengine serializes switches behind a mutex; and
+one; searchengine runs at most one admin-initiated switch at a time (and
+gpu-control itself answers `409` to a second target while one is in flight); and
 `llama-chat.service` carries `Conflicts=vllm-chat.service`, so systemd
 itself stops the other (`vllm-chat-huihui.service` and `llama-chat.service`
 conflict with each other and with `vllm-chat.service`; two custom units
@@ -149,13 +154,16 @@ restart between "old unit stopped" and "new unit up", the mode is
 `unknown`. `POST /gpu/api/chat-model` then always starts a full chat mode
 switch to the requested id -- even when it equals the current selection --
 stopping ComfyUI and every other chat unit before starting that id's unit.
-searchengine's chat path triggers this itself, so chat heals without an
-operator. Vision stays with the mode switcher.
+searchengine's chat path triggers this itself, non-blocking: the turn
+that finds the host serving a different model than the active one starts
+the reload and is answered 503 `gpu_mode_unavailable` straight away, so chat
+heals without an operator. Vision stays with the mode switcher.
 
 **Errors:** `POST /gpu/api/chat-model` answers an id outside the registry
 with 400 and `"code":"unknown_chat_model"`; searchengine treats that as
-"not a GPU-host model" and sends the turn without reloading anything, so
-admin-listed external models keep working. `GET /gpu/api/chat-model`
+"not a GPU-host model": the admin's activation completes without a reload
+and chat turns send the model as is, so admin-listed external models keep
+working. `GET /gpu/api/chat-model`
 answers 404 when no registry is configured; searchengine treats that as
 "switching unsupported" (no-op), not an error.
 
