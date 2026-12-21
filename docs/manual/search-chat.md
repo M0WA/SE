@@ -50,7 +50,7 @@ The "Default agent" dropdown lets you choose a specific agent to answer with, if
 
 ## Which model answers
 
-Every user chats with the one model an administrator activated (Chat Settings -> Active model, see [Chat Settings](chat-settings.md)); there is no per-chat or per-user choice. While an administrator switches it on a shared GPU host, chat answers "being switched" (HTTP 503) for about a minute, then works again with the new model.
+Every user chats with the one model an administrator activated (Chat Settings -> Chat endpoint -> Model, see [Chat Settings](chat-settings.md)); there is no per-chat or per-user choice. While an administrator switches it on a shared GPU host, chat answers "being switched" (HTTP 503) for about a minute, then works again with the new model.
 
 ## Chat tabs: new, fork, export, import
 

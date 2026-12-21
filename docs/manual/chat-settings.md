@@ -4,60 +4,58 @@
 
 *`/admin/chat/settings`*
 
-Configures the chat-completions backend powering Chat mode on the public search page, plus the system prompt, default agent, web-search behavior, and context-length budget every chat turn uses. This instance's own crawled index can also be blended into those web-search results, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than via any separate setting on this page. Found under Chat -> Settings in the admin sidebar.
+Configures the chat-completions backend powering Chat mode on the public search page, plus the system prompt, default agent, web-search behavior, and context-length budget every chat turn uses. This instance's own crawled index can also be blended into those web-search results, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than via any separate setting on this page. The page is laid out top to bottom as: Chat endpoint (including the one Model dropdown), Models, System prompt, Agent, Web search, Context budget, a Save chat settings button, then Image understanding and GPU mode (Vision), each with its own Save button. Found under Chat -> Settings in the admin sidebar.
 
 ![Chat Settings](images/chat-settings.png)
 
 ## Chat endpoint
 
-Enabled turns the Chat mode toggle on the public search page on or off — leave it off and visitors never see a chat option, regardless of anything else here. Base URL is the OpenAI-compatible chat-completions API root, e.g. http://localhost:8000/v1 for a self-hosted vLLM instance; the server posts to <base_url>/chat/completions, so paste the root, not the full path. Model is sent verbatim as the request's model field — it must match a name the backend actually serves. Completion timeout (seconds) bounds how long a single completion call may take before it's given up on; one chat turn can make several calls in a row (the tool-calling follow-up loop, plus retries recovering from a model that emits a tool call as literal text instead of a real one), each bounded independently by this value, not a shared budget for the whole turn — leave at 0 to use the built-in default (300s), and keep it at or below the deployment's own nginx `proxy_read_timeout`, since a call that runs longer than that gets disconnected by the proxy regardless of this setting. API key is sent as an Authorization: Bearer header, optional for a local unauthenticated server; the field is always blank on load even when a key is stored (never echoed back), so leaving it blank on save keeps the existing key. Check "Remove the stored API key" to actually clear it — disabled until a key is on file, and the only way back to "no key."
+Enabled turns the Chat mode toggle on the public search page on or off — leave it off and visitors never see a chat option, regardless of anything else here. Base URL is the OpenAI-compatible chat-completions API root, e.g. http://localhost:8000/v1 for a self-hosted vLLM instance; the server posts to <base_url>/chat/completions, so paste the root, not the full path. Model is the one chat model every user talks to; see "Model (active model)" below. Completion timeout (seconds) bounds how long a single completion call may take before it's given up on; one chat turn can make several calls in a row (the tool-calling follow-up loop, plus retries recovering from a model that emits a tool call as literal text instead of a real one), each bounded independently by this value, not a shared budget for the whole turn — leave at 0 to use the built-in default (300s), and keep it at or below the deployment's own nginx `proxy_read_timeout`, since a call that runs longer than that gets disconnected by the proxy regardless of this setting. API key is sent as an Authorization: Bearer header, optional for a local unauthenticated server; the field is always blank on load even when a key is stored (never echoed back), so leaving it blank on save keeps the existing key. Check "Remove the stored API key" to actually clear it — disabled until a key is on file, and the only way back to "no key."
 
-## System prompt
+### Model (active model)
 
-Injected as a system message ahead of every turn, regardless of which agent (if any) is selected. It never appears in the transcript, and it's the one piece of context never dropped when history gets trimmed to fit the token budget below. Use it for instance-wide instructions that should always apply (tone, scope, disclaimers); leave agent-specific instructions to the Agents page so they only apply when that agent is picked.
-
-## Agent
-
-Default agent picks one of the agents on Chat -> Agents to specialize every conversation by default; its prompt is injected after the instance-wide prompt above, and a visitor can override the choice per question. Leaving it at (none) means no specialization — only the global prompt applies. The list includes every agent, even ones not yet enabled, so you can line up a default ahead of turning one on.
-
-## Active model
-
-The one chat model every user talks to. There is no per-user or per-chat choice anywhere: the chat page has no model picker, and a model named in a chat request is ignored. Only an administrator changes it, here.
+The one chat model every user talks to, chosen with the Model dropdown in the Chat endpoint section. There is no per-user or per-chat choice anywhere: the chat page has no model picker, and a model named in a chat request is ignored. Only an administrator changes it, here. Picking another entry does nothing until you press Apply next to it.
 
 | Field | Meaning |
 |---|---|
-| Model | A dropdown listing "Default (<endpoint model>)" (the chat endpoint's own Model above) followed by every enabled row of Selectable models below, in position order. |
+| Model | A dropdown listing "Default (<default model id>)" (the Default model id from the Models section below) followed by every enabled row of the Models list, in position order. |
 | Apply | Makes the chosen model the active one. Picking what is already active just answers "Already active". |
 | Status line | What is active (and, with GPU mode on, which model the GPU host reports it serves), or "Switching to ..." with the GPU host's progress text while a switch runs. The page checks every 2 seconds while a switch is running; the dropdown and Apply are disabled until it ends. |
 | Error line | "Last switch failed: ..." after a switch that did not complete, until the next switch starts. |
 
-> **Worth knowing (Active model):**
+Apply acts at once and is independent of the Save chat settings button at the bottom of the page: Save chat settings never changes the active model.
+
+> **Worth knowing (Model):**
 > - **Apply starts the reload at once.** With GPU mode (Vision) enabled and gpu-control's chat-model registry configured, clicking Apply makes the GPU host stop the running chat backend and start the matching one (only ever one chat backend at a time). It runs in the background, so closing or reloading this page does not interrupt it; reopen the page to watch it.
 > - **Chat is unavailable meanwhile.** For roughly 30-60 seconds for a llama.cpp GGUF (longer for a large vLLM model), `/chat` answers 503 `gpu_mode_unavailable` for every user, and the chat page shows "The chat model is being switched by an administrator; this takes about a minute. Try again shortly." Turns are refused, not queued.
 > - **The new model is stored only after the reload succeeded.** If gpu-control fails or rolls back (it restores the previous backend), the previous model stays active and the Error line shows why. Nothing is half-applied.
 > - **A switch already running** (started from another tab, or by another admin) makes Apply fail with a 409 message; the page resyncs and shows the running switch. A switch marker left behind by a crash expires after 30 minutes.
 > - **No reload needed.** With GPU mode disabled, gpu-control without a registry, a model gpu-control does not know (an external endpoint's model), or the GPU in Vision mode (the selection is recorded and loaded when it switches back to Chat), Apply completes immediately without a reload.
-> - **Self-healing.** If the GPU host ends up serving a different model than the active one (for example after a manual change on the host), the next chat turn starts the reload itself and is answered with the same "being switched" 503 first. Editing the chat endpoint's own Model while "Default" is active has the same effect, so switch to the new default deliberately.
-> - The active row cannot be deleted, disabled or re-pointed while it is active (see Selectable models below), so chat does not silently fall back; if its row is gone anyway (for example removed straight in the database), chat uses the endpoint's own Model for that turn.
+> - **Self-healing.** If the GPU host ends up serving a different model than the active one (for example after a manual change on the host), the next chat turn starts the reload itself and is answered with the same "being switched" 503 first. Editing the Default model id while "Default" is the active model has the same effect (it is saved with Save chat settings), so switch to the new default deliberately.
+> - The active row cannot be deleted, disabled or re-pointed while it is active (see Models below), so chat does not silently fall back; if its row is gone anyway (for example removed straight in the database), chat uses the Default model id for that turn.
 
-## Selectable models
+## Models
 
-An allow-list of upstream model ids an administrator can activate (see Active model above), all served by the chat endpoint above (same Base URL and API key -- there is no per-model URL or key). The endpoint's own Model stays the default: it is what chat uses when "Default" is the active model. Each row has:
+Every chat model an administrator can activate with the Model dropdown above, all served by the chat endpoint above (same Base URL and API key -- there is no per-model URL or key). It has one **Default** entry plus an allow-list of further rows.
+
+**Default model id** is the endpoint's own upstream model id (this is the `model` field of the chat endpoint itself). It is what chat uses while "Default" is the active model, and it must be a name the backend actually serves. It is a plain field above the table, saved with the Save chat settings button at the bottom of the page (not by the table's own buttons), and it is what the Model dropdown's "Default (<id>)" entry shows. Changing it while "Default" is the active model makes the GPU host reload on the next chat turn (see Self-healing above).
+
+Each row of the allow-list has:
 
 | Field | Meaning |
 |---|---|
-| Display name | Label shown in the Active model dropdown. Required, up to 100 characters. Also used to mint the row's id. |
+| Display name | Label shown in the Model dropdown. Required, up to 100 characters. Also used to mint the row's id. |
 | Model id | Sent verbatim as the request's `model` field while this row is active. Required, up to 200 characters, and unique across the list (case-sensitive); a duplicate is rejected. Must be a name the backend actually serves. |
-| Enabled | Only enabled rows appear in the Active model dropdown, and only enabled rows can be activated. Disabling a row hides it without losing its settings. |
-| Position | Ascending sort order in the dropdown; ties sort by display name. |
+| Enabled | Only enabled rows appear in the Model dropdown, and only enabled rows can be activated. Disabling a row hides it without losing its settings. |
+| Position | Ascending sort order in the Model dropdown; ties sort by display name. |
 
-Add a row with the "Add model" form below the table; Edit and Delete icons act on an existing row, and the Enabled checkbox in the table saves immediately. Errors (empty or oversize field, duplicate Model id) appear inline next to the form or table.
+Add a row with the "Add model" form below the table; the Save and Delete buttons in a table row act on that row, and the Enabled checkbox in the table saves immediately. Errors (empty or oversize field, duplicate Model id) appear inline next to the form or table.
 
-> **Worth knowing (Selectable models):**
-> - **Two models are seeded on a fresh install.** The first time `cmd/admin` starts against a database whose Selectable models list is completely empty, it adds two enabled rows -- the two models the `searchengine-gpu-control` package ships units for: **Qwen3.6 27B Heretic (llama.cpp)** (Model id `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`, served by `llama-chat.service`, position 10) and **Huihui Qwen3.6 27B (vLLM)** (Model id `huihui-ai/Huihui-Qwen3.6-27B-abliterated`, served by `vllm-chat-huihui.service`, position 20). A seeded row is an ordinary row: edit, disable or delete either freely, and the change sticks across restarts because seeding only ever fires on a completely empty list. It runs again only if you delete every row and then restart `cmd/admin`. An existing install that already has any row is never touched. The built-in `Default (<endpoint model>)` entry in Active model is not a row and is not seeded; it is always offered. Seeding only creates the rows: activating one still needs the matching unit, `GPU_CONTROL_CHAT_MODELS` entry and model download on the GPU host (see "Registering a model on the GPU host" below), otherwise Apply fails with the gpu-control error and the previous model stays active. Disable the rows you do not run so they are not offered.
-> - Users never see this list. It only feeds the Active model dropdown above.
+> **Worth knowing (Models):**
+> - **Two models are seeded on a fresh install.** The first time `cmd/admin` starts against a database whose Models list is completely empty, it adds two enabled rows -- the two models the `searchengine-gpu-control` package ships units for: **Qwen3.6 27B Heretic (llama.cpp)** (Model id `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`, served by `llama-chat.service`, position 10) and **Huihui Qwen3.6 27B (vLLM)** (Model id `huihui-ai/Huihui-Qwen3.6-27B-abliterated`, served by `vllm-chat-huihui.service`, position 20). A seeded row is an ordinary row: edit, disable or delete either freely, and the change sticks across restarts because seeding only ever fires on a completely empty list. It runs again only if you delete every row and then restart `cmd/admin`. An existing install that already has any row is never touched. The built-in `Default (<endpoint model>)` entry in the Model dropdown is not a row and is not seeded; it is always offered. Seeding only creates the rows: activating one still needs the matching unit, `GPU_CONTROL_CHAT_MODELS` entry and model download on the GPU host (see "Registering a model on the GPU host" below), otherwise Apply fails with the gpu-control error and the previous model stays active. Disable the rows you do not run so they are not offered.
+> - Users never see this list. It only feeds the Model dropdown in Chat endpoint above.
 > - **The active row is protected.** Deleting the active row (or the one a running switch is moving to), disabling it, or changing its Model id is refused with a 409 ("chat model is the active model; activate another first"). Activate another model first. Renaming it and changing its position stay allowed.
-> - The context budget above is auto-detected for the endpoint's default Model only. It is not re-probed for another active model, so with Max conversation length at 0 a different model's own limit is not applied -- set an explicit number if the models differ a lot in context size.
+> - The context budget (Context budget below) is auto-detected for the endpoint's default Model only. It is not re-probed for another active model, so with Max conversation length at 0 a different model's own limit is not applied -- set an explicit number if the models differ a lot in context size.
 > - Models listed here must be served by the same backend as the endpoint. Adding a model the GPU host has not loaded makes that activation fail when you apply it (the previous model stays active), not when you save the row.
 
 ### Registering a model on the GPU host (reloadable models)
@@ -65,7 +63,7 @@ Add a row with the "Add model" form below the table; Edit and Delete icons act o
 1. Put the GGUF into `/opt/models/` on the GPU host.
 2. For a llama.cpp GGUF, install a unit (for a vLLM safetensors model see the Huihui example below): the `searchengine-gpu-control` package ships `llama-chat.service` (not enabled) preconfigured for `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`. For another GGUF copy it under a new name or override `LLAMA_BIND_ADDR`, `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` in `/etc/vllm/chat.env`. It reuses `VLLM_API_KEY` as the llama.cpp key (handed to the container through its environment, not its command line), so the existing endpoint API key keeps working. Verify `LLAMA_BIND_ADDR` equals the address `vllm-chat.service` listens on (`ip a`), then `systemctl daemon-reload`.
 3. In `/etc/searchengine/gpu-control.env` set `GPU_CONTROL_DEFAULT_CHAT_MODEL` to the vLLM served model name and add `<alias>=llama-chat.service` to `GPU_CONTROL_CHAT_MODELS`; then `systemctl restart searchengine-gpu-control`. See [Environment variables](environment-variables.md).
-4. Add a row above with Model id equal to the alias, then activate it in Active model.
+4. Add a row above with Model id equal to the alias, then activate it with the Model dropdown.
 
 #### Example: the Huihui 27B vLLM model
 
@@ -74,11 +72,19 @@ The package also ships `vllm-chat-huihui.service` (safetensors, bf16, ~55 GB, Ap
 1. `hf download huihui-ai/Huihui-Qwen3.6-27B-abliterated` on the GPU host (the unit does not download).
 2. Verify the bind address with `ip a`: the unit binds `${VLLM_BIND_ADDR}`, default `10.7.226.30`, and it must equal the address `vllm-chat.service` listens on. Override with `VLLM_BIND_ADDR=...` in `/etc/vllm/chat.env` (a variable set there wins over the unit's own default), and make `GPU_CONTROL_VLLM_READY_URL` in `/etc/searchengine/gpu-control.env` use the same host (e.g. `http://10.7.226.30:8001/v1/models`) when it differs from the built-in default, or the switch times out.
 3. In `/etc/searchengine/gpu-control.env` add `huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service` to `GPU_CONTROL_CHAT_MODELS` and set `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS=600` (a cold load takes roughly 3-4 minutes, over the 300 second default window); then `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
-4. Add a model row above with **Model** = `huihui-ai/Huihui-Qwen3.6-27B-abliterated` (equal to the unit's `--served-model-name`) and a label such as `Huihui Qwen3.6 27B (abliterated)`, then activate it in Active model.
+4. Add a model row above with **Model** = `huihui-ai/Huihui-Qwen3.6-27B-abliterated` (equal to the unit's `--served-model-name`) and a label such as `Huihui Qwen3.6 27B (abliterated)`, then activate it with the Model dropdown.
 
-For this model Active model's status line shows "Switching to ..." for several minutes while the load finishes; the admin side waits for the reload for up to 25 minutes, and users' chat turns get the "being switched" 503 until it is up. If the unit crashes, gpu-control notices about 15 seconds after the start (a 10 second grace period, then two polls) and restores the previous backend instead of waiting out the timeout; the previous model then stays active and the Error line says why. The model reasons before answering (the server splits the reasoning out) and supports native tool calls.
+For this model the Model status line shows "Switching to ..." for several minutes while the load finishes; the admin side waits for the reload for up to 25 minutes, and users' chat turns get the "being switched" 503 until it is up. If the unit crashes, gpu-control notices about 15 seconds after the start (a 10 second grace period, then two polls) and restores the previous backend instead of waiting out the timeout; the previous model then stays active and the Error line says why. The model reasons before answering (the server splits the reasoning out) and supports native tool calls.
 
 The GPU-mode "Switch timeout" bounds a chat<->vision switch; a model reload is waited on by the admin side for at most 25 minutes (gpu-control itself keeps going for up to its own switch timeout, twice that if it has to roll back). Details: [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md).
+
+## System prompt
+
+Injected as a system message ahead of every turn, regardless of which agent (if any) is selected. It never appears in the transcript, and it's the one piece of context never dropped when history gets trimmed to fit the token budget below. Use it for instance-wide instructions that should always apply (tone, scope, disclaimers); leave agent-specific instructions to the Agents page so they only apply when that agent is picked.
+
+## Agent
+
+Default agent picks one of the agents on Chat -> Agents to specialize every conversation by default; its prompt is injected after the instance-wide prompt above, and a visitor can override the choice per question. Leaving it at (none) means no specialization — only the global prompt applies. The list includes every agent, even ones not yet enabled, so you can line up a default ahead of turning one on.
 
 ## Web search
 
@@ -90,7 +96,7 @@ Max conversation length (tokens) bounds how much conversation — system prompt,
 
 ## Saving
 
-Save writes every field in one request — a full replace, not a per-field patch, except the API key placeholder handled specially above. After a successful save the page reloads its state, which is when a newly stored key's field goes back to blank-with-placeholder. A negative max conversation length or result count is rejected before saving; any other failure shows an error message in place of "Saved." rather than silently discarding your edits.
+Save chat settings writes every field of the Chat endpoint, Default model id, System prompt, Agent, Web search and Context budget sections in one request — a full replace, not a per-field patch, except the API key placeholder handled specially above. After a successful save the page reloads its state, which is when a newly stored key's field goes back to blank-with-placeholder. A negative max conversation length or result count is rejected before saving; any other failure shows an error message in place of "Saved." rather than silently discarding your edits. It never changes the active model (that is Apply's job) nor the Models table's rows, which save themselves.
 
 > **Worth knowing:**
 > - Web search is a gate on MCP servers, not its own feature. If it does nothing, check that a server on Chat -> MCP servers is enabled and "gated by web search."

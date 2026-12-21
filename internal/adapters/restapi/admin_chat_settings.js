@@ -1,6 +1,6 @@
   const chatEnabledEl = document.getElementById('chat-enabled');
   const chatBaseURLEl = document.getElementById('chat-base-url');
-  const chatModelEl = document.getElementById('chat-model');
+  const chatDefaultModelEl = document.getElementById('chat-default-model');
   const chatCompletionTimeoutSecondsEl = document.getElementById('chat-completion-timeout-seconds');
   const chatAPIKeyEl = document.getElementById('chat-api-key');
   const chatClearAPIKeyEl = document.getElementById('chat-clear-api-key');
@@ -65,7 +65,7 @@
   function applyChatEndpoint(c) {
     chatEnabledEl.checked = !!c.enabled;
     chatBaseURLEl.value = c.base_url || '';
-    chatModelEl.value = c.model || '';
+    chatDefaultModelEl.value = c.model || '';
     chatCompletionTimeoutSecondsEl.value = c.completion_timeout_seconds || 0;
     chatAPIKeyEl.value = '';
     chatAPIKeyEl.placeholder = c.has_api_key ? 'Leave blank to keep the current key' : '';
@@ -139,7 +139,7 @@
         base_url: chatBaseURLEl.value,
         api_key: chatAPIKeyEl.value,
         clear_api_key: chatClearAPIKeyEl.checked,
-        model: chatModelEl.value,
+        model: chatDefaultModelEl.value,
         completion_timeout_seconds: Number.parseInt(chatCompletionTimeoutSecondsEl.value, 10) || 0,
         enabled: chatEnabledEl.checked,
         system_prompt: chatSystemPromptEl.value,
@@ -154,6 +154,8 @@
       // Re-fetch so the API-key field reflects the masked state, not what was just typed --
       // same post-save refresh as admin_embedding_endpoint.js.
       await loadChatEndpoint();
+      // The Model dropdown's "Default (<id>)" label shows the endpoint's model id, so refresh it too.
+      await loadActiveModel();
     } catch (err) {
       chatSettingsStatusEl.style.color = 'var(--accent)';
       chatSettingsStatusEl.textContent = 'Could not save: ' + err.message;
@@ -164,7 +166,7 @@
 
   saveChatSettingsBtn.addEventListener('click', saveChatEndpoint);
 
-  // ---- Active model: the one chat model every user talks to (admin-only switch) ----
+  // ---- Model select (Chat endpoint section): the one chat model every user talks to (admin-only switch) ----
   const activeModelSelectEl = document.getElementById('active-model-select');
   const applyActiveModelBtn = document.getElementById('apply-active-model-btn');
   const activeModelStatusEl = document.getElementById('active-model-status');
@@ -417,7 +419,7 @@
       clear(chatModelsTableEl);
       setChatModelsError('Could not load models: ' + err.message);
     }
-    // The Active model dropdown lists these rows, so it follows every change to them.
+    // The Model dropdown (Chat endpoint) lists these rows, so it follows every change to them.
     await loadActiveModel();
   }
 

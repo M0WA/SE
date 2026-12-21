@@ -83,7 +83,7 @@ test('loadChatEndpoint populates every chat field from the GET response', async 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(document.getElementById('chat-enabled').checked, true);
   assert.equal(document.getElementById('chat-base-url').value, 'http://localhost:8000/v1');
-  assert.equal(document.getElementById('chat-model').value, 'llama-3');
+  assert.equal(document.getElementById('chat-default-model').value, 'llama-3');
   assert.equal(document.getElementById('chat-completion-timeout-seconds').value, '120');
   assert.equal(document.getElementById('chat-system-prompt').value, 'You are a helpful assistant.');
   assert.equal(document.getElementById('chat-max-context-tokens').value, '6000');
@@ -187,7 +187,7 @@ test('saveChatEndpoint PATCHes every field, including max_context_tokens', async
   await new Promise((resolve) => setTimeout(resolve, 0));
   document.getElementById('chat-enabled').checked = true;
   document.getElementById('chat-base-url').value = 'http://localhost:9000/v1';
-  document.getElementById('chat-model').value = 'gpt-oss';
+  document.getElementById('chat-default-model').value = 'gpt-oss';
   document.getElementById('chat-completion-timeout-seconds').value = '240';
   document.getElementById('chat-api-key').value = 'sk-new-key';
   document.getElementById('chat-system-prompt').value = 'Answer tersely.';
@@ -657,7 +657,7 @@ test('clicking "Save GPU mode settings" invokes saveGPUModeSettings', async () =
   assert.equal(patched, true);
 });
 
-// ---- Selectable models ----
+// ---- Models section ----
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -833,7 +833,7 @@ test('deleteChatModel shows an inline error on failure', async () => {
   assert.match(document.getElementById('chat-models-status').textContent, /Could not delete "Fast <b>": chat model not found/);
 });
 
-// ---- Active model ----
+// ---- Model select (Chat endpoint section) ----
 
 const baseActive = (overrides) => Object.assign({
   active_model_id: '', active_model: 'llama-3', default_model: 'llama-3', serving_model: 'llama-3',
@@ -884,7 +884,7 @@ function captureTimers() {
   return { polls, restore: () => { global.setTimeout = real; } };
 }
 
-test('the Active model dropdown lists Default plus enabled models only, names as plain text', async () => {
+test('the Model dropdown lists Default plus enabled models only, names as plain text', async () => {
   const state = activeState();
   loadFixture(null, activeFetch(state));
   await tick(); await tick();
@@ -1077,7 +1077,7 @@ test('a failure to load the active model is reported and re-enables the controls
   assert.equal(activeSelect().disabled, false);
 });
 
-test('adding, saving and deleting a model each refresh the Active model dropdown', async () => {
+test('adding, saving and deleting a model each refresh the Model dropdown', async () => {
   const state = activeState({ models: [], calls: [] });
   loadFixture(null, activeFetch(state));
   await tick(); await tick();
@@ -1126,4 +1126,50 @@ test('a running switch shows its target in the dropdown and disables the control
   } finally {
     timers.restore();
   }
+});
+
+// ---- Page structure: one Model select, one Models section ----
+
+test('the page has one Model select in Chat endpoint, a Models section right after it, and no old Active model/Selectable models sections or chat-model field', async () => {
+  loadFixture();
+  await tick(); await tick();
+  const headings = Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent);
+  assert.deepEqual(headings.slice(0, 3), ['Chat endpoint', 'Models', 'System prompt']);
+  assert.equal(headings.includes('Active model'), false);
+  assert.equal(headings.includes('Selectable models'), false);
+  assert.equal(document.getElementById('chat-model'), null);
+  const endpointPanel = document.getElementById('active-model-select').closest('section');
+  assert.equal(endpointPanel.querySelector('h2').textContent, 'Chat endpoint');
+  assert.equal(endpointPanel.contains(document.getElementById('apply-active-model-btn')), true);
+  assert.equal(endpointPanel.contains(document.getElementById('active-model-status')), true);
+  assert.equal(endpointPanel.contains(document.getElementById('active-model-error')), true);
+  const modelsPanel = document.getElementById('chat-models-table').closest('section');
+  assert.equal(modelsPanel.querySelector('h2').textContent, 'Models');
+  assert.equal(modelsPanel.contains(document.getElementById('chat-default-model')), true);
+  assert.equal(modelsPanel.contains(document.getElementById('add-chat-model-btn')), true);
+});
+
+test('the Default model id field loads from the endpoint and saving sends it without touching the active model', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: 'fast', active_model: 'org/fast-7b' }) });
+  const inner = activeFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint({ model: 'new-default' }) };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  const el = document.getElementById('chat-default-model');
+  assert.equal(el.value, 'llama-3');
+  el.value = 'new-default';
+  const getsBefore = state.gets;
+  document.getElementById('save-chat-settings-btn').dispatchEvent(new window.Event('click'));
+  await tick(); await tick(); await tick();
+  assert.equal(patched.model, 'new-default');
+  assert.equal(state.puts.length, 0);
+  // Saving refreshes the active-model status so the "Default (<id>)" label follows the new default.
+  assert.equal(state.gets > getsBefore, true);
+  assert.equal(activeSelect().value, 'fast');
 });

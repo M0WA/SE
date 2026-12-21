@@ -37,10 +37,13 @@
     </div>
     <div class="form-row">
       <div class="label-row">
-        <label for="chat-model">Model</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as the chat request's model field.</span></button>
+        <label for="active-model-select">Model</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The one chat model every user talks to. "Default" is the endpoint's own default model id (set in Models below); the other entries are the enabled rows of that list. Apply reloads the GPU host's chat backend (about a minute; longer for large models) and chat answers "being switched" (503) for everyone until it finishes. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
       </div>
-      <span class="field-wrap" data-default="(none)"><input id="chat-model" class="field" type="text"></span>
+      <select id="active-model-select" class="field"><option value="">Default</option></select>
+      <button id="apply-active-model-btn" type="button" style="margin-top: 0.5rem;">Apply</button>
+      <p id="active-model-status" class="lede" role="status" aria-live="polite" style="margin: 0.5rem 0 0;"></p>
+      <p id="active-model-error" class="error-text"></p>
     </div>
     <div class="form-row">
       <div class="label-row">
@@ -65,41 +68,22 @@
   </section>
 
   <section class="panel">
-    <h2>System prompt</h2>
+    <h2>Models</h2>
+    <p class="lede" style="margin: 0 0 1rem;">The chat models an administrator can activate for the whole instance (with Model and Apply in Chat endpoint above), all served by that endpoint (same base URL and API key). The Default entry is the endpoint's own model id; the rows below are an allow-list of further upstream model ids. The active model's row can't be deleted, disabled or re-pointed until another model is activated.</p>
     <div class="form-row">
       <div class="label-row">
-        <label for="chat-system-prompt">System prompt</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Injected as a system message before every turn, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.</span></button>
+        <label for="chat-default-model">Default model id</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The endpoint's own model, sent as the request's model field whenever "Default" is the active model; it must be a name the backend actually serves. Saved with the "Save chat settings" button at the bottom of the page, not here. If "Default" is the active model, changing this makes the GPU host reload its chat backend on the next chat turn (chat answers "being switched" 503 meanwhile) -- switch to another model first if that is unwanted.</span></button>
       </div>
-      <span class="field-wrap" data-default="(none)"><textarea id="chat-system-prompt" class="field" rows="24"></textarea></span>
+      <span class="field-wrap" data-default="(none)"><input id="chat-default-model" class="field" type="text"></span>
     </div>
-  </section>
-
-  <section class="panel">
-    <h2>Active model</h2>
-    <p class="lede" style="margin: 0 0 1rem;">The one chat model every user talks to. Changing it reloads the GPU host's chat backend (about a minute; longer for large models), and chat answers "being switched" (503) for everyone until it finishes.</p>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="active-model-select">Model</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"Default" is the endpoint's own Model above. The other entries are the enabled rows of the list below. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
-      </div>
-      <select id="active-model-select" class="field"><option value="">Default</option></select>
-    </div>
-    <button id="apply-active-model-btn" type="button">Apply</button>
-    <p id="active-model-status" class="lede" role="status" aria-live="polite" style="margin: 0.75rem 0 0;"></p>
-    <p id="active-model-error" class="error-text"></p>
-  </section>
-
-  <section class="panel">
-    <h2>Selectable models</h2>
-    <p class="lede" style="margin: 0 0 1rem;">An allow-list of upstream model ids an administrator can activate for the whole instance, served by the endpoint above (same base URL and API key). The endpoint's own Model stays the default. The active model's row can't be deleted, disabled or re-pointed until another model is activated.</p>
     <p id="chat-models-status" class="error-text"></p>
     <div id="chat-models-table"></div>
     <h3>Add model</h3>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-name">Display name</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Active model dropdown above (up to 100 characters).</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Model dropdown in Chat endpoint above (up to 100 characters).</span></button>
       </div>
       <input id="chat-model-new-name" class="field" type="text" maxlength="100">
     </div>
@@ -113,12 +97,23 @@
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-position">Position</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the Active model dropdown; ties sort by name.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the Model dropdown; ties sort by name.</span></button>
       </div>
       <input id="chat-model-new-position" class="field" type="number" step="1" value="0">
     </div>
     <button id="add-chat-model-btn" type="button">Add model</button>
     <span id="chat-model-add-status" class="error-text"></span>
+  </section>
+
+  <section class="panel">
+    <h2>System prompt</h2>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="chat-system-prompt">System prompt</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Injected as a system message before every turn, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.</span></button>
+      </div>
+      <span class="field-wrap" data-default="(none)"><textarea id="chat-system-prompt" class="field" rows="24"></textarea></span>
+    </div>
   </section>
 
   <section class="panel">

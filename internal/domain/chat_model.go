@@ -8,7 +8,7 @@ import "time"
 // BaseURL/APIKey; only the model id sent upstream differs.
 type ChatModel struct {
 	ID      string
-	Name    string // display label, shown in the admin's Active model dropdown
+	Name    string // display label, shown in the admin Chat endpoint's Model dropdown
 	Model   string // upstream model id sent to the chat backend; unique among rows
 	Enabled bool
 	// Position orders the list ascending (ties broken by Name).
