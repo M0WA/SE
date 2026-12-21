@@ -1198,6 +1198,13 @@ button:focus-visible {
   text-decoration-color: var(--rule-strong);
 }
 
+/* .chat-msg-notice is the display-only "model returned no answer" bubble: the same muted,
+   italic, monochrome language as .chat-context-note, in the assistant bubble's own box. */
+.chat-msg-assistant .chat-msg-notice {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
 .chat-context-note {
   margin-top: 0.5rem;
   color: var(--ink-muted);

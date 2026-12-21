@@ -249,6 +249,16 @@ cross-service layer neither of those reaches on their own.
 - Push your branch and open a PR (`gh pr create`), then watch CI go green on
   it — **not** a direct push to `main`; see "Branch, PR & release workflow"
   below for what `main`'s ruleset actually requires and who can bypass it.
+- **Push early, verify in parallel.** As soon as the change is coherent and
+  the cheap local gates above pass (build, vet, gofmt, the relevant tests),
+  commit and push -- and open the PR -- *before* the slow verification (hand
+  deploy to the dev host, `cmd/e2e-check`, browser checks, doc screenshots,
+  a full-suite re-run). CI, CodeQL and SonarCloud then run alongside that
+  work, so a CI-only problem (a Sonar finding, a CodeQL alert, a flaky or
+  environment-specific test, a branch that has fallen behind `main`) shows up
+  early instead of at the end. Push each logical checkpoint as it is ready
+  rather than one big commit at the end, and fix whatever CI reports in a
+  follow-up commit on the same branch.
 - Commits end with:
   ```
   Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>
@@ -469,14 +479,32 @@ reasoning per entry — keep both in sync with each other and with this
 paragraph's summary whenever the list changes.
 
 **False positives**: a real finding gets fixed, not suppressed. A finding
-confirmed to be a false positive for this codebase (e.g. `go:S2077` on
-`internal/adapters/sqlrepo`'s `r.ph()` placeholder-substitution idiom, which
-looks like dynamic SQL but only ever substitutes a fixed placeholder syntax,
-never user input) is resolved directly on the SonarCloud issue via its API
-(`do_transition` to `falsepositive`/`wontfix`, plus an `add_comment`
-explaining why) — never via a blanket rule/path exclusion for that rule, since
-an exclusion would also hide a real future SQL-injection bug landing in that
-same file.
+confirmed to be a false positive for this codebase is resolved directly on the
+SonarCloud issue via its API (`do_transition` to `falsepositive`/`wontfix`,
+plus an `add_comment` explaining why) — never via a blanket rule/path
+exclusion for that rule, since an exclusion would also hide a real future
+SQL-injection bug landing in that same file.
+
+`go:S2077` ("dynamically formatted SQL query") used to fire on every
+`internal/adapters/sqlrepo` call site, because each query went through a
+per-call `fmt.Sprintf`-based placeholder helper (`r.ph()`), which meant
+every new query needed a manual false-positive mark. That is now structural,
+the way `sqlx.Rebind` is: every query in `internal/adapters/sqlrepo` is a
+plain string literal with bare `?` placeholders, and the repository reaches
+the database only through `boundDB`/`boundTx` (`internal/adapters/sqlrepo/bind.go`),
+thin wrappers that don't embed `*sql.DB`/`*sql.Tx` and rewrite `?` to the
+dialect's syntax (`$1, $2, ...` for Postgres; SQLite/MySQL pass through) in
+exactly one place, `rewritePlaceholders`. **Don't reintroduce a per-site
+placeholder formatter** (`sql_construction_guard_test.go` fails on a `ph`
+helper, on `dialect.Placeholder` outside `bind.go`/`dialect.go`, and on
+`fmt.Sprintf`-built SQL outside a short, justified allowlist of
+identifier/keyword interpolations such as the per-provider pgvector column
+names). The few S2077 hits that remain are on the wrapper's own
+`Exec`/`Query`/`QueryRow`/`Prepare` calls in `bind.go` and on those
+genuinely dynamic builders (IN lists, multi-row inserts, per-shard pgvector
+queries): confirm each is a false positive and resolve it on the issue as
+above, never with a path exclusion. A new `internal/adapters/sqlrepo` query
+should need no Sonar action at all.
 
 ## Deployment
 

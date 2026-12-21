@@ -1477,11 +1477,12 @@ func TestListDocumentAliasGroups_PaginatesByCanonicalID(t *testing.T) {
 	}
 }
 
-// TestClearContent_DeletesEveryContentTableButNoSettingsTable proves
-// ClearContent removes documents (and everything derived from it via
-// cascade), document_aliases, and crawl_jobs -- but leaves every settings
-// table untouched.
-func TestClearContent_DeletesEveryContentTableButNoSettingsTable(t *testing.T) {
+// TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig
+// proves ClearContent removes documents (and everything derived from them),
+// aliases, the per-page crawl logs, finished upload jobs and the status rows
+// describing that content -- while crawl jobs themselves, queued upload
+// jobs and every configuration setting survive.
+func TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
 
@@ -1492,8 +1493,49 @@ func TestClearContent_DeletesEveryContentTableButNoSettingsTable(t *testing.T) {
 	if err := repo.RecordDocumentAlias(ctx, "https://alias.example/", "doc-a", domain.DocumentAliasReasonCanonicalTag); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if err := repo.SaveSetting(ctx, ports.SettingsKeyOperational, `{"UserAgent":"kept"}`); err != nil {
+	job, err := repo.Create(ctx, domain.CrawlJobRequest{SeedURLs: []string{"https://a.example/"}, MaxPages: 5})
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.AppendPage(ctx, job.ID, domain.CrawlPageEvent{URL: "https://a.example/", Status: domain.CrawlPageIndexed, Title: "A", FetchedAt: time.Now()}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.MarkDone(ctx, job.ID); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	doneUpload, err := repo.CreateDocumentJob(ctx, "done.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.MarkDocumentJobDone(ctx, doneUpload.ID, "doc-a", 3); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	failedUpload, err := repo.CreateDocumentJob(ctx, "bad.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.MarkDocumentJobFailed(ctx, failedUpload.ID, errors.New("boom")); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	queuedUpload, err := repo.CreateDocumentJob(ctx, "queued.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	derived := []string{
+		ports.SettingsKeyPageRankStatus, ports.SettingsKeyEmbeddingRecomputeStatus,
+		ports.SettingsKeyContentDedupStatus, ports.SettingsKeySearchReindexStatus,
+		ports.SettingsKeySearchReindexCancel,
+	}
+	for _, k := range derived {
+		if err := repo.SaveSetting(ctx, k, `{"in_progress":true,"last_doc_id":"doc-z"}`); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	config := []string{ports.SettingsKeyOperational, ports.SettingsKeyTuning, ports.SettingsKeyOverrides, ports.SettingsKeyEmbeddingEndpointsMigrated}
+	for _, k := range config {
+		if err := repo.SaveSetting(ctx, k, `{"UserAgent":"kept"}`); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 	}
 
 	if err := repo.ClearContent(ctx); err != nil {
@@ -1504,7 +1546,7 @@ func TestClearContent_DeletesEveryContentTableButNoSettingsTable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, table := range []string{"documents", "postings", "links", "document_versions", "document_embeddings", "crawl_jobs"} {
+	for _, table := range []string{"documents", "postings", "links", "document_versions", "document_embeddings", "document_aliases", "crawl_job_pages"} {
 		if counts[table] != 0 {
 			t.Errorf("expected %s empty after ClearContent, got %d rows", table, counts[table])
 		}
@@ -1512,13 +1554,31 @@ func TestClearContent_DeletesEveryContentTableButNoSettingsTable(t *testing.T) {
 	if _, total, err := repo.ListDocumentAliasGroups(ctx, 10, 0); err != nil || total != 0 {
 		t.Errorf("expected document_aliases empty after ClearContent, got total=%d err=%v", total, err)
 	}
-
-	raw, found, err := repo.GetSetting(ctx, ports.SettingsKeyOperational)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	if counts["crawl_jobs"] != 1 {
+		t.Errorf("crawl jobs must survive ClearContent, got %d rows", counts["crawl_jobs"])
 	}
-	if !found || raw != `{"UserAgent":"kept"}` {
-		t.Errorf("expected app_settings left untouched by ClearContent, got found=%v raw=%q", found, raw)
+	if got, err := repo.Get(ctx, job.ID); err != nil || got.Status != domain.CrawlJobDone {
+		t.Errorf("the crawl job must be intact, got %+v err=%v", got, err)
+	}
+	if _, err := repo.GetDocumentJob(ctx, doneUpload.ID); !errors.Is(err, domain.ErrDocumentJobNotFound) {
+		t.Errorf("finished upload job must be gone, got err=%v", err)
+	}
+	if _, err := repo.GetDocumentJob(ctx, failedUpload.ID); !errors.Is(err, domain.ErrDocumentJobNotFound) {
+		t.Errorf("failed upload job must be gone, got err=%v", err)
+	}
+	if _, err := repo.GetDocumentJob(ctx, queuedUpload.ID); err != nil {
+		t.Errorf("queued upload job must survive, got err=%v", err)
+	}
+	for _, k := range derived {
+		if _, found, err := repo.GetSetting(ctx, k); err != nil || found {
+			t.Errorf("status setting %q must be cleared (found=%v err=%v)", k, found, err)
+		}
+	}
+	for _, k := range config {
+		raw, found, err := repo.GetSetting(ctx, k)
+		if err != nil || !found || raw != `{"UserAgent":"kept"}` {
+			t.Errorf("config setting %q must be untouched, got found=%v raw=%q err=%v", k, found, raw, err)
+		}
 	}
 }
 

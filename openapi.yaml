@@ -232,8 +232,9 @@ paths:
         the request's messages (a full replace of the saved history, same as
         PATCH /account/api/chats/{id}), and when the turn succeeds it appends
         the assistant message -- only if the saved history still ends at that
-        request's last message (a concurrent PATCH wins). An error, a Stop or
-        a timeout leaves just the user message saved.
+        request's last message (a concurrent PATCH wins). An error, a Stop, a
+        timeout or an empty answer (ChatResponse.empty_answer) leaves just
+        the user message saved.
 
         Jobs live in the memory of the search-server process: they are lost
         when it restarts (GET then answers 404), results are kept for 30
@@ -2644,12 +2645,16 @@ paths:
   /admin/api/database/clear-content:
     post:
       tags: [admin]
-      summary: Permanently delete every crawled document and crawl job
+      summary: Permanently delete every crawled document and what is derived from it
       description: >-
         Deletes documents (cascading to postings/links/document_versions/
-        document_embeddings), document_aliases, and crawl_jobs (cascading
-        to crawl_job_pages) -- the admin database page's "Clear content"
-        button. Every settings table is left untouched. Irreversible.
+        document_embeddings), document_aliases, the per-page crawl logs
+        (crawl_job_pages), finished document-upload jobs, and the runtime
+        status rows that describe that content (PageRank, embedding
+        recompute, content dedup and search-index rebuild status) -- the
+        admin database page's "Clear content" button. Crawl jobs themselves
+        (their rows and counters), queued or running upload jobs, schedules
+        and every configuration row are left untouched. Irreversible.
       responses:
         "200":
           description: OK
@@ -4029,6 +4034,13 @@ components:
       type: object
       properties:
         answer: { type: string }
+        empty_answer:
+          type: boolean
+          description: >-
+            True when the model returned an empty answer even after the server
+            retried once more (answer is then ""). Omitted (reads as false)
+            otherwise. The chat UI shows a display-only notice for it; the
+            empty answer is never appended to a pinned chat's saved history.
         context_trimmed:
           type: boolean
           description: >-

@@ -1066,3 +1066,39 @@ func TestChatJobs_ThinkingNeverPersistedIntoPinnedChat(t *testing.T) {
 		t.Errorf("stored history JSON carries thinking: %s", raw)
 	}
 }
+
+// An empty model answer (after the server's own retry) reaches the page as
+// empty_answer: true with answer "" -- and is never appended to a pinned chat.
+func TestChatJobs_EmptyAnswerFlagAndNoPinnedAppend(t *testing.T) {
+	comp := newGatedCompleter("")
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
+	job := f.waitStatus(t, f.alice, id, "done")
+	if job["empty_answer"] != true {
+		t.Errorf("empty_answer must be true: %v", job)
+	}
+	if ans, ok := job["answer"].(string); !ok || ans != "" {
+		t.Errorf("answer must stay an empty string: %v", job)
+	}
+	if comp.callCount() != 2 {
+		t.Errorf("want the initial completion plus one retry, got %d", comp.callCount())
+	}
+	h := f.chats.history("u1", "chat-a")
+	if len(h) != 3 || h[2].Role != "user" || h[2].Content != "q" {
+		t.Errorf("history must end with the user message, got %+v", h)
+	}
+	if f.chats.appendCalls != 0 {
+		t.Errorf("nothing may be appended for an empty answer, got %d append calls", f.chats.appendCalls)
+	}
+}
+
+func TestChatJobs_EmptyAnswerFlagOmittedForRealAnswer(t *testing.T) {
+	comp := newGatedCompleter("the answer")
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	job := f.waitStatus(t, f.alice, f.start(t, f.alice, oneUserMessage()), "done")
+	if _, has := job["empty_answer"]; has {
+		t.Errorf("empty_answer must be omitted for a real answer: %v", job)
+	}
+}

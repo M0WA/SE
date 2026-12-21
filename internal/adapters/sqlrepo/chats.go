@@ -20,7 +20,7 @@ const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
 func (r *Repository) ListChats(ctx context.Context, ownerUserID string) ([]domain.PersistedChat, error) {
-	query := r.ph(`SELECT `+chatColumns+` FROM chats WHERE user_id = %s ORDER BY updated_at DESC`, 1)
+	query := `SELECT ` + chatColumns + ` FROM chats WHERE user_id = ? ORDER BY updated_at DESC`
 	rows, err := r.db.QueryContext(ctx, query, ownerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("querying chats: %w", err)
@@ -52,7 +52,7 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	if err != nil {
 		return domain.PersistedChat{}, err
 	}
-	insertSQL := r.ph(`INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
 		nullBool(c.Thinking), sampling,
 		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout)); err != nil {
@@ -73,7 +73,7 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return err
 	}
-	updateSQL := r.ph(`UPDATE chats SET title = %s, agent_id = %s, history = %s, thinking = %s, sampling = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4, 5, 6, 7, 8)
+	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ? WHERE id = ? AND user_id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
@@ -95,11 +95,11 @@ func (r *Repository) DeleteChat(ctx context.Context, ownerUserID, id string) err
 	}
 	defer tx.Rollback()
 
-	deleteFilesSQL := r.ph(`DELETE FROM uploaded_files WHERE user_id = %s AND chat_id = %s`, 1, 2)
+	deleteFilesSQL := `DELETE FROM uploaded_files WHERE user_id = ? AND chat_id = ?`
 	if _, err := tx.ExecContext(ctx, deleteFilesSQL, ownerUserID, id); err != nil {
 		return fmt.Errorf("deleting files for chat (%s): %w", id, err)
 	}
-	deleteChatSQL := r.ph(`DELETE FROM chats WHERE user_id = %s AND id = %s`, 1, 2)
+	deleteChatSQL := `DELETE FROM chats WHERE user_id = ? AND id = ?`
 	res, err := tx.ExecContext(ctx, deleteChatSQL, ownerUserID, id)
 	if err != nil {
 		return fmt.Errorf("deleting chat (%s): %w", id, err)
@@ -164,7 +164,7 @@ func encodeChatSampling(s domain.ChatSampling) (sql.NullString, error) {
 // GetChat returns one of ownerUserID's own pinned chats, or
 // ports.ErrChatNotFound.
 func (r *Repository) GetChat(ctx context.Context, ownerUserID, id string) (domain.PersistedChat, error) {
-	query := r.ph(`SELECT `+chatColumns+` FROM chats WHERE id = %s AND user_id = %s`, 1, 2)
+	query := `SELECT ` + chatColumns + ` FROM chats WHERE id = ? AND user_id = ?`
 	c, err := scanChat(r.db.QueryRowContext(ctx, query, id, ownerUserID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.PersistedChat{}, ports.ErrChatNotFound
@@ -182,7 +182,7 @@ func (r *Repository) SetChatHistory(ctx context.Context, ownerUserID, id string,
 	if err != nil {
 		return fmt.Errorf("encoding history: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE chats SET history = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4)
+	updateSQL := `UPDATE chats SET history = ?, updated_at = ? WHERE id = ? AND user_id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), id, ownerUserID)
 	if err != nil {
 		return fmt.Errorf("setting chat history (%s): %w", id, err)
@@ -197,7 +197,7 @@ func (r *Repository) SetChatHistory(ctx context.Context, ownerUserID, id string,
 // makes this a no-op (applied=false) instead of a lost update. The exact-text
 // comparison keeps it dialect-neutral (no FOR UPDATE / transaction needed).
 func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
-	selectSQL := r.ph(`SELECT history FROM chats WHERE id = %s AND user_id = %s`, 1, 2)
+	selectSQL := `SELECT history FROM chats WHERE id = ? AND user_id = ?`
 	var oldText sql.NullString
 	if err := r.db.QueryRowContext(ctx, selectSQL, id, ownerUserID).Scan(&oldText); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -221,7 +221,7 @@ func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ow
 	if err != nil {
 		return false, fmt.Errorf("encoding history: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE chats SET history = %s, updated_at = %s WHERE id = %s AND user_id = %s AND history = %s`, 1, 2, 3, 4, 5)
+	updateSQL := `UPDATE chats SET history = ?, updated_at = ? WHERE id = ? AND user_id = ? AND history = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), id, ownerUserID, oldText.String)
 	if err != nil {
 		return false, fmt.Errorf("appending chat message (%s): %w", id, err)

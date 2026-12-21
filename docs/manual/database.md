@@ -22,7 +22,7 @@ A row-count per table, sorted alphabetically — documents, postings, crawl jobs
 
 ## Danger zone — Clear content
 
-Permanently deletes every crawled document and everything derived from it — postings, links, versions, embeddings, aliases — plus every crawl job. All settings tables are left untouched, so your configuration survives. Use this to start crawling from a clean slate without redoing setup. Gated only by a plain browser confirmation (no typed phrase), fires immediately, no undo — a real DELETE across every content table, not a soft delete.
+Permanently deletes every crawled document and everything derived from it — postings, links, versions, embeddings, aliases, the per-page crawl logs, finished document uploads — and the job-status records that describe that content (PageRank, embeddings recompute, content dedup, search-index rebuild). Crawl jobs themselves stay on the Jobs page with their counters, as do queued or running uploads and your schedules. All settings tables are left untouched, so your configuration survives. Use this to start crawling from a clean slate without redoing setup. Gated only by a plain browser confirmation (no typed phrase), fires immediately, no undo — a real DELETE across every content table, not a soft delete.
 
 ## Danger zone — Clear settings
 

@@ -4173,3 +4173,149 @@ test('a tab\'s sampling and thinking appear in the pinned-chat PATCH body', asyn
   assert.equal(body.thinking, true);
   assert.deepEqual(body.sampling, { temperature: 0 });
 });
+
+// --- Empty answer: a display-only notice, never part of any history that is sent or saved ------
+
+const EMPTY_ANSWER_NOTICE = 'The model did not return an answer. Try again or rephrase your question.';
+
+test('an empty_answer result shows the fallback notice, muted, after thinking and tool results', async () => {
+  mockChatJobFetch({ result: {
+    answer: '', empty_answer: true,
+    thinking: [{ round: 1, text: 'hmm' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x' }],
+  } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  const msgs = document.getElementById('chat-messages').children;
+  assert.equal(msgs.length, 2);
+  const kids = Array.from(msgs[1].children);
+  const notice = msgs[1].querySelector('.chat-msg-notice');
+  assert.equal(notice.textContent, EMPTY_ANSWER_NOTICE);
+  assert.ok(notice.classList.contains('chat-msg-bubble'));
+  assert.equal(notice.getAttribute('role'), 'status');
+  assert.equal(msgs[1].querySelectorAll('.chat-msg-bubble').length, 1, 'no empty answer bubble besides the notice');
+  assert.equal(kids[kids.length - 1], notice, 'the notice comes last');
+  assert.equal(kids.indexOf(msgs[1].querySelector('.chat-thinking')), 0);
+  assert.ok(kids.indexOf(msgs[1].querySelector('.chat-hook-result:not(.chat-thinking)')) < kids.indexOf(notice));
+});
+
+test('a done result with a blank answer and no flag is treated the same way', async () => {
+  mockChatJobFetch({ result: { answer: '   ' } });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.querySelector('#chat-messages .chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+  assert.equal(activeTab().history[1].empty_answer, true);
+});
+
+test('a done result with no answer field at all is treated as empty', async () => {
+  mockChatJobFetch({ result: {} });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.ok(document.querySelector('#chat-messages .chat-msg-notice'));
+});
+
+test('a normal answer shows no notice and carries no empty_answer marker', async () => {
+  mockChatJobFetch({ result: { answer: 'real answer' } });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.querySelector('#chat-messages .chat-msg-notice'), null);
+  assert.equal('empty_answer' in activeTab().history[1], false);
+  assert.match(document.getElementById('chat-messages').children[1].textContent, /real answer/);
+});
+
+test('renderChatMessage shows the notice only for an assistant turn flagged empty', () => {
+  const { renderChatMessage } = loadFixture();
+  const user = renderChatMessage('user', 'hi', undefined, undefined, undefined, true);
+  assert.equal(user.querySelector('.chat-msg-notice'), null);
+  assert.equal(user.querySelector('.chat-msg-bubble').textContent, 'hi');
+  const falsy = renderChatMessage('assistant', 'text', undefined, undefined, undefined, false);
+  assert.equal(falsy.querySelector('.chat-msg-notice'), null);
+  const flagged = renderChatMessage('assistant', '', true, undefined, undefined, true);
+  assert.equal(flagged.querySelector('.chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+  assert.ok(flagged.querySelector('.chat-context-note'), 'other notes still render');
+});
+
+test('the notice is never sent: not in the next POST /chat messages, nor in a pinned chat PATCH', async () => {
+  const mock = mockChatJobFetch({ result: { answer: '', empty_answer: true } });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const tab = pinned(activeTab());
+  await sendChatMessage('q1');
+  assert.equal(tab.history.length, 2, 'kept in memory for display');
+  assert.equal(tab.history[1].empty_answer, true);
+  await sendChatMessage('q2');
+  const bodies = mock.calls.filter((c) => c.url === '/chat').map((c) => c.body);
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(JSON.parse(bodies[1]).messages, [{ role: 'user', content: 'q1' }, { role: 'user', content: 'q2' }]);
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+  for (const c of mock.calls.filter((x) => x.method === 'PATCH')) {
+    assert.ok(!c.body.includes('empty_answer'));
+    for (const m of JSON.parse(c.body).history) {
+      assert.equal(m.role, 'user', 'no assistant message is saved for an empty answer');
+      assert.deepEqual(Object.keys(m).sort(), ['content', 'role']);
+    }
+  }
+});
+
+test('switching tabs replays the notice from the stored history', async () => {
+  mockChatJobFetch({ result: { answer: '', empty_answer: true } });
+  const { sendChatMessage, newChatTab, switchTab, tabs } = loadFixture();
+  await sendChatMessage('q');
+  const firstId = tabs[0].id;
+  newChatTab();
+  assert.equal(document.getElementById('chat-messages').querySelector('.chat-msg-notice'), null);
+  switchTab(firstId);
+  assert.equal(document.getElementById('chat-messages').querySelector('.chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+});
+
+test('export leaves the notice out, so it is never exported as an assistant answer', () => {
+  const { serializeTab } = loadFixture();
+  const tab = { id: 1, title: 'T', history: [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: '', empty_answer: true },
+    { role: 'user', content: 'q2' },
+    { role: 'assistant', content: 'a2' },
+  ], tokenUsage: null };
+  const out = JSON.parse(serializeTab(tab));
+  assert.deepEqual(out.history.map((m) => m.content), ['q', 'q2', 'a2']);
+  assert.ok(!serializeTab(tab).includes('empty_answer'));
+});
+
+test('a resumed turn that ends empty shows the notice (recovered unpinned tab)', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: '', empty_answer: true },
+    jobList: [{ job_id: 'u1', status: 'running', started_at: new Date().toISOString() }],
+  });
+  mock.jobs.set('u1', { request: {}, polls: 0 });
+  const { tabs, resumeChatJobs, switchTab } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    u1: { chatId: null, title: 'Scratch', startedAt: Date.now(), base: 1, snapshot: [{ role: 'user', content: 'hello?' }] },
+  }));
+  await resumeChatJobs();
+  assert.equal(tabs[1].history[1].empty_answer, true);
+  switchTab(tabs[1].id);
+  assert.equal(document.querySelector('#chat-messages .chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+});
+
+test('a resumed pinned turn that ends empty appends the notice and never matches a saved empty message', async () => {
+  const mock = mockChatJobFetch({ result: { answer: '', empty_answer: true } });
+  mock.jobs.set('s1', { request: {}, polls: 0 });
+  const original = global.fetch;
+  global.fetch = async (url, init) => (url === '/chat/jobs' ? { ok: false, status: 500, text: async () => 'down' } : original(url, init));
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    s1: { chatId: 'c1', title: 'T', startedAt: Date.now(), base: 1 },
+  }));
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'q' }];
+  await resumeChatJobs();
+  assert.equal(tab.history.length, 2);
+  assert.equal(tab.history[1].empty_answer, true);
+  assert.equal(document.querySelector('#chat-messages .chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+});
+
+test('toWireHistory drops the notice entry', () => {
+  const { toWireHistory } = loadFixture();
+  assert.deepEqual(toWireHistory([
+    { role: 'user', content: 'q' }, { role: 'assistant', content: '', empty_answer: true }, { role: 'user', content: 'q2', context_trimmed: true },
+  ]), [{ role: 'user', content: 'q' }, { role: 'user', content: 'q2' }]);
+});

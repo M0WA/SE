@@ -73,6 +73,11 @@ const maxChatRequestIDLen = 64
 
 type chatResponse struct {
 	Answer string `json:"answer"`
+	// EmptyAnswer is true when the model returned an empty answer even after
+	// the server's retries (answer is then ""). The chat UI shows a
+	// display-only notice for it; nothing is appended to the pinned chat.
+	// Omitted (reads false) otherwise.
+	EmptyAnswer bool `json:"empty_answer,omitempty"`
 	// ContextTrimmed is true when older messages were dropped server-side
 	// to fit the token budget -- omitted (reads false) when nothing was trimmed.
 	ContextTrimmed bool `json:"context_trimmed,omitempty"`
@@ -428,7 +433,8 @@ const chatPersistTimeout = 10 * time.Second
 // BEFORE the job is marked done, so "done" implies saved; if another writer
 // changed it meanwhile the append is skipped and the page's own full-history
 // resync is authoritative; (3) on error, cancel or timeout nothing is
-// appended -- the user message stays saved. Persisted history is role/content
+// appended -- the user message stays saved; likewise nothing is appended when
+// the answer is empty (result.EmptyAnswer). Persisted history is role/content
 // only, so tool_results/thinking/context_trimmed reach the page through the job
 // result alone.
 func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts application.ChatOptions, userID, chatID string, persist bool) {
@@ -451,12 +457,14 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 		return
 	}
 	resp := chatResponse{
-		Answer: result.Answer, ContextTrimmed: result.ContextTrimmed,
+		Answer: result.Answer, EmptyAnswer: result.EmptyAnswer, ContextTrimmed: result.ContextTrimmed,
 		ToolResults: toToolCallResultResponses(result.ToolResults),
 		Thinking:    toThinkingBlockResponses(result.Thinking),
 		TokenUsage:  chatTokenUsageResponse(result.TokenUsage),
 	}
-	if persist && h.chatJobs.isRunning(job) {
+	// An empty answer is never stored: the history must not gain an empty
+	// assistant message (the page shows a display-only notice instead).
+	if persist && result.Answer != "" && h.chatJobs.isRunning(job) {
 		ctx, cancel := context.WithTimeout(context.Background(), chatPersistTimeout)
 		applied, perr := h.chats.AppendChatMessageIfHistoryUnchanged(ctx, userID, chatID, messages,
 			domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: result.Answer})

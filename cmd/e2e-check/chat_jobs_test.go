@@ -55,6 +55,7 @@ type jobFake struct {
 	ceiling      *int
 	cancelStays  bool // a cancelled job turns done again
 	noAnswer     bool
+	emptyFlag    bool // finished jobs also carry empty_answer: true
 	keepSampling bool // PATCH does not clear thinking/sampling
 	noClamp      bool // above-ceiling max_tokens is a 400
 	// thinking is the "thinking" array finished jobs carry (nil = omitted);
@@ -246,6 +247,9 @@ func (f *jobFake) handler() http.Handler {
 			}
 			if f.thinking != nil {
 				done["thinking"] = f.thinking
+			}
+			if f.emptyFlag {
+				done["empty_answer"] = true
 			}
 			writeJSONBody(w, http.StatusOK, done)
 		case "error":
@@ -924,4 +928,22 @@ func TestCheckChatThinkingResult(t *testing.T) {
 			t.Fatal("want an error")
 		}
 	})
+}
+
+// TestChatOnce_EmptyAnswerFlag: a done job whose result carries empty_answer
+// true fails every chat check with the clearer retry message, while a plain
+// empty answer (no flag) keeps each check's own "empty answer" error.
+func TestChatOnce_EmptyAnswerFlag(t *testing.T) {
+	f := newJobFake()
+	f.noAnswer, f.emptyFlag = true, true
+	err := newJobClient(t, f).checkPlainChat()
+	if err == nil || !strings.Contains(err.Error(), "model returned an empty answer after a retry (empty_answer=true)") {
+		t.Fatalf("err = %v", err)
+	}
+	f = newJobFake()
+	f.noAnswer = true
+	err = newJobClient(t, f).checkPlainChat()
+	if err == nil || !strings.Contains(err.Error(), "got an empty answer") {
+		t.Fatalf("err = %v", err)
+	}
 }

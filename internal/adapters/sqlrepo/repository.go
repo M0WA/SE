@@ -32,7 +32,7 @@ func hostOf(rawURL string) string {
 }
 
 type Repository struct {
-	db      *sql.DB
+	db      *boundDB
 	dialect Dialect
 	// ann tracks whether Postgres pgvector ANN semantic search is
 	// available for this process -- see EnableANN/ANNAvailable/
@@ -80,7 +80,8 @@ func New(ctx context.Context, driverName, dsn string) (*Repository, error) {
 		return nil, fmt.Errorf("DB ping (%s): %w", driverName, err)
 	}
 
-	repo := &Repository{db: db, dialect: NewDialect(driverName)}
+	dialect := NewDialect(driverName)
+	repo := &Repository{db: newBoundDB(db, dialect), dialect: dialect}
 	repo.applyDefaultPoolSettings()
 	// search/admin/crawl each open and migrate the same SQLite file
 	// independently at startup; file-level locking serializes their
@@ -116,7 +117,8 @@ func New(ctx context.Context, driverName, dsn string) (*Repository, error) {
 }
 
 func NewWithDB(db *sql.DB, driverName string) *Repository {
-	repo := &Repository{db: db, dialect: NewDialect(driverName)}
+	dialect := NewDialect(driverName)
+	repo := &Repository{db: newBoundDB(db, dialect), dialect: dialect}
 	repo.applyDefaultPoolSettings()
 	return repo
 }
@@ -454,7 +456,7 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 		// One-time: seeding only runs on an EMPTY table, so an already-seeded
 		// deployment would otherwise never get the thinking switch on the two
 		// shipped models. Keyed on the seed ids; only in the run that adds the column.
-		if _, err := r.db.ExecContext(ctx, r.ph(`UPDATE chat_models SET thinking_supported = %s, thinking_default = (id = %s) WHERE id IN (%s, %s)`, 1, 2, 3, 4),
+		if _, err := r.db.ExecContext(ctx, `UPDATE chat_models SET thinking_supported = ?, thinking_default = (id = ?) WHERE id IN (?, ?)`,
 			true, seedThinkingDefaultOnID, seedHereticID, seedHuihuiID); err != nil {
 			return fmt.Errorf("backfilling chat model thinking flags: %w", err)
 		}
@@ -462,7 +464,7 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 	if !addedContext {
 		return nil
 	}
-	backfill := r.ph(`UPDATE chat_models SET max_context_tokens = (SELECT max_context_tokens FROM chat_endpoint WHERE id = %s) WHERE max_context_tokens = 0 AND EXISTS (SELECT 1 FROM chat_endpoint WHERE id = %s AND max_context_tokens > 0)`, 1, 2)
+	backfill := `UPDATE chat_models SET max_context_tokens = (SELECT max_context_tokens FROM chat_endpoint WHERE id = ?) WHERE max_context_tokens = 0 AND EXISTS (SELECT 1 FROM chat_endpoint WHERE id = ? AND max_context_tokens > 0)`
 	if _, err := r.db.ExecContext(ctx, backfill, chatEndpointRowID, chatEndpointRowID); err != nil {
 		return fmt.Errorf("backfilling chat model context budgets: %w", err)
 	}
@@ -823,7 +825,7 @@ func (r *Repository) migrateLinkColumns(ctx context.Context) error {
 // saved before that column existed (defaults to empty) -- see
 // migrateDocumentAliasColumns. A no-op once every row has it.
 func (r *Repository) backfillDocumentAliasHosts(ctx context.Context) error {
-	rows, err := r.db.QueryContext(ctx, r.ph(`SELECT alias_url FROM document_aliases WHERE host = %s`, 1), "")
+	rows, err := r.db.QueryContext(ctx, `SELECT alias_url FROM document_aliases WHERE host = ?`, "")
 	if err != nil {
 		return fmt.Errorf("finding document_aliases rows needing a host backfill: %w", err)
 	}
@@ -841,7 +843,7 @@ func (r *Repository) backfillDocumentAliasHosts(ctx context.Context) error {
 		return err
 	}
 
-	updateSQL := r.ph(`UPDATE document_aliases SET host = %s WHERE alias_url = %s`, 1, 2)
+	updateSQL := `UPDATE document_aliases SET host = ? WHERE alias_url = ?`
 	for _, aliasURL := range pending {
 		if _, err := r.db.ExecContext(ctx, updateSQL, hostOf(aliasURL), aliasURL); err != nil {
 			return fmt.Errorf("backfilling host for alias %s: %w", aliasURL, err)
@@ -861,7 +863,7 @@ func (r *Repository) existingColumns(ctx context.Context, table string) (map[str
 		rows, err = r.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
 	} else {
 		rows, err = r.db.QueryContext(ctx,
-			r.ph(`SELECT column_name FROM information_schema.columns WHERE table_name = %s`, 1), table)
+			`SELECT column_name FROM information_schema.columns WHERE table_name = ?`, table)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("introspecting %s columns: %w", table, err)
@@ -895,7 +897,7 @@ func (r *Repository) existingColumns(ctx context.Context, table string) (map[str
 // (defaults to empty), so search/filtering and the overview charts see
 // every previously-indexed page too. A no-op once every row has it.
 func (r *Repository) backfillHost(ctx context.Context) error {
-	rows, err := r.db.QueryContext(ctx, r.ph(`SELECT id, url FROM documents WHERE host = %s`, 1), "")
+	rows, err := r.db.QueryContext(ctx, `SELECT id, url FROM documents WHERE host = ?`, "")
 	if err != nil {
 		return fmt.Errorf("finding rows needing a host backfill: %w", err)
 	}
@@ -914,7 +916,7 @@ func (r *Repository) backfillHost(ctx context.Context) error {
 		return err
 	}
 
-	updateSQL := r.ph(`UPDATE documents SET host = %s WHERE id = %s`, 1, 2)
+	updateSQL := `UPDATE documents SET host = ? WHERE id = ?`
 	for _, iu := range pending {
 		if _, err := r.db.ExecContext(ctx, updateSQL, hostOf(iu.url), iu.id); err != nil {
 			return fmt.Errorf("backfilling host for %s: %w", iu.id, err)
@@ -928,7 +930,7 @@ func (r *Repository) backfillHost(ctx context.Context) error {
 // needed) -- lets RunContentDedupJob find duplicates predating the
 // feature once enabled. A no-op once every row has one.
 func (r *Repository) backfillContentFingerprints(ctx context.Context) error {
-	rows, err := r.db.QueryContext(ctx, r.ph(`SELECT id, text FROM documents WHERE content_hash = %s`, 1), "")
+	rows, err := r.db.QueryContext(ctx, `SELECT id, text FROM documents WHERE content_hash = ?`, "")
 	if err != nil {
 		return fmt.Errorf("finding rows needing a content fingerprint backfill: %w", err)
 	}
@@ -947,7 +949,7 @@ func (r *Repository) backfillContentFingerprints(ctx context.Context) error {
 		return err
 	}
 
-	updateSQL := r.ph(`UPDATE documents SET content_hash = %s, simhash = %s WHERE id = %s`, 1, 2, 3)
+	updateSQL := `UPDATE documents SET content_hash = ?, simhash = ? WHERE id = ?`
 	for _, it := range pending {
 		contentHash := domain.ContentHash(it.text)
 		simhash := domain.EncodeSimHash64(domain.SimHash64(it.text))
@@ -971,7 +973,7 @@ func (r *Repository) backfillPageRank(ctx context.Context) error {
 		return nil
 	}
 	neutral := 1.0 / float64(totalDocs)
-	if _, err := r.db.ExecContext(ctx, r.ph(`UPDATE documents SET pagerank = %s WHERE pagerank = %s`, 1, 2), neutral, 0); err != nil {
+	if _, err := r.db.ExecContext(ctx, `UPDATE documents SET pagerank = ? WHERE pagerank = ?`, neutral, 0); err != nil {
 		return fmt.Errorf("backfilling pagerank: %w", err)
 	}
 	return nil
@@ -1049,7 +1051,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	var existingVersion int
 	var existingText string
 	var existingPageRank float64
-	selectSQL := r.ph(`SELECT version, text, pagerank FROM documents WHERE id = %s`, 1)
+	selectSQL := `SELECT version, text, pagerank FROM documents WHERE id = ?`
 	switch selectErr := tx.QueryRowContext(ctx, selectSQL, doc.ID).Scan(&existingVersion, &existingText, &existingPageRank); {
 	case selectErr == sql.ErrNoRows:
 		// New document: version stays 1, nothing to archive. Gives it a
@@ -1072,8 +1074,8 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 		version = existingVersion // unchanged content: not a new version
 		pagerank = existingPageRank
 	default:
-		archiveSQL := r.ph(`INSERT INTO document_versions (doc_id, version, title, text, doc_length, crawled_at)
-		                     SELECT id, version, title, text, doc_length, crawled_at FROM documents WHERE id = %s`, 1)
+		archiveSQL := `INSERT INTO document_versions (doc_id, version, title, text, doc_length, crawled_at)
+		                     SELECT id, version, title, text, doc_length, crawled_at FROM documents WHERE id = ?`
 		if _, err := tx.ExecContext(ctx, archiveSQL, doc.ID); err != nil {
 			return fmt.Errorf("archiving previous version: %w", err)
 		}
@@ -1092,11 +1094,11 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 		// subquery), not the direct operand of NOT IN, since MySQL rejects
 		// "LIMIT & IN/ALL/ANY/SOME subquery" used directly -- a derived
 		// table sidesteps that on every dialect.
-		pruneSQL := r.ph(`DELETE FROM document_versions WHERE doc_id = %s AND version NOT IN (
+		pruneSQL := `DELETE FROM document_versions WHERE doc_id = ? AND version NOT IN (
 		                     SELECT version FROM (
-		                       SELECT version FROM document_versions WHERE doc_id = %s ORDER BY version DESC LIMIT %s
+		                       SELECT version FROM document_versions WHERE doc_id = ? ORDER BY version DESC LIMIT ?
 		                     ) kept_versions
-		                   )`, 1, 2, 3)
+		                   )`
 		if _, err := tx.ExecContext(ctx, pruneSQL, doc.ID, doc.ID, keep); err != nil {
 			return fmt.Errorf("pruning old document versions: %w", err)
 		}
@@ -1127,7 +1129,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	// Always clears any postings from a prior save of this same doc.ID --
 	// needed even when indexVocabulary is now false, in case an earlier
 	// save (or a re-import with the toggle flipped) left rows behind.
-	if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM postings WHERE doc_id = %s`, 1), doc.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM postings WHERE doc_id = ?`, doc.ID); err != nil {
 		return fmt.Errorf("deleting old postings: %w", err)
 	}
 
@@ -1137,7 +1139,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM links WHERE from_id = %s`, 1), doc.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, doc.ID); err != nil {
 		return fmt.Errorf("deleting old links: %w", err)
 	}
 	seenLinks := make(map[string]bool)
@@ -1180,7 +1182,7 @@ func indexTokens(title, text string, titleWeight int) []string {
 // writePostings inserts one postings row per distinct token (with its
 // frequency) in saveDocumentInsertBatchSize batches. The caller has already
 // deleted the document's old postings in the same transaction.
-func (r *Repository) writePostings(ctx context.Context, tx *sql.Tx, docID string, tokens []string) error {
+func (r *Repository) writePostings(ctx context.Context, tx *boundTx, docID string, tokens []string) error {
 	counts := make(map[string]int)
 	for _, t := range tokens {
 		counts[t]++
@@ -1208,7 +1210,7 @@ func (r *Repository) writePostings(ctx context.Context, tx *sql.Tx, docID string
 // crawl saved after the tokenizer changed) are never returned.
 func (r *Repository) DocumentIDsNeedingReindex(ctx context.Context, afterID string, version, limit int) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx,
-		r.ph(`SELECT id FROM documents WHERE id > %s AND tokenizer_version < %s ORDER BY id LIMIT %s`, 1, 2, 3),
+		`SELECT id FROM documents WHERE id > ? AND tokenizer_version < ? ORDER BY id LIMIT ?`,
 		afterID, version, limit)
 	if err != nil {
 		return nil, fmt.Errorf("listing documents needing reindex: %w", err)
@@ -1233,7 +1235,7 @@ func (r *Repository) DocumentIDsNeedingReindex(ctx context.Context, afterID stri
 func (r *Repository) CountDocumentsBelowTokenizerVersion(ctx context.Context, version int) (int, error) {
 	var n int
 	err := r.db.QueryRowContext(ctx,
-		r.ph(`SELECT COUNT(*) FROM documents WHERE tokenizer_version < %s`, 1), version).Scan(&n)
+		`SELECT COUNT(*) FROM documents WHERE tokenizer_version < ?`, version).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("counting outdated documents: %w", err)
 	}
@@ -1265,8 +1267,8 @@ func (r *Repository) ReindexDocument(ctx context.Context, id string, titleWeight
 	var url, title, text sql.NullString
 	var indexVocabulary bool
 	var current int
-	selectSQL := r.ph(`SELECT url, title, text, index_vocabulary, tokenizer_version FROM documents WHERE id = %s`, 1) + r.dialect.RowLockSuffix()
-	switch selectErr := tx.QueryRowContext(ctx, selectSQL, id).Scan(&url, &title, &text, &indexVocabulary, &current); {
+	selectSQL := `SELECT url, title, text, index_vocabulary, tokenizer_version FROM documents WHERE id = ?`
+	switch selectErr := tx.QueryRowForUpdateContext(ctx, selectSQL, id).Scan(&url, &title, &text, &indexVocabulary, &current); {
 	case selectErr == sql.ErrNoRows:
 		return domain.Document{}, false, false, nil
 	case selectErr != nil:
@@ -1278,10 +1280,10 @@ func (r *Repository) ReindexDocument(ctx context.Context, id string, titleWeight
 	}
 
 	tokens := indexTokens(doc.Title, doc.Text, titleWeight)
-	if _, err := tx.ExecContext(ctx, r.ph(`UPDATE documents SET doc_length = %s, tokenizer_version = %s WHERE id = %s`, 1, 2, 3), len(tokens), version, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE documents SET doc_length = ?, tokenizer_version = ? WHERE id = ?`, len(tokens), version, id); err != nil {
 		return domain.Document{}, false, false, fmt.Errorf("updating document %s: %w", id, err)
 	}
-	if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM postings WHERE doc_id = %s`, 1), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM postings WHERE doc_id = ?`, id); err != nil {
 		return domain.Document{}, false, false, fmt.Errorf("deleting old postings of %s: %w", id, err)
 	}
 	if indexVocabulary {
@@ -1314,7 +1316,7 @@ func (r *Repository) saveDocumentEmbeddings(ctx context.Context, exec dbExecer, 
 	// equivalent statement bound to this transaction instead, reusing
 	// upsertStmt's already-resolved query text rather than passing a bare
 	// SQL string through exec.ExecContext the way this loop used to.
-	if tx, ok := exec.(*sql.Tx); ok {
+	if tx, ok := exec.(*boundTx); ok {
 		upsertStmt = tx.StmtContext(ctx, upsertStmt)
 	}
 	for provider, vec := range embeddings {
@@ -1329,15 +1331,11 @@ func (r *Repository) saveDocumentEmbeddings(ctx context.Context, exec dbExecer, 
 			setClauses := make([]string, shards)
 			args := make([]interface{}, 0, shards+1)
 			for shard := 0; shard < shards; shard++ {
-				setClauses[shard] = vectorColumnNameFor(provider, shard, shards) + " = %s::halfvec"
+				setClauses[shard] = vectorColumnNameFor(provider, shard, shards) + " = ?::halfvec"
 				args = append(args, formatPgVectorLiteral(vec[bounds[shard]:bounds[shard+1]]))
 			}
 			args = append(args, docID)
-			positions := make([]int, shards+1)
-			for i := range positions {
-				positions[i] = i + 1
-			}
-			vecSQL := r.ph(`UPDATE documents SET `+strings.Join(setClauses, ", ")+` WHERE id = %s`, positions...)
+			vecSQL := `UPDATE documents SET ` + strings.Join(setClauses, ", ") + ` WHERE id = ?`
 			if _, err := exec.ExecContext(ctx, vecSQL, args...); err != nil {
 				return fmt.Errorf("saving %s embedding vector: %w", provider, err)
 			}
@@ -1356,21 +1354,19 @@ const saveDocumentInsertBatchSize = 300
 // insertPostingsBatch runs one multi-row INSERT INTO postings covering
 // terms (a saveDocumentInsertBatchSize-sized or smaller chunk from
 // SaveDocument), looking each term's frequency up in counts.
-func (r *Repository) insertPostingsBatch(ctx context.Context, tx *sql.Tx, docID string, terms []string, counts map[string]int) error {
+func (r *Repository) insertPostingsBatch(ctx context.Context, tx *boundTx, docID string, terms []string, counts map[string]int) error {
 	if len(terms) == 0 {
 		return nil
 	}
 	var stmt strings.Builder
 	stmt.WriteString("INSERT INTO postings (term, doc_id, term_freq) VALUES ")
 	args := make([]interface{}, 0, len(terms)*3)
-	pos := 1
 	for i, term := range terms {
 		if i > 0 {
 			stmt.WriteString(", ")
 		}
-		stmt.WriteString("(" + r.placeholderList(3, pos) + ")")
+		stmt.WriteString("(?, ?, ?)")
 		args = append(args, term, docID, counts[term])
-		pos += 3
 	}
 	if _, err := tx.ExecContext(ctx, stmt.String(), args...); err != nil {
 		return fmt.Errorf("saving postings batch: %w", err)
@@ -1393,7 +1389,7 @@ func (r *Repository) insertPostingsBatch(ctx context.Context, tx *sql.Tx, docID 
 // ResolvePendingLinks already take/open one). SQLite/MySQL have no
 // equivalent knob worth adding, so this is a no-op for both -- LinkGraph
 // itself no longer needs this at all, since it's a plain indexed scan now.
-func (r *Repository) setPostgresResolutionWorkMem(ctx context.Context, tx *sql.Tx) error {
+func (r *Repository) setPostgresResolutionWorkMem(ctx context.Context, tx *boundTx) error {
 	if r.dialect.Name() != "postgres" {
 		return nil
 	}
@@ -1414,7 +1410,7 @@ func (r *Repository) setPostgresResolutionWorkMem(ctx context.Context, tx *sql.T
 // crawled/indexed (neither join matches) resolves to ” via the trailing
 // COALESCE fallback -- this table's usual NOT NULL DEFAULT ” sentinel for
 // "no value" -- and ResolvePendingLinks retries it later.
-func (r *Repository) insertLinksBatch(ctx context.Context, tx *sql.Tx, docID string, links []string) error {
+func (r *Repository) insertLinksBatch(ctx context.Context, tx *boundTx, docID string, links []string) error {
 	if len(links) == 0 {
 		return nil
 	}
@@ -1422,11 +1418,8 @@ func (r *Repository) insertLinksBatch(ctx context.Context, tx *sql.Tx, docID str
 		return err
 	}
 
-	pos := 1
-	docIDPlaceholder := r.dialect.Placeholder(pos)
 	args := make([]interface{}, 0, 1+len(links)*2)
 	args = append(args, docID)
-	pos++
 
 	var values strings.Builder
 	for i, link := range links {
@@ -1436,16 +1429,15 @@ func (r *Repository) insertLinksBatch(ctx context.Context, tx *sql.Tx, docID str
 		if i == 0 {
 			// Column aliases only need stating once -- every dialect names
 			// a UNION's derived-table columns after its first branch.
-			values.WriteString("SELECT " + r.dialect.Placeholder(pos) + " AS to_url, " + r.dialect.Placeholder(pos+1) + " AS to_host")
+			values.WriteString("SELECT ? AS to_url, ? AS to_host")
 		} else {
-			values.WriteString("SELECT " + r.placeholderList(2, pos))
+			values.WriteString("SELECT ?, ?")
 		}
 		args = append(args, link, hostOf(link))
-		pos += 2
 	}
 
 	query := `INSERT INTO links (from_id, to_url, to_host, to_id)
-	          SELECT ` + docIDPlaceholder + `, v.to_url, v.to_host, COALESCE(d.id, da.canonical_id, '')
+	          SELECT ?, v.to_url, v.to_host, COALESCE(d.id, da.canonical_id, '')
 	          FROM (` + values.String() + `) v
 	          LEFT JOIN documents d ON d.url = v.to_url
 	          LEFT JOIN document_aliases da ON da.alias_url = v.to_url`
@@ -1483,7 +1475,7 @@ const linkTargetResolveChunkSize = 300
 // full-table join. Shared by ResolvePendingLinks; a URL absent from the
 // returned map has no resolvable target yet (still uncrawled, and not a
 // known alias).
-func (r *Repository) resolveLinkTargets(ctx context.Context, tx *sql.Tx, urls []string) (map[string]string, error) {
+func (r *Repository) resolveLinkTargets(ctx context.Context, tx *boundTx, urls []string) (map[string]string, error) {
 	resolved := make(map[string]string, len(urls))
 	for start := 0; start < len(urls); start += linkTargetResolveChunkSize {
 		end := start + linkTargetResolveChunkSize
@@ -1503,7 +1495,7 @@ func (r *Repository) resolveLinkTargets(ctx context.Context, tx *sql.Tx, urls []
 // through to a second document_aliases.alias_url lookup (already its
 // primary key) -- the same documents-then-aliases priority LinkGraph's old
 // COALESCE(d.id, da.canonical_id) join gave.
-func (r *Repository) resolveLinkTargetsChunk(ctx context.Context, tx *sql.Tx, urls []string, resolved map[string]string) error {
+func (r *Repository) resolveLinkTargetsChunk(ctx context.Context, tx *boundTx, urls []string, resolved map[string]string) error {
 	if len(urls) == 0 {
 		return nil
 	}
@@ -1514,7 +1506,7 @@ func (r *Repository) resolveLinkTargetsChunk(ctx context.Context, tx *sql.Tx, ur
 		unresolved[u] = true
 	}
 
-	docQuery := `SELECT url, id FROM documents WHERE url IN (` + r.placeholderList(len(urls), 1) + `)`
+	docQuery := `SELECT url, id FROM documents WHERE url IN (` + bindMarks(len(urls)) + `)`
 	docRows, err := tx.QueryContext(ctx, docQuery, args...)
 	if err != nil {
 		return fmt.Errorf("resolving link targets via documents: %w", err)
@@ -1542,7 +1534,7 @@ func (r *Repository) resolveLinkTargetsChunk(ctx context.Context, tx *sql.Tx, ur
 		remaining = append(remaining, u)
 		remainingArgs = append(remainingArgs, u)
 	}
-	aliasQuery := `SELECT alias_url, canonical_id FROM document_aliases WHERE alias_url IN (` + r.placeholderList(len(remaining), 1) + `)`
+	aliasQuery := `SELECT alias_url, canonical_id FROM document_aliases WHERE alias_url IN (` + bindMarks(len(remaining)) + `)`
 	aliasRows, err := tx.QueryContext(ctx, aliasQuery, remainingArgs...)
 	if err != nil {
 		return fmt.Errorf("resolving link targets via document_aliases: %w", err)
@@ -1575,7 +1567,7 @@ func (r *Repository) ResolvePendingLinks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	selectSQL := r.ph(`SELECT from_id, to_url FROM links WHERE to_id = %s LIMIT %s`, 1, 2)
+	selectSQL := `SELECT from_id, to_url FROM links WHERE to_id = ? LIMIT ?`
 	rows, err := tx.QueryContext(ctx, selectSQL, "", pendingLinkResolveBatchSize)
 	if err != nil {
 		return 0, fmt.Errorf("selecting pending links: %w", err)
@@ -1611,7 +1603,7 @@ func (r *Repository) ResolvePendingLinks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	updateSQL := r.ph(`UPDATE links SET to_id = %s WHERE from_id = %s AND to_url = %s`, 1, 2, 3)
+	updateSQL := `UPDATE links SET to_id = ? WHERE from_id = ? AND to_url = ?`
 	updated := 0
 	for _, p := range pending {
 		toID, ok := resolved[p.toURL]
@@ -1633,7 +1625,7 @@ func (r *Repository) PostingsForTerm(ctx context.Context, term string, limit int
 	}
 
 	var docFreq int
-	dfQuery := r.ph(`SELECT COUNT(*) FROM postings WHERE term = %s`, 1)
+	dfQuery := `SELECT COUNT(*) FROM postings WHERE term = ?`
 	if err := r.db.QueryRowContext(ctx, dfQuery, term).Scan(&docFreq); err != nil {
 		return nil, fmt.Errorf("querying doc freq: %w", err)
 	}
@@ -1641,9 +1633,9 @@ func (r *Repository) PostingsForTerm(ctx context.Context, term string, limit int
 		return nil, nil
 	}
 
-	query := r.ph(`SELECT p.doc_id, p.term_freq, d.doc_length
+	query := `SELECT p.doc_id, p.term_freq, d.doc_length
 	               FROM postings p JOIN documents d ON d.id = p.doc_id
-	               WHERE p.term = %s ORDER BY p.term_freq DESC LIMIT %s`, 1, 2)
+	               WHERE p.term = ? ORDER BY p.term_freq DESC LIMIT ?`
 	rows, err := r.db.QueryContext(ctx, query, term, limit)
 	if err != nil {
 		return nil, fmt.Errorf("querying postings: %w", err)
@@ -1679,7 +1671,7 @@ func (r *Repository) PostingsForTerms(ctx context.Context, terms []string) (map[
 	}
 	query := `SELECT p.term, p.doc_id, p.term_freq, d.doc_length
 	          FROM postings p JOIN documents d ON d.id = p.doc_id
-	          WHERE p.term IN (` + r.placeholderList(len(terms), 1) + `)`
+	          WHERE p.term IN (` + bindMarks(len(terms)) + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying postings: %w", err)
@@ -1793,16 +1785,16 @@ func (r *Repository) VocabularyStats(ctx context.Context, limit, offset int, sea
 	var query string
 	var args []interface{}
 	if search == "" {
-		query = r.ph(fmt.Sprintf(`SELECT term, COUNT(*) AS doc_freq, SUM(term_freq) AS total_freq
-		               FROM postings GROUP BY term ORDER BY %s %s, term ASC LIMIT %%s OFFSET %%s`, orderCol, dir), 1, 2)
+		query = fmt.Sprintf(`SELECT term, COUNT(*) AS doc_freq, SUM(term_freq) AS total_freq
+		               FROM postings GROUP BY term ORDER BY %s %s, term ASC LIMIT ? OFFSET ?`, orderCol, dir)
 		args = []interface{}{limit, offset}
 	} else {
 		like := "%" + search + "%"
-		if err := r.db.QueryRowContext(ctx, r.ph(`SELECT COUNT(DISTINCT term) FROM postings WHERE term LIKE %s`, 1), like).Scan(&matched); err != nil {
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT term) FROM postings WHERE term LIKE ?`, like).Scan(&matched); err != nil {
 			return 0, 0, nil, fmt.Errorf("counting matching terms: %w", err)
 		}
-		query = r.ph(fmt.Sprintf(`SELECT term, COUNT(*) AS doc_freq, SUM(term_freq) AS total_freq
-		               FROM postings WHERE term LIKE %%s GROUP BY term ORDER BY %s %s, term ASC LIMIT %%s OFFSET %%s`, orderCol, dir), 1, 2, 3)
+		query = fmt.Sprintf(`SELECT term, COUNT(*) AS doc_freq, SUM(term_freq) AS total_freq
+		               FROM postings WHERE term LIKE ? GROUP BY term ORDER BY %s %s, term ASC LIMIT ? OFFSET ?`, orderCol, dir)
 		args = []interface{}{like, limit, offset}
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -1884,7 +1876,7 @@ func (r *Repository) EmbeddingsForDocs(ctx context.Context, ids []string, provid
 	}
 	query := `SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
 	          FROM document_embeddings de JOIN documents d ON d.id = de.doc_id
-	          WHERE de.provider = ` + r.dialect.Placeholder(1) + ` AND de.doc_id IN (` + r.placeholderList(len(ids), 2) + `)`
+	          WHERE de.provider = ?` + ` AND de.doc_id IN (` + bindMarks(len(ids)) + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying embeddings for docs: %w", err)
@@ -1902,9 +1894,9 @@ func (r *Repository) SampleEmbeddings(ctx context.Context, limit int, provider s
 	if limit <= 0 {
 		return map[string]domain.EmbeddedVector{}, nil
 	}
-	query := r.ph(`SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
+	query := `SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
 	               FROM document_embeddings de JOIN documents d ON d.id = de.doc_id
-	               WHERE de.provider = %s ORDER BY de.doc_id LIMIT %s`, 1, 2)
+	               WHERE de.provider = ? ORDER BY de.doc_id LIMIT ?`
 	rows, err := r.db.QueryContext(ctx, query, provider, limit)
 	if err != nil {
 		return nil, fmt.Errorf("sampling embeddings: %w", err)
@@ -1925,7 +1917,7 @@ func (r *Repository) DocumentsByIDs(ctx context.Context, ids []string) (map[stri
 	for i, id := range ids {
 		args[i] = id
 	}
-	query := `SELECT id, url, title, text, crawled_at FROM documents WHERE id IN (` + r.placeholderList(len(ids), 1) + `)`
+	query := `SELECT id, url, title, text, crawled_at FROM documents WHERE id IN (` + bindMarks(len(ids)) + `)`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("querying documents: %w", err)
@@ -1957,7 +1949,7 @@ func (r *Repository) DocumentsByIDsSortedByCrawledAt(ctx context.Context, ids []
 	for i, id := range ids {
 		args[i] = id
 	}
-	query := `SELECT id, url, title, text, crawled_at FROM documents WHERE id IN (` + r.placeholderList(len(ids), 1) +
+	query := `SELECT id, url, title, text, crawled_at FROM documents WHERE id IN (` + bindMarks(len(ids)) +
 		`) ORDER BY crawled_at DESC, id ASC`
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1987,18 +1979,16 @@ const maxDocumentIDsByHost = 5000
 
 // hostMatchConditions builds "column = ? OR column LIKE ?" clauses (one
 // per host, ORed) for exact-or-subdomain matching, mirroring domain.
-// ParsedQuery.SiteAllowed's rule. startPos is the first placeholder
-// position to use; nextPos is where the caller's next placeholder starts.
-func (r *Repository) hostMatchConditions(column string, hosts []string, startPos int) (conditions []string, args []interface{}, nextPos int) {
+// ParsedQuery.SiteAllowed's rule. column is always a fixed identifier
+// chosen by the caller, never user input.
+func hostMatchConditions(column string, hosts []string) (conditions []string, args []interface{}) {
 	conditions = make([]string, 0, len(hosts))
 	args = make([]interface{}, 0, len(hosts)*2)
-	pos := startPos
 	for _, h := range hosts {
-		conditions = append(conditions, fmt.Sprintf("(%s = %s OR %s LIKE %s)", column, r.dialect.Placeholder(pos), column, r.dialect.Placeholder(pos+1)))
+		conditions = append(conditions, "("+column+" = ? OR "+column+" LIKE ?)")
 		args = append(args, h, "%."+h)
-		pos += 2
 	}
-	return conditions, args, pos
+	return conditions, args
 }
 
 // DocumentIDsByHost returns IDs of documents whose host exactly matches
@@ -2009,9 +1999,9 @@ func (r *Repository) DocumentIDsByHost(ctx context.Context, hosts []string) ([]s
 	if len(hosts) == 0 {
 		return nil, nil
 	}
-	conditions, args, pos := r.hostMatchConditions("host", hosts, 1)
+	conditions, args := hostMatchConditions("host", hosts)
 	query := `SELECT id FROM documents WHERE ` + strings.Join(conditions, " OR ") +
-		r.ph(` LIMIT %s`, pos)
+		` LIMIT ?`
 	args = append(args, maxDocumentIDsByHost)
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -2036,9 +2026,9 @@ func (r *Repository) DocumentIDsByHost(ctx context.Context, hosts []string) ([]s
 		return nil, err
 	}
 
-	aliasConditions, aliasArgs, aliasPos := r.hostMatchConditions("host", hosts, 1)
+	aliasConditions, aliasArgs := hostMatchConditions("host", hosts)
 	aliasQuery := `SELECT DISTINCT canonical_id FROM document_aliases WHERE ` + strings.Join(aliasConditions, " OR ") +
-		r.ph(` LIMIT %s`, aliasPos)
+		` LIMIT ?`
 	aliasArgs = append(aliasArgs, maxDocumentIDsByHost)
 	aliasRows, err := r.db.QueryContext(ctx, aliasQuery, aliasArgs...)
 	if err != nil {
@@ -2066,10 +2056,10 @@ func (r *Repository) ResolveAliasHosts(ctx context.Context, hosts []string) ([]s
 	if len(hosts) == 0 {
 		return nil, nil
 	}
-	conditions, args, pos := r.hostMatchConditions("da.host", hosts, 1)
+	conditions, args := hostMatchConditions("da.host", hosts)
 	query := `SELECT DISTINCT d.host FROM document_aliases da ` +
 		`JOIN documents d ON d.id = da.canonical_id WHERE ` + strings.Join(conditions, " OR ") +
-		r.ph(` LIMIT %s`, pos)
+		` LIMIT ?`
 	args = append(args, maxDocumentIDsByHost)
 
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -2114,7 +2104,7 @@ func (r *Repository) AllDocumentIDs(ctx context.Context) ([]string, error) {
 // resume an interrupted run from its last checkpoint rather than walking
 // the whole corpus again.
 func (r *Repository) DocumentIDsAfter(ctx context.Context, afterID string) ([]string, error) {
-	rows, err := r.db.QueryContext(ctx, r.ph(`SELECT id FROM documents WHERE id > %s ORDER BY id`, 1), afterID)
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM documents WHERE id > ? ORDER BY id`, afterID)
 	if err != nil {
 		return nil, fmt.Errorf("querying document ids after %q: %w", afterID, err)
 	}
@@ -2162,7 +2152,7 @@ func (r *Repository) DeleteDocument(ctx context.Context, docID string) error {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, r.ph(`DELETE FROM documents WHERE id = %s`, 1), docID)
+	res, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, docID)
 	if err != nil {
 		return fmt.Errorf("deleting document (%s): %w", docID, err)
 	}
@@ -2175,12 +2165,12 @@ func (r *Repository) DeleteDocument(ctx context.Context, docID string) error {
 	}
 
 	for _, table := range []string{"postings", "document_versions"} {
-		stmt := r.ph(`DELETE FROM `+table+` WHERE doc_id = %s`, 1)
+		stmt := `DELETE FROM ` + table + ` WHERE doc_id = ?`
 		if _, err := tx.ExecContext(ctx, stmt, docID); err != nil {
 			return fmt.Errorf("deleting %s for %s: %w", table, docID, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM links WHERE from_id = %s`, 1), docID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, docID); err != nil {
 		return fmt.Errorf("deleting links for %s: %w", docID, err)
 	}
 
@@ -2237,8 +2227,8 @@ func (r *Repository) MergeDocuments(ctx context.Context, canonicalID string, los
 	defer tx.Rollback()
 
 	now := time.Now().UTC().Format(crawledAtLayout)
-	selectSQL := r.ph(`SELECT url FROM documents WHERE id = %s`, 1)
-	repointSQL := r.ph(`UPDATE document_aliases SET canonical_id = %s WHERE canonical_id = %s`, 1, 2)
+	selectSQL := `SELECT url FROM documents WHERE id = ?`
+	repointSQL := `UPDATE document_aliases SET canonical_id = ? WHERE canonical_id = ?`
 
 	for _, loserID := range loserIDs {
 		if loserID == canonicalID {
@@ -2259,15 +2249,15 @@ func (r *Repository) MergeDocuments(ctx context.Context, canonicalID string, los
 			return fmt.Errorf("recording alias for %s: %w", loserID, err)
 		}
 		for _, table := range []string{"postings", "document_versions", "document_embeddings"} {
-			stmt := r.ph(`DELETE FROM `+table+` WHERE doc_id = %s`, 1)
+			stmt := `DELETE FROM ` + table + ` WHERE doc_id = ?`
 			if _, err := tx.ExecContext(ctx, stmt, loserID); err != nil {
 				return fmt.Errorf("deleting %s for %s: %w", table, loserID, err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM links WHERE from_id = %s`, 1), loserID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, loserID); err != nil {
 			return fmt.Errorf("deleting links for %s: %w", loserID, err)
 		}
-		if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM documents WHERE id = %s`, 1), loserID); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, loserID); err != nil {
 			return fmt.Errorf("deleting document %s: %w", loserID, err)
 		}
 	}
@@ -2281,7 +2271,7 @@ func (r *Repository) MergeDocuments(ctx context.Context, canonicalID string, los
 // exactly what let two independent RunContentDedupJob calls interleave in
 // production (see ports.ContentDedupRepository's doc comment).
 func (r *Repository) TryAcquireContentDedupLock(ctx context.Context) (bool, error) {
-	updateSQL := r.ph(`UPDATE content_dedup_lock SET in_progress = %s WHERE id = 1 AND in_progress = %s`, 1, 2)
+	updateSQL := `UPDATE content_dedup_lock SET in_progress = ? WHERE id = 1 AND in_progress = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, true, false)
 	if err != nil {
 		return false, fmt.Errorf("acquiring content dedup lock: %w", err)
@@ -2298,7 +2288,7 @@ func (r *Repository) TryAcquireContentDedupLock(ctx context.Context) (bool, erro
 // failed acquire), since setting an already-false flag to false again is a
 // no-op.
 func (r *Repository) ReleaseContentDedupLock(ctx context.Context) error {
-	updateSQL := r.ph(`UPDATE content_dedup_lock SET in_progress = %s WHERE id = 1`, 1)
+	updateSQL := `UPDATE content_dedup_lock SET in_progress = ? WHERE id = 1`
 	if _, err := r.db.ExecContext(ctx, updateSQL, false); err != nil {
 		return fmt.Errorf("releasing content dedup lock: %w", err)
 	}
@@ -2326,7 +2316,7 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 		return nil, 0, nil
 	}
 
-	idsSQL := r.ph(`SELECT DISTINCT canonical_id FROM document_aliases ORDER BY canonical_id LIMIT %s OFFSET %s`, 1, 2)
+	idsSQL := `SELECT DISTINCT canonical_id FROM document_aliases ORDER BY canonical_id LIMIT ? OFFSET ?`
 	idRows, err := r.db.QueryContext(ctx, idsSQL, limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing alias group canonical ids: %w", err)
@@ -2348,14 +2338,12 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 		return nil, total, nil
 	}
 
-	placeholders := make([]string, len(canonicalIDs))
 	args := make([]interface{}, len(canonicalIDs))
 	for i, id := range canonicalIDs {
-		placeholders[i] = r.dialect.Placeholder(i + 1)
 		args[i] = id
 	}
 	aliasSQL := `SELECT canonical_id, alias_url, reason FROM document_aliases WHERE canonical_id IN (` +
-		strings.Join(placeholders, ",") + `) ORDER BY canonical_id, alias_url`
+		bindMarks(len(canonicalIDs)) + `) ORDER BY canonical_id, alias_url`
 	aliasRows, err := r.db.QueryContext(ctx, aliasSQL, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing aliases for groups: %w", err)
@@ -2374,12 +2362,7 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 		return nil, 0, err
 	}
 
-	urlPlaceholders := make([]string, len(canonicalIDs))
-	for i, id := range canonicalIDs {
-		urlPlaceholders[i] = r.dialect.Placeholder(i + 1)
-		args[i] = id
-	}
-	urlSQL := `SELECT id, url FROM documents WHERE id IN (` + strings.Join(urlPlaceholders, ",") + `)`
+	urlSQL := `SELECT id, url FROM documents WHERE id IN (` + bindMarks(len(canonicalIDs)) + `)`
 	urlRows, err := r.db.QueryContext(ctx, urlSQL, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("looking up canonical document URLs: %w", err)
@@ -2418,14 +2401,28 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 // building each statement by concatenation carries no injection risk, the
 // same reasoning TableRowCounts already relies on.
 var (
+	// crawl_jobs rows are deliberately NOT here: a crawl job is history (and,
+	// while queued/running, live state the crawl server owns), not indexed
+	// content. Its crawl_job_pages log is cleared, because it is the
+	// per-page record of what was fetched into content that is now gone.
 	contentTables = []string{
 		"postings", "document_versions", "document_embeddings", "links",
-		"documents", "document_aliases", "crawl_job_pages", "crawl_jobs",
+		"documents", "document_aliases", "crawl_job_pages",
+	}
+	// contentDerivedSettingKeys are runtime-status rows in app_settings that
+	// describe the content ClearContent just deleted: last-run stats and
+	// resume checkpoints (embedding_recompute_status carries a LastDocID
+	// that would make a later resume skip documents re-added after a clear).
+	// Configuration keys (tuning, operational, overrides, ...) stay.
+	contentDerivedSettingKeys = []string{
+		ports.SettingsKeyPageRankStatus, ports.SettingsKeyEmbeddingRecomputeStatus,
+		ports.SettingsKeyContentDedupStatus, ports.SettingsKeySearchReindexStatus,
+		ports.SettingsKeySearchReindexCancel,
 	}
 	settingsTables = []string{"app_settings", "chat_endpoint", "chat_vision_settings", "gpu_mode_settings", "embedding_http_endpoints", "scheduled_crawls"}
 )
 
-func deleteAllRows(ctx context.Context, tx *sql.Tx, tables []string) error {
+func deleteAllRows(ctx context.Context, tx *boundTx, tables []string) error {
 	for _, table := range tables {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return fmt.Errorf("clearing %s: %w", table, err)
@@ -2435,8 +2432,11 @@ func deleteAllRows(ctx context.Context, tx *sql.Tx, tables []string) error {
 }
 
 // ClearContent permanently deletes every crawled document and everything
-// derived from it, plus every crawl job -- see ports.AdminRepository's own
-// doc comment. Every settings table is left untouched.
+// derived from it (postings, links, versions, embeddings, aliases, the
+// per-page crawl logs, finished document-upload jobs) and the runtime-status
+// rows that describe that content. Crawl jobs, queued/running upload jobs,
+// schedules and every configuration row are left untouched -- see
+// ports.AdminRepository's own doc comment.
 func (r *Repository) ClearContent(ctx context.Context) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2445,6 +2445,19 @@ func (r *Repository) ClearContent(ctx context.Context) error {
 	defer tx.Rollback()
 	if err := deleteAllRows(ctx, tx, contentTables); err != nil {
 		return err
+	}
+	// Uploaded-document jobs keep the uploaded bytes and a doc_id pointing at
+	// the now-deleted document: drop the finished ones, keep queued/running.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM document_jobs WHERE status IN (?, ?)`,
+		string(domain.DocumentJobDone), string(domain.DocumentJobFailed)); err != nil {
+		return fmt.Errorf("clearing finished document jobs: %w", err)
+	}
+	args := make([]any, len(contentDerivedSettingKeys))
+	for i, k := range contentDerivedSettingKeys {
+		args[i] = k
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_settings WHERE setting_key IN (?, ?, ?, ?, ?)`, args...); err != nil {
+		return fmt.Errorf("clearing content status settings: %w", err)
 	}
 	return tx.Commit()
 }
@@ -2483,7 +2496,7 @@ func (r *Repository) HostsIndexed(ctx context.Context, hosts []string) (map[stri
 	if len(hosts) > maxHostsIndexedBatch {
 		hosts = hosts[:maxHostsIndexedBatch]
 	}
-	conditions, args, _ := r.hostMatchConditions("host", hosts, 1)
+	conditions, args := hostMatchConditions("host", hosts)
 	query := `SELECT DISTINCT host FROM documents WHERE ` + strings.Join(conditions, " OR ")
 	rows, err := r.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -2517,12 +2530,12 @@ func (r *Repository) ListDocuments(ctx context.Context, limit int, host string) 
 	var query string
 	var args []interface{}
 	if host != "" {
-		query = r.ph(`SELECT id, url, host, title, doc_length, version, crawled_at, pagerank
-		               FROM documents WHERE host = %s ORDER BY id LIMIT %s`, 1, 2)
+		query = `SELECT id, url, host, title, doc_length, version, crawled_at, pagerank
+		               FROM documents WHERE host = ? ORDER BY id LIMIT ?`
 		args = []interface{}{host, limit}
 	} else {
-		query = r.ph(`SELECT id, url, host, title, doc_length, version, crawled_at, pagerank
-		               FROM documents ORDER BY id LIMIT %s`, 1)
+		query = `SELECT id, url, host, title, doc_length, version, crawled_at, pagerank
+		               FROM documents ORDER BY id LIMIT ?`
 		args = []interface{}{limit}
 	}
 	rows, err := r.db.QueryContext(ctx, query, args...)
@@ -2570,12 +2583,12 @@ func (r *Repository) attachLinkStats(ctx context.Context, docs []domain.IndexedD
 		byURL[docs[i].URL] = &docs[i]
 	}
 
-	outQuery := fmt.Sprintf(`SELECT l.from_id,
+	outQuery := `SELECT l.from_id,
 	                          SUM(CASE WHEN l.to_host = d.host THEN 1 ELSE 0 END),
 	                          SUM(CASE WHEN l.to_host != d.host THEN 1 ELSE 0 END)
 	                          FROM links l JOIN documents d ON d.id = l.from_id
-	                          WHERE l.from_id IN (%s)
-	                          GROUP BY l.from_id`, r.placeholderList(len(ids), 1))
+	                          WHERE l.from_id IN (` + bindMarks(len(ids)) + `)
+	                          GROUP BY l.from_id`
 	outRows, err := r.db.QueryContext(ctx, outQuery, ids...)
 	if err != nil {
 		return fmt.Errorf("querying outbound link counts: %w", err)
@@ -2596,9 +2609,8 @@ func (r *Repository) attachLinkStats(ctx context.Context, docs []domain.IndexedD
 		return err
 	}
 
-	backlinkQuery := fmt.Sprintf(`SELECT to_url, COUNT(DISTINCT from_id)
-	                               FROM links WHERE to_url IN (%s) GROUP BY to_url`,
-		r.placeholderList(len(urls), 1))
+	backlinkQuery := `SELECT to_url, COUNT(DISTINCT from_id)
+	                               FROM links WHERE to_url IN (` + bindMarks(len(urls)) + `) GROUP BY to_url`
 	backlinkRows, err := r.db.QueryContext(ctx, backlinkQuery, urls...)
 	if err != nil {
 		return fmt.Errorf("querying backlink counts: %w", err)
@@ -2630,7 +2642,7 @@ func (r *Repository) attachLinkStats(ctx context.Context, docs []domain.IndexedD
 // Self-loops are defensively filtered even though SaveDocument already
 // skips them, since two distinct source URLs could resolve to one ID.
 func (r *Repository) LinkGraph(ctx context.Context) (map[string][]string, error) {
-	query := r.ph(`SELECT from_id, to_id FROM links WHERE to_id != %s`, 1)
+	query := `SELECT from_id, to_id FROM links WHERE to_id != ?`
 	rows, err := r.db.QueryContext(ctx, query, "")
 	if err != nil {
 		return nil, fmt.Errorf("querying link graph: %w", err)
@@ -2690,7 +2702,7 @@ func (r *Repository) UpdatePageRanks(ctx context.Context, scores map[string]floa
 
 // updatePageRankBatch runs one UPDATE documents SET pagerank = CASE id
 // WHEN ... THEN ... END WHERE id IN (...) statement for the given ids.
-func (r *Repository) updatePageRankBatch(ctx context.Context, tx *sql.Tx, ids []string, scores map[string]float64) error {
+func (r *Repository) updatePageRankBatch(ctx context.Context, tx *boundTx, ids []string, scores map[string]float64) error {
 	// thenCast: Postgres infers a CASE expression's result type from its
 	// THEN branches, and with every WHEN/THEN pair sent as an untyped
 	// extended-protocol parameter, it resolves the whole CASE to text
@@ -2700,21 +2712,19 @@ func (r *Repository) updatePageRankBatch(ctx context.Context, tx *sql.Tx, ids []
 	// explicit cast on each THEN parameter settles the type unambiguously.
 	// SQLite (dynamically typed) and MySQL (which infers numeric literals
 	// fine here) need no such cast.
-	thenCast := "%s"
+	thenExpr := "?"
 	if r.dialect.Name() == "postgres" {
-		thenCast = "CAST(%s AS DOUBLE PRECISION)"
+		thenExpr = "CAST(? AS DOUBLE PRECISION)"
 	}
 
 	var stmt strings.Builder
 	stmt.WriteString("UPDATE documents SET pagerank = CASE id ")
 	args := make([]interface{}, 0, len(ids)*3)
-	pos := 1
 	for _, id := range ids {
-		stmt.WriteString("WHEN " + r.dialect.Placeholder(pos) + " THEN " + fmt.Sprintf(thenCast, r.dialect.Placeholder(pos+1)) + " ")
+		stmt.WriteString("WHEN ? THEN " + thenExpr + " ")
 		args = append(args, id, scores[id])
-		pos += 2
 	}
-	stmt.WriteString("END WHERE id IN (" + r.placeholderList(len(ids), pos) + ")")
+	stmt.WriteString("END WHERE id IN (" + bindMarks(len(ids)) + ")")
 	for _, id := range ids {
 		args = append(args, id)
 	}
@@ -2724,24 +2734,13 @@ func (r *Repository) updatePageRankBatch(ctx context.Context, tx *sql.Tx, ids []
 	return nil
 }
 
-// placeholderList builds n comma-separated placeholders starting at
-// startPos (e.g. "?, ?, ?" for sqlite/mysql, "$1, $2, $3" for postgres)
-// for an IN (...) clause of variable width.
-func (r *Repository) placeholderList(n, startPos int) string {
-	parts := make([]string, n)
-	for i := 0; i < n; i++ {
-		parts[i] = r.dialect.Placeholder(startPos + i)
-	}
-	return strings.Join(parts, ", ")
-}
-
 // SearchDomains finds distinct crawled domains whose hostname contains q,
 // most-documents-first, capped at limit (or every domain if q is empty).
 // The admin Documents page then matches q as a regex client-side against
 // this batch, since a substring LIKE can't express what a regex can.
 func (r *Repository) SearchDomains(ctx context.Context, q string, limit int) ([]domain.DomainSummary, error) {
-	query := r.ph(`SELECT host, COUNT(*) AS cnt FROM documents
-	               WHERE host LIKE %s GROUP BY host ORDER BY cnt DESC, host ASC LIMIT %s`, 1, 2)
+	query := `SELECT host, COUNT(*) AS cnt FROM documents
+	               WHERE host LIKE ? GROUP BY host ORDER BY cnt DESC, host ASC LIMIT ?`
 	rows, err := r.db.QueryContext(ctx, query, "%"+q+"%", limit)
 	if err != nil {
 		return nil, fmt.Errorf("searching domains: %w", err)
@@ -2763,8 +2762,8 @@ func (r *Repository) SearchDomains(ctx context.Context, q string, limit int) ([]
 // recent first (the current content lives in ListDocuments/DocumentsByIDs,
 // not here).
 func (r *Repository) DocumentVersions(ctx context.Context, docID string) ([]domain.DocumentVersion, error) {
-	query := r.ph(`SELECT version, title, doc_length, crawled_at FROM document_versions
-	               WHERE doc_id = %s ORDER BY version DESC`, 1)
+	query := `SELECT version, title, doc_length, crawled_at FROM document_versions
+	               WHERE doc_id = ? ORDER BY version DESC`
 	rows, err := r.db.QueryContext(ctx, query, docID)
 	if err != nil {
 		return nil, fmt.Errorf("querying document versions: %w", err)
@@ -2790,8 +2789,8 @@ func (r *Repository) DocumentVersions(ctx context.Context, docID string) ([]doma
 func (r *Repository) DocumentsOverview(ctx context.Context, topDomains int) (domain.DocumentsOverview, error) {
 	var overview domain.DocumentsOverview
 
-	topQuery := r.ph(`SELECT host, COUNT(*) AS cnt FROM documents
-	                   GROUP BY host ORDER BY cnt DESC, host ASC LIMIT %s`, 1)
+	topQuery := `SELECT host, COUNT(*) AS cnt FROM documents
+	                   GROUP BY host ORDER BY cnt DESC, host ASC LIMIT ?`
 	rows, err := r.db.QueryContext(ctx, topQuery, topDomains)
 	if err != nil {
 		return overview, fmt.Errorf("querying top domains: %w", err)
@@ -2892,13 +2891,13 @@ func (r *Repository) countDocumentsCrawled(ctx context.Context, since, until str
 	var args []interface{}
 	switch {
 	case since != "" && until != "":
-		query = r.ph(`SELECT COUNT(*) FROM documents WHERE crawled_at >= %s AND crawled_at < %s`, 1, 2)
+		query = `SELECT COUNT(*) FROM documents WHERE crawled_at >= ? AND crawled_at < ?`
 		args = []interface{}{since, until}
 	case since != "":
-		query = r.ph(`SELECT COUNT(*) FROM documents WHERE crawled_at >= %s`, 1)
+		query = `SELECT COUNT(*) FROM documents WHERE crawled_at >= ?`
 		args = []interface{}{since}
 	default:
-		query = r.ph(`SELECT COUNT(*) FROM documents WHERE crawled_at < %s`, 1)
+		query = `SELECT COUNT(*) FROM documents WHERE crawled_at < ?`
 		args = []interface{}{until}
 	}
 	var n int
@@ -2924,7 +2923,7 @@ func (r *Repository) SaveSetting(ctx context.Context, key, value string) error {
 // saved to -- so callers fall back to their hardcoded default rather than
 // treating that as a failure.
 func (r *Repository) GetSetting(ctx context.Context, key string) (value string, found bool, err error) {
-	query := r.ph(`SELECT value FROM app_settings WHERE setting_key = %s`, 1)
+	query := `SELECT value FROM app_settings WHERE setting_key = ?`
 	err = r.db.QueryRowContext(ctx, query, key).Scan(&value)
 	if err == sql.ErrNoRows {
 		return "", false, nil
@@ -2968,9 +2967,8 @@ func (r *Repository) CreateScheduledCrawl(ctx context.Context, s domain.Schedule
 	if err != nil {
 		return err
 	}
-	insertSQL := r.ph(`INSERT INTO scheduled_crawls (`+scheduledCrawlColumns+`)
-	                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
-		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29)
+	insertSQL := `INSERT INTO scheduled_crawls (` + scheduledCrawlColumns + `)
+	                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = r.db.ExecContext(ctx, insertSQL,
 		s.ID, string(seedJSON), s.MaxPages, s.RespectRobots, s.UserAgent,
 		s.Cookie, s.BasicAuthUser, s.BasicAuthPass,
@@ -2990,7 +2988,7 @@ func (r *Repository) CreateScheduledCrawl(ctx context.Context, s domain.Schedule
 // ports.ErrScheduledCrawlNotFound if none exists -- backs the admin
 // schedule-detail/edit subpage's initial load.
 func (r *Repository) GetScheduledCrawl(ctx context.Context, id string) (domain.ScheduledCrawl, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls WHERE id = %s`, 1), id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls WHERE id = ?`, id)
 	s, err := scanScheduledCrawl(row)
 	if err == sql.ErrNoRows {
 		return domain.ScheduledCrawl{}, ports.ErrScheduledCrawlNotFound
@@ -3030,15 +3028,15 @@ func (r *Repository) UpdateScheduledCrawl(ctx context.Context, s domain.Schedule
 	if err != nil {
 		return err
 	}
-	updateSQL := r.ph(`UPDATE scheduled_crawls SET
-	                      seed_urls = %s, max_pages = %s, respect_robots = %s, user_agent = %s,
-	                      cookie = %s, basic_auth_user = %s, basic_auth_pass = %s,
-	                      link_scope = %s, allowed_domains = %s, blocked_domains = %s, follow_indexed_domains = %s,
-	                      use_sitemap = %s, fetch_timeout_seconds = %s,
-	                      min_text_length = %s, crawl_delay_ms = %s, max_response_kb = %s,
-	                      prioritize_unindexed = %s, recurring = %s, interval_minutes = %s, max_runs = %s,
-	                      renderer = %s, enabled = %s, next_run_at = %s
-	                    WHERE id = %s`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24)
+	updateSQL := `UPDATE scheduled_crawls SET
+	                      seed_urls = ?, max_pages = ?, respect_robots = ?, user_agent = ?,
+	                      cookie = ?, basic_auth_user = ?, basic_auth_pass = ?,
+	                      link_scope = ?, allowed_domains = ?, blocked_domains = ?, follow_indexed_domains = ?,
+	                      use_sitemap = ?, fetch_timeout_seconds = ?,
+	                      min_text_length = ?, crawl_delay_ms = ?, max_response_kb = ?,
+	                      prioritize_unindexed = ?, recurring = ?, interval_minutes = ?, max_runs = ?,
+	                      renderer = ?, enabled = ?, next_run_at = ?
+	                    WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL,
 		string(seedJSON), s.MaxPages, s.RespectRobots, s.UserAgent,
 		s.Cookie, s.BasicAuthUser, s.BasicAuthPass,
@@ -3055,7 +3053,7 @@ func (r *Repository) UpdateScheduledCrawl(ctx context.Context, s domain.Schedule
 }
 
 func (r *Repository) DeleteScheduledCrawl(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM scheduled_crawls WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM scheduled_crawls WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting scheduled crawl (%s): %w", id, err)
 	}
@@ -3082,8 +3080,8 @@ func requireRowsAffected(res sql.Result, id string, notFound error) error {
 // whose next_run_at is at or before now, soonest-due first -- in_progress
 // = false excludes an entry whose previously-triggered run hasn't finished.
 func (r *Repository) DueScheduledCrawls(ctx context.Context, now time.Time) ([]domain.ScheduledCrawl, error) {
-	query := r.ph(`SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls
-	               WHERE enabled = %s AND in_progress = %s AND next_run_at <= %s ORDER BY next_run_at ASC`, 1, 2, 3)
+	query := `SELECT ` + scheduledCrawlColumns + ` FROM scheduled_crawls
+	               WHERE enabled = ? AND in_progress = ? AND next_run_at <= ? ORDER BY next_run_at ASC`
 	rows, err := r.db.QueryContext(ctx, query, true, false, now.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying due scheduled crawls: %w", err)
@@ -3108,7 +3106,7 @@ func (r *Repository) DueScheduledCrawls(ctx context.Context, now time.Time) ([]d
 // toggle) and inProgress (what blocks double-triggering) are deliberately
 // separate.
 func (r *Repository) MarkScheduledCrawlRun(ctx context.Context, id string, lastRunAt, nextRunAt time.Time, enabled, inProgress bool, runCount int, jobID string) error {
-	updateSQL := r.ph(`UPDATE scheduled_crawls SET last_run_at = %s, next_run_at = %s, enabled = %s, in_progress = %s, run_count = %s, job_id = %s WHERE id = %s`, 1, 2, 3, 4, 5, 6, 7)
+	updateSQL := `UPDATE scheduled_crawls SET last_run_at = ?, next_run_at = ?, enabled = ?, in_progress = ?, run_count = ?, job_id = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL,
 		lastRunAt.UTC().Format(crawledAtLayout), nextRunAt.UTC().Format(crawledAtLayout), enabled, inProgress, runCount, jobID, id)
 	if err != nil {
@@ -3124,7 +3122,7 @@ func (r *Repository) MarkScheduledCrawlRun(ctx context.Context, id string, lastR
 // clause matches nothing, a follow-up read distinguishes "doesn't exist"
 // from "exists but already running" so the caller gets the right error.
 func (r *Repository) RunScheduledCrawlNow(ctx context.Context, id string, now time.Time) error {
-	updateSQL := r.ph(`UPDATE scheduled_crawls SET next_run_at = %s, enabled = %s WHERE id = %s AND in_progress = %s`, 1, 2, 3, 4)
+	updateSQL := `UPDATE scheduled_crawls SET next_run_at = ?, enabled = ? WHERE id = ? AND in_progress = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, now.UTC().Format(crawledAtLayout), true, id, false)
 	if err != nil {
 		return fmt.Errorf("running scheduled crawl now (%s): %w", id, err)
@@ -3151,7 +3149,7 @@ func (r *Repository) RunScheduledCrawlNow(ctx context.Context, id string, now ti
 }
 
 func (r *Repository) SetScheduledCrawlEnabled(ctx context.Context, id string, enabled bool) error {
-	updateSQL := r.ph(`UPDATE scheduled_crawls SET enabled = %s WHERE id = %s`, 1, 2)
+	updateSQL := `UPDATE scheduled_crawls SET enabled = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, enabled, id)
 	if err != nil {
 		return fmt.Errorf("setting scheduled crawl %s enabled=%v: %w", id, enabled, err)
@@ -3183,10 +3181,9 @@ func (r *Repository) SetScheduledCrawlEnabled(ctx context.Context, id string, en
 // still actually running." Returns how many rows were reset (0 is the
 // healthy case).
 func (r *Repository) ResetStaleInProgress(ctx context.Context) (int, error) {
-	updateSQL := r.ph(`UPDATE scheduled_crawls SET in_progress = %s, job_id = %s
-	                    WHERE in_progress = %s
-	                      AND job_id NOT IN (SELECT id FROM crawl_jobs WHERE status = %s OR status = %s)`,
-		1, 2, 3, 4, 5)
+	updateSQL := `UPDATE scheduled_crawls SET in_progress = ?, job_id = ?
+	                    WHERE in_progress = ?
+	                      AND job_id NOT IN (SELECT id FROM crawl_jobs WHERE status = ? OR status = ?)`
 	res, err := r.db.ExecContext(ctx, updateSQL, false, "", true, string(domain.CrawlJobQueued), string(domain.CrawlJobRunning))
 	if err != nil {
 		return 0, fmt.Errorf("resetting stale in_progress flags: %w", err)
@@ -3203,8 +3200,8 @@ const embeddingEndpointColumns = `id, name, base_url, api_key, model, dimensions
 // CreateEmbeddingEndpoint inserts a new admin-configured HTTP embedding
 // endpoint (see domain.EmbeddingHTTPEndpoint).
 func (r *Repository) CreateEmbeddingEndpoint(ctx context.Context, e domain.EmbeddingHTTPEndpoint) error {
-	insertSQL := r.ph(`INSERT INTO embedding_http_endpoints (`+embeddingEndpointColumns+`)
-	                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+	insertSQL := `INSERT INTO embedding_http_endpoints (` + embeddingEndpointColumns + `)
+	                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := r.db.ExecContext(ctx, insertSQL,
 		e.ID, e.Name, e.BaseURL, e.APIKey, e.Model, e.Dimensions, e.RateLimitPerSecond, e.Enabled,
 		e.ChunkSizeTokens, e.TokenizeURL,
@@ -3219,7 +3216,7 @@ func (r *Repository) CreateEmbeddingEndpoint(ctx context.Context, e domain.Embed
 // GetEmbeddingEndpoint returns the single endpoint with the given id, or
 // ports.ErrEmbeddingEndpointNotFound if none exists.
 func (r *Repository) GetEmbeddingEndpoint(ctx context.Context, id string) (domain.EmbeddingHTTPEndpoint, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+embeddingEndpointColumns+` FROM embedding_http_endpoints WHERE id = %s`, 1), id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+embeddingEndpointColumns+` FROM embedding_http_endpoints WHERE id = ?`, id)
 	e, err := scanEmbeddingEndpoint(row)
 	if err == sql.ErrNoRows {
 		return domain.EmbeddingHTTPEndpoint{}, ports.ErrEmbeddingEndpointNotFound
@@ -3252,11 +3249,11 @@ func (r *Repository) ListEmbeddingEndpoints(ctx context.Context) ([]domain.Embed
 // UpdateEmbeddingEndpoint replaces e's editable fields (everything but
 // ID/CreatedAt, which never change after creation).
 func (r *Repository) UpdateEmbeddingEndpoint(ctx context.Context, e domain.EmbeddingHTTPEndpoint) error {
-	updateSQL := r.ph(`UPDATE embedding_http_endpoints SET
-	                      name = %s, base_url = %s, api_key = %s, model = %s,
-	                      dimensions = %s, rate_limit_per_second = %s, enabled = %s,
-	                      chunk_size_tokens = %s, tokenize_url = %s
-	                    WHERE id = %s`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	updateSQL := `UPDATE embedding_http_endpoints SET
+	                      name = ?, base_url = ?, api_key = ?, model = ?,
+	                      dimensions = ?, rate_limit_per_second = ?, enabled = ?,
+	                      chunk_size_tokens = ?, tokenize_url = ?
+	                    WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL,
 		e.Name, e.BaseURL, e.APIKey, e.Model, e.Dimensions, e.RateLimitPerSecond, e.Enabled,
 		e.ChunkSizeTokens, e.TokenizeURL, e.ID,
@@ -3271,7 +3268,7 @@ func (r *Repository) UpdateEmbeddingEndpoint(ctx context.Context, e domain.Embed
 // document_embeddings rows and ANN column are left in place, unused, the
 // same non-destructive convention as disabling a provider.
 func (r *Repository) DeleteEmbeddingEndpoint(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM embedding_http_endpoints WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM embedding_http_endpoints WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting embedding endpoint (%s): %w", id, err)
 	}
@@ -3302,7 +3299,7 @@ const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag
 // GetChatEndpoint returns the single admin-configured chat endpoint, or
 // ports.ErrChatEndpointNotConfigured if it has never been saved.
 func (r *Repository) GetChatEndpoint(ctx context.Context) (domain.ChatEndpoint, error) {
-	query := r.ph(`SELECT `+chatEndpointColumns+` FROM chat_endpoint WHERE id = %s`, 1)
+	query := `SELECT ` + chatEndpointColumns + ` FROM chat_endpoint WHERE id = ?`
 	row := r.db.QueryRowContext(ctx, query, chatEndpointRowID)
 	e, err := scanChatEndpoint(row)
 	if err == sql.ErrNoRows {
@@ -3372,7 +3369,7 @@ const chatVisionColumns = "similarity_enabled, similarity_provider_id, caption_e
 // GetChatVisionSettings returns the single admin-configured chat vision
 // settings, or ports.ErrChatVisionSettingsNotConfigured if never saved.
 func (r *Repository) GetChatVisionSettings(ctx context.Context) (domain.ChatVisionSettings, error) {
-	query := r.ph(`SELECT `+chatVisionColumns+` FROM chat_vision_settings WHERE id = %s`, 1)
+	query := `SELECT ` + chatVisionColumns + ` FROM chat_vision_settings WHERE id = ?`
 	row := r.db.QueryRowContext(ctx, query, chatVisionRowID)
 	v, err := scanChatVisionSettings(row)
 	if err == sql.ErrNoRows {
@@ -3420,7 +3417,7 @@ const gpuModeColumns = "enabled, control_base_url, control_api_key, switch_timeo
 // GetGPUModeSettings returns the single admin-configured GPU mode
 // settings, or ports.ErrGPUModeSettingsNotConfigured if never saved.
 func (r *Repository) GetGPUModeSettings(ctx context.Context) (domain.GPUModeSettings, error) {
-	query := r.ph(`SELECT `+gpuModeColumns+` FROM gpu_mode_settings WHERE id = %s`, 1)
+	query := `SELECT ` + gpuModeColumns + ` FROM gpu_mode_settings WHERE id = ?`
 	row := r.db.QueryRowContext(ctx, query, gpuModeRowID)
 	v, err := scanGPUModeSettings(row)
 	if err == sql.ErrNoRows {
@@ -3488,7 +3485,7 @@ func (r *Repository) CreateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := r.ph(`INSERT INTO mcp_servers (`+mcpServerColumns+`) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch); err != nil {
 		return fmt.Errorf("creating mcp server: %w", err)
 	}
@@ -3503,7 +3500,7 @@ func (r *Repository) UpdateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE mcp_servers SET name = %s, transport = %s, command = %s, args = %s, base_url = %s, api_key = %s, enabled = %s, prompt = %s, gated_by_web_search = %s WHERE id = %s`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.ID)
 	if err != nil {
 		return fmt.Errorf("updating mcp server (%s): %w", s.ID, err)
@@ -3514,7 +3511,7 @@ func (r *Repository) UpdateMCPServer(ctx context.Context, s domain.MCPServer) er
 // DeleteMCPServer removes a server's config, returning
 // ports.ErrMCPServerNotFound if no server with id exists.
 func (r *Repository) DeleteMCPServer(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM mcp_servers WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM mcp_servers WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting mcp server (%s): %w", id, err)
 	}
@@ -3538,7 +3535,7 @@ const userMCPServerColumns = "id, name, transport, command, args, base_url, api_
 // ListUserMCPServers lists userID's own configured servers, ordered by name
 // -- same convention as ListMCPServers.
 func (r *Repository) ListUserMCPServers(ctx context.Context, userID string) ([]domain.MCPServer, error) {
-	query := r.ph(`SELECT `+userMCPServerColumns+` FROM user_mcp_servers WHERE user_id = %s ORDER BY name ASC`, 1)
+	query := `SELECT ` + userMCPServerColumns + ` FROM user_mcp_servers WHERE user_id = ? ORDER BY name ASC`
 	rows, err := r.db.QueryContext(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("querying user mcp servers: %w", err)
@@ -3562,7 +3559,7 @@ func (r *Repository) CreateUserMCPServer(ctx context.Context, userID string, s d
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := r.ph(`INSERT INTO user_mcp_servers (user_id, `+userMCPServerColumns+`) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+	insertSQL := `INSERT INTO user_mcp_servers (user_id, ` + userMCPServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, userID, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch); err != nil {
 		return fmt.Errorf("creating user mcp server: %w", err)
 	}
@@ -3578,7 +3575,7 @@ func (r *Repository) UpdateUserMCPServer(ctx context.Context, userID string, s d
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE user_mcp_servers SET name = %s, transport = %s, command = %s, args = %s, base_url = %s, api_key = %s, enabled = %s, prompt = %s, gated_by_web_search = %s WHERE user_id = %s AND id = %s`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11)
+	updateSQL := `UPDATE user_mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ? WHERE user_id = ? AND id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, userID, s.ID)
 	if err != nil {
 		return fmt.Errorf("updating user mcp server (%s): %w", s.ID, err)
@@ -3589,7 +3586,7 @@ func (r *Repository) UpdateUserMCPServer(ctx context.Context, userID string, s d
 // DeleteUserMCPServer removes the server (userID, id), returning
 // ports.ErrUserMCPServerNotFound if no such row exists.
 func (r *Repository) DeleteUserMCPServer(ctx context.Context, userID, id string) error {
-	deleteSQL := r.ph(`DELETE FROM user_mcp_servers WHERE user_id = %s AND id = %s`, 1, 2)
+	deleteSQL := `DELETE FROM user_mcp_servers WHERE user_id = ? AND id = ?`
 	res, err := r.db.ExecContext(ctx, deleteSQL, userID, id)
 	if err != nil {
 		return fmt.Errorf("deleting user mcp server (%s): %w", id, err)
@@ -3626,7 +3623,7 @@ func (r *Repository) CreateAgent(ctx context.Context, a domain.Agent) error {
 	if err != nil {
 		return fmt.Errorf("encoding mcp_server_ids: %w", err)
 	}
-	insertSQL := r.ph(`INSERT INTO agents (`+agentColumns+`) VALUES (%s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6)
+	insertSQL := `INSERT INTO agents (` + agentColumns + `) VALUES (?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, a.ID, a.Name, a.Description, a.SystemPrompt, string(ids), a.Enabled); err != nil {
 		return fmt.Errorf("creating agent: %w", err)
 	}
@@ -3641,7 +3638,7 @@ func (r *Repository) UpdateAgent(ctx context.Context, a domain.Agent) error {
 	if err != nil {
 		return fmt.Errorf("encoding mcp_server_ids: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE agents SET name = %s, description = %s, system_prompt = %s, mcp_server_ids = %s, enabled = %s WHERE id = %s`, 1, 2, 3, 4, 5, 6)
+	updateSQL := `UPDATE agents SET name = ?, description = ?, system_prompt = ?, mcp_server_ids = ?, enabled = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, a.Name, a.Description, a.SystemPrompt, string(ids), a.Enabled, a.ID)
 	if err != nil {
 		return fmt.Errorf("updating agent (%s): %w", a.ID, err)
@@ -3652,7 +3649,7 @@ func (r *Repository) UpdateAgent(ctx context.Context, a domain.Agent) error {
 // DeleteAgent removes an agent's config, returning ports.ErrAgentNotFound
 // if no agent with id exists.
 func (r *Repository) DeleteAgent(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM agents WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting agent (%s): %w", id, err)
 	}
@@ -3740,12 +3737,4 @@ func scanScheduledCrawl(row scanner) (domain.ScheduledCrawl, error) {
 	s.NextRunAt = parseCrawledAt(nextRunAt)
 	s.CreatedAt = parseCrawledAt(createdAt)
 	return s, nil
-}
-
-func (r *Repository) ph(template string, positions ...int) string {
-	args := make([]interface{}, len(positions))
-	for i, pos := range positions {
-		args[i] = r.dialect.Placeholder(pos)
-	}
-	return fmt.Sprintf(template, args...)
 }

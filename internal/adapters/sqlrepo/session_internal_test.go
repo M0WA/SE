@@ -52,7 +52,7 @@ func TestCreateSession_StoresHashedTokenNotPlaintext(t *testing.T) {
 	}
 
 	var stored string
-	err := repo.db.QueryRowContext(ctx, repo.ph(`SELECT token FROM sessions WHERE token = %s`, 1), hashSessionToken(token)).Scan(&stored)
+	err := repo.db.QueryRowContext(ctx, `SELECT token FROM sessions WHERE token = ?`, hashSessionToken(token)).Scan(&stored)
 	if err != nil {
 		t.Fatalf("expected to find the session row by its hashed token, got: %v", err)
 	}
@@ -64,7 +64,7 @@ func TestCreateSession_StoresHashedTokenNotPlaintext(t *testing.T) {
 	}
 
 	var count int
-	if err := repo.db.QueryRowContext(ctx, repo.ph(`SELECT COUNT(*) FROM sessions WHERE token = %s`, 1), token).Scan(&count); err != nil {
+	if err := repo.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE token = ?`, token).Scan(&count); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if count != 0 {

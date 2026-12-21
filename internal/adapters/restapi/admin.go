@@ -2701,7 +2701,7 @@ func (h *Handler) handleAdminDatabase(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminClearContent permanently deletes every crawled document and
-// crawl job -- see ports.AdminRepository.ClearContent. Every settings
+// what is derived from it (crawl jobs stay) -- see ports.AdminRepository.ClearContent. Every settings
 // table is left untouched.
 func (h *Handler) handleAdminClearContent(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) || !requireConfigured(w, h.admin != nil, configNameAdminDiagnostics) {

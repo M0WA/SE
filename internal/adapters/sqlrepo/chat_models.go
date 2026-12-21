@@ -75,7 +75,7 @@ func (r *Repository) ListChatModels(ctx context.Context) ([]domain.ChatModel, er
 
 // CreateChatModel inserts a new chat model row.
 func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
-	insertSQL := r.ph(`INSERT INTO chat_models (`+chatModelColumns+`) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+	insertSQL := `INSERT INTO chat_models (` + chatModelColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, m.ID, m.Name, m.Model, m.Enabled, m.Position,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),
@@ -89,7 +89,7 @@ func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) er
 // UpdateChatModel replaces m's editable fields, returning
 // ports.ErrChatModelNotFound if no row with m.ID exists.
 func (r *Repository) UpdateChatModel(ctx context.Context, m domain.ChatModel) error {
-	updateSQL := r.ph(`UPDATE chat_models SET name = %s, model = %s, enabled = %s, sort_order = %s, max_context_tokens = %s, completion_timeout_seconds = %s, system_prompt_addition = %s, temperature = %s, top_p = %s, top_k = %s, max_output_tokens = %s, thinking_supported = %s, thinking_default = %s WHERE id = %s`, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14)
+	updateSQL := `UPDATE chat_models SET name = ?, model = ?, enabled = ?, sort_order = ?, max_context_tokens = ?, completion_timeout_seconds = ?, system_prompt_addition = ?, temperature = ?, top_p = ?, top_k = ?, max_output_tokens = ?, thinking_supported = ?, thinking_default = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, m.Name, m.Model, m.Enabled, m.Position,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),
@@ -103,7 +103,7 @@ func (r *Repository) UpdateChatModel(ctx context.Context, m domain.ChatModel) er
 
 // DeleteChatModel returns ports.ErrChatModelNotFound if no row with id exists.
 func (r *Repository) DeleteChatModel(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM chat_models WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM chat_models WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting chat model (%s): %w", id, err)
 	}

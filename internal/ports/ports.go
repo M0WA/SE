@@ -352,9 +352,12 @@ type AdminRepository interface {
 	// stays accurate over time.
 	ListDocumentAliasGroups(ctx context.Context, limit, offset int) (groups []domain.DocumentAliasGroup, total int, err error)
 	// ClearContent permanently deletes every crawled document (cascading to
-	// postings/links/versions/embeddings), every document_aliases row, and
-	// every crawl_jobs row -- everything the "Clear content" button offers,
-	// leaving every settings table untouched.
+	// postings/links/versions/embeddings), every document_aliases row, the
+	// per-page crawl logs (crawl_job_pages), finished document-upload jobs,
+	// and the runtime-status settings that describe that content
+	// (pagerank/embedding-recompute/content-dedup/search-reindex status) --
+	// everything the "Clear content" button offers. Crawl jobs themselves,
+	// queued/running upload jobs, schedules and every configuration row stay.
 	ClearContent(ctx context.Context) error
 	// ClearSettings permanently deletes every row of every settings table --
 	// crawled content is untouched. Deliberately does NOT reset any

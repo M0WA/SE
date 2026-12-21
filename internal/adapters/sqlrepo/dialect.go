@@ -4,6 +4,9 @@ import "strconv"
 
 type Dialect interface {
 	Name() string
+	// Placeholder is the dialect's syntax for the argPosition'th (1-based)
+	// bind parameter. Only bind.go's rewriter calls it: every query is
+	// written with bare "?" placeholders and rewritten there.
 	Placeholder(argPosition int) string
 	UpsertDocumentSQL() string
 	UpsertDocumentEmbeddingSQL() string
