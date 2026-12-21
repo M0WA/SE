@@ -20,7 +20,8 @@ nginx must split traffic between search-server and admin-server by path:
   (`/account_mcp_servers.js`, `/account/mcp-servers/{id}`,
   `/account_mcp_server.js`, `/account/api/mcp-servers...`), `/vision/api/mode`,
   `/vision/api/generate`, `/vision/api/result`,
-  `/vision/api/asset` -> search-server, `http://127.0.0.1:8080`
+  `/vision/api/asset`, `/agents`, `/chat` and its subpaths (`/chat/options`,
+  `/chat/jobs`, `/chat/jobs/{id}`) -> search-server, `http://127.0.0.1:8080`
 - `/login`, `/logout`, `/admin` and its subpaths (`/admin.js`,
   `/admin/documents`, `/admin/crawl`, `/admin/jobs`, `/admin/settings`,
   `/admin/search`, `/admin/api/...`, `/admin/comfy/...`, and every per-page
@@ -56,15 +57,17 @@ request never sends an `Upgrade` header, so this is a no-op for them.
 ## Timeouts
 
 Both proxied blocks set `proxy_read_timeout 300s;`, not nginx's own 60s
-default: a `/chat` turn can legitimately take longer than that (a single
-slow MCP tool call, e.g. the "Image analyst" default agent's first,
-uncached `easyocr` model download, plus completion time across however
-many of `maxHookFollowUpRounds`' rounds actually need one). Left at the
-default, a real chat turn hit this and surfaced as a raw 504 instead of
-an answer or a graceful in-app tool error -- confirmed live. Keep this in
-sync with `internal/adapters/mcpclient`'s own `callTimeout` (also 5
-minutes) if either changes; nginx's own timeout should never be shorter,
-or it cuts a legitimately-still-working request off first.
+default, for the slow requests that still hold a connection (uploads, the
+admin pages' longer operations). A chat turn is **not** one of them any
+more: `POST /chat` answers `202 {job_id}` immediately and the page polls
+`GET /chat/jobs/{id}` (short requests), so a turn is bound by the server's
+own cap (`chatJobMaxRuntime`, 10 minutes, in
+`internal/adapters/restapi/chat_jobs.go`) rather than by nginx -- before
+that change a slow turn hit this timeout and surfaced as a raw 504, and a
+phone that dropped the connection mid-turn lost the answer. The job store
+lives in search-server's memory, so there is nothing to share between
+nginx workers. `/chat/jobs/...` is a plain `/chat` prefix, covered by
+`location /` -- no extra `location` block is needed.
 
 ## Install
 

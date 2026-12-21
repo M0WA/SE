@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
@@ -305,5 +306,95 @@ func TestHandleAccountDeleteChat_StoreErrorIsInternalServerError(t *testing.T) {
 	h.RoutesSearch().ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500, got %d", rec.Code)
+	}
+}
+
+func chatsDo(h *restapi.Handler, cookie *http.Cookie, method, path string, body interface{}) *httptest.ResponseRecorder {
+	data, _ := json.Marshal(body)
+	req := httptest.NewRequest(method, path, bytes.NewReader(data))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestHandleAccountChats_ThinkingAndSamplingRoundTripThroughCreateListPatch(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
+	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])
+
+	rec := chatsDo(h, cookie, http.MethodPost, "/account/api/chats", map[string]interface{}{
+		"title": "tuned", "thinking": false,
+		"sampling": map[string]interface{}{"temperature": 0, "top_k": 0, "max_tokens": 256},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID       string `json:"id"`
+		Thinking *bool  `json:"thinking"`
+		Sampling *struct {
+			Temperature *float64 `json:"temperature"`
+			TopP        *float64 `json:"top_p"`
+			TopK        *int     `json:"top_k"`
+			MaxTokens   *int     `json:"max_tokens"`
+		} `json:"sampling"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if created.Thinking == nil || *created.Thinking || created.Sampling == nil ||
+		created.Sampling.Temperature == nil || *created.Sampling.Temperature != 0 ||
+		created.Sampling.TopK == nil || *created.Sampling.TopK != 0 || *created.Sampling.MaxTokens != 256 || created.Sampling.TopP != nil {
+		t.Errorf("create response: %s", rec.Body.String())
+	}
+	list := chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	if !strings.Contains(list, `"thinking":false`) || !strings.Contains(list, `"max_tokens":256`) {
+		t.Errorf("list must carry both: %s", list)
+	}
+
+	// PATCH is a full replace: absent == null clears them, explicit nulls.
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{"title": "tuned"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"thinking":null`) || !strings.Contains(rec.Body.String(), `"sampling":null`) {
+		t.Errorf("patch must clear: %d %s", rec.Code, rec.Body.String())
+	}
+	list = chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	if !strings.Contains(list, `"thinking":null`) || !strings.Contains(list, `"sampling":null`) {
+		t.Errorf("cleared in the store: %s", list)
+	}
+	// PATCH can set them again.
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{
+		"title": "tuned", "thinking": true, "sampling": map[string]interface{}{"top_p": 0.5},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"thinking":true`) || !strings.Contains(rec.Body.String(), `"top_p":0.5`) {
+		t.Errorf("patch set: %d %s", rec.Code, rec.Body.String())
+	}
+	// An empty sampling object is stored as none.
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{"title": "tuned", "sampling": map[string]interface{}{}})
+	if !strings.Contains(rec.Body.String(), `"sampling":null`) {
+		t.Errorf("empty sampling object is no override: %s", rec.Body.String())
+	}
+}
+
+func TestHandleAccountChats_SamplingValidation(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
+	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])
+	_, created := createTestChat(t, h, cookie, map[string]interface{}{"title": "x"})
+	cases := []struct {
+		name     string
+		sampling map[string]interface{}
+		want     string
+	}{
+		{"temperature", map[string]interface{}{"temperature": 3}, "sampling: temperature must be between 0 and 2"},
+		{"top_p", map[string]interface{}{"top_p": 0}, "sampling: top_p must be greater than 0 and at most 1"},
+		{"top_k", map[string]interface{}{"top_k": -1}, "sampling: top_k must not be negative"},
+		{"max_tokens", map[string]interface{}{"max_tokens": 0}, "sampling: max_tokens must be greater than 0"},
+	}
+	for _, c := range cases {
+		for _, call := range []struct{ method, path string }{
+			{http.MethodPost, "/account/api/chats"}, {http.MethodPatch, "/account/api/chats/" + created.ID},
+		} {
+			rec := chatsDo(h, cookie, call.method, call.path, map[string]interface{}{"title": "x", "sampling": c.sampling})
+			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
+				t.Errorf("%s %s: got %d %q", c.name, call.method, rec.Code, rec.Body.String())
+			}
+		}
 	}
 }

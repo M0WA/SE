@@ -43,6 +43,11 @@ stop the shared chat model for everyone.
   `llama-chat.service`, a docker-run llama.cpp CUDA server on the same
   `:8001`) -- started/stopped exactly like `vllm-chat.service`. Only one
   chat unit ever runs at a time.
+  A chat model whose template has a thinking switch (Qwen3-style) honours
+  `chat_template_kwargs.enable_thinking` in the chat-completions body --
+  searchengine sends it when the model has "Supports thinking switch" ticked
+  in Chat settings (vLLM reads it natively; llama.cpp needs `--jinja`, which
+  the unit must run with).
 - `vllm-embed.service` (the embedding model backing search/indexing,
   `:8000`) is **never touched** -- it stays running in both modes, so
   search and indexing keep working regardless of chat/vision state.

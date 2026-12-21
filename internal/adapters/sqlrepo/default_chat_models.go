@@ -31,24 +31,39 @@ import (
 //
 // The built-in "Default" entry (the ChatEndpoint's own Model) is not a row
 // and is never seeded.
+//
+// ThinkingSupported/ThinkingDefault: both shipped Qwen3.6 models are
+// reasoning models whose chat template takes enable_thinking. Heretic
+// (llama.cpp) defaults to off, Huihui (vLLM) to on. migrateChatModelColumns
+// backfills these two rows once on an already-seeded database.
+const (
+	seedHereticID           = "qwen3_6_27b_heretic"
+	seedHuihuiID            = "huihui_qwen3_6_27b_u"
+	seedThinkingDefaultOnID = seedHuihuiID
+)
+
 var defaultChatModels = []domain.ChatModel{
 	{
-		ID:       "qwen3_6_27b_heretic",
+		ID:       seedHereticID,
 		Name:     "Qwen3.6 27B Heretic (llama.cpp)",
 		Model:    "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF",
 		Enabled:  true,
 		Position: 10,
 
 		MaxContextTokens: 24576,
+
+		ThinkingSupported: true, ThinkingDefault: false,
 	},
 	{
-		ID:       "huihui_qwen3_6_27b_u",
+		ID:       seedHuihuiID,
 		Name:     "Huihui Qwen3.6 27B (vLLM)",
 		Model:    "huihui-ai/Huihui-Qwen3.6-27B-abliterated",
 		Enabled:  true,
 		Position: 20,
 
 		MaxContextTokens: 24576,
+
+		ThinkingSupported: true, ThinkingDefault: true,
 	},
 }
 

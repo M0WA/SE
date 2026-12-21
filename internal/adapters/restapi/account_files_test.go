@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
@@ -119,14 +120,96 @@ const testChatID = "chat-1"
 // fakeChatStore is a minimal ports.ChatStore fake, mirroring
 // fakeFileStore's own ownerUserID-keyed shape.
 type fakeChatStore struct {
+	// mu guards byOwner and the counters: chat jobs write to the store from
+	// their own goroutine while a test reads it.
+	mu        sync.Mutex
 	byOwner   map[string][]domain.PersistedChat
 	listErr   error
 	createErr error
 	updateErr error
 	deleteErr error
+	getErr    error
+	setErr    error
+	appendErr error
+	// beforeAppend, when set, runs (unlocked) at the start of
+	// AppendChatMessageIfHistoryUnchanged -- lets a test play the part of a
+	// concurrent writer.
+	beforeAppend func()
+	setCalls     int
+	appendCalls  int
+}
+
+func (c *fakeChatStore) GetChat(ctx context.Context, ownerUserID, id string) (domain.PersistedChat, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.getErr != nil {
+		return domain.PersistedChat{}, c.getErr
+	}
+	for _, existing := range c.byOwner[ownerUserID] {
+		if existing.ID == id {
+			return existing, nil
+		}
+	}
+	return domain.PersistedChat{}, ports.ErrChatNotFound
+}
+
+func (c *fakeChatStore) SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.setCalls++
+	if c.setErr != nil {
+		return c.setErr
+	}
+	chats := c.byOwner[ownerUserID]
+	for i, existing := range chats {
+		if existing.ID == id {
+			chats[i].History = append([]domain.ChatMessage(nil), history...)
+			return nil
+		}
+	}
+	return ports.ErrChatNotFound
+}
+
+func (c *fakeChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+	if c.beforeAppend != nil {
+		c.beforeAppend()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.appendCalls++
+	if c.appendErr != nil {
+		return false, c.appendErr
+	}
+	chats := c.byOwner[ownerUserID]
+	for i, existing := range chats {
+		if existing.ID != id {
+			continue
+		}
+		h := existing.History
+		if len(expected) == 0 || len(h) != len(expected) || h[len(h)-1].Role != expected[len(expected)-1].Role || h[len(h)-1].Content != expected[len(expected)-1].Content {
+			return false, nil
+		}
+		chats[i].History = append(append([]domain.ChatMessage(nil), h...), msg)
+		return true, nil
+	}
+	return false, ports.ErrChatNotFound
+}
+
+// history returns the stored history of owner's chat id (a copy).
+func (c *fakeChatStore) history(ownerUserID, id string) []domain.ChatMessage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, existing := range c.byOwner[ownerUserID] {
+		if existing.ID == id {
+			return append([]domain.ChatMessage(nil), existing.History...)
+		}
+	}
+	return nil
 }
 
 func (c *fakeChatStore) ListChats(ctx context.Context, ownerUserID string) ([]domain.PersistedChat, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.listErr != nil {
 		return nil, c.listErr
 	}
@@ -134,6 +217,8 @@ func (c *fakeChatStore) ListChats(ctx context.Context, ownerUserID string) ([]do
 }
 
 func (c *fakeChatStore) CreateChat(ctx context.Context, chat domain.PersistedChat) (domain.PersistedChat, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.createErr != nil {
 		return domain.PersistedChat{}, c.createErr
 	}
@@ -148,6 +233,8 @@ func (c *fakeChatStore) CreateChat(ctx context.Context, chat domain.PersistedCha
 }
 
 func (c *fakeChatStore) UpdateChat(ctx context.Context, chat domain.PersistedChat) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.updateErr != nil {
 		return c.updateErr
 	}
@@ -162,6 +249,8 @@ func (c *fakeChatStore) UpdateChat(ctx context.Context, chat domain.PersistedCha
 }
 
 func (c *fakeChatStore) DeleteChat(ctx context.Context, ownerUserID, id string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.deleteErr != nil {
 		return c.deleteErr
 	}
@@ -650,6 +739,7 @@ func TestHandleAccountFiles_BearerTokenAuth(t *testing.T) {
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	h.RoutesSearch().ServeHTTP(rec, req)
+	rec = awaitChatJob(t, h, cookie, rec)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("chat call failed: %d %s", rec.Code, rec.Body.String())
 	}

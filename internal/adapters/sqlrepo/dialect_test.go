@@ -137,10 +137,10 @@ func TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns(t *test
 		valuesStart := strings.Index(q, "VALUES (")
 		valuesEnd := valuesStart + strings.Index(q[valuesStart:], ")")
 		placeholders := strings.Split(q[valuesStart+len("VALUES ("):valuesEnd], ",")
-		if len(cols) != 19 || len(placeholders) != len(cols) {
-			t.Errorf("%s: %d columns vs %d placeholders (want 19 each)", driver, len(cols), len(placeholders))
+		if len(cols) != 21 || len(placeholders) != len(cols) {
+			t.Errorf("%s: %d columns vs %d placeholders (want 21 each)", driver, len(cols), len(placeholders))
 		}
-		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"} {
+		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
 			if !strings.Contains(q, c+"=") {
 				t.Errorf("%s: upsert does not update %s on conflict", driver, c)
 			}
@@ -159,12 +159,12 @@ func TestAllDialects_CreateSchemaSQLIncludesChatModelSettingsColumns(t *testing.
 				models = stmt
 			}
 		}
-		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"} {
+		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
 			if !strings.Contains(endpoint, c) {
 				t.Errorf("%s: chat_endpoint lacks %s", driver, c)
 			}
 		}
-		for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens"} {
+		for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
 			if !strings.Contains(models, c) {
 				t.Errorf("%s: chat_models lacks %s", driver, c)
 			}

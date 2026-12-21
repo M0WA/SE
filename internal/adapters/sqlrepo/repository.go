@@ -193,6 +193,9 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if err := r.migrateChatModelColumns(ctx); err != nil {
 		return err
 	}
+	if err := r.migrateChatColumns(ctx); err != nil {
+		return err
+	}
 	if err := r.migrateSessionColumns(ctx); err != nil {
 		return err
 	}
@@ -389,7 +392,29 @@ func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "top_k", "top_k INTEGER NULL"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "chat_endpoint", existing, "max_output_tokens", "max_output_tokens INTEGER NULL")
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "max_output_tokens", "max_output_tokens INTEGER NULL"); err != nil {
+		return err
+	}
+	// thinking_*: the Default entry's per-chat thinking switch (see
+	// domain.ChatThinking); false/false = unsupported, the old behavior.
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "thinking_supported", "thinking_supported BOOLEAN NOT NULL DEFAULT false"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chat_endpoint", existing, "thinking_default", "thinking_default BOOLEAN NOT NULL DEFAULT false")
+}
+
+// migrateChatColumns adds the per-chat thinking toggle (NULL = follow the
+// model default) and sampling overrides (JSON text of domain.ChatSampling,
+// NULL = none) to a chats table predating them.
+func (r *Repository) migrateChatColumns(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "chats")
+	if err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "chats", existing, "thinking", "thinking BOOLEAN NULL"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL")
 }
 
 // migrateChatModelColumns adds the model-dependent columns (see
@@ -409,6 +434,7 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 		return err
 	}
 	addedContext := !existing["max_context_tokens"]
+	addedThinking := !existing["thinking_supported"]
 	for _, col := range []struct{ name, ddl string }{
 		{"max_context_tokens", "max_context_tokens INTEGER NOT NULL DEFAULT 0"},
 		{"completion_timeout_seconds", "completion_timeout_seconds INTEGER NOT NULL DEFAULT 0"},
@@ -417,9 +443,20 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 		{"top_p", "top_p DOUBLE PRECISION NULL"},
 		{"top_k", "top_k INTEGER NULL"},
 		{"max_output_tokens", "max_output_tokens INTEGER NULL"},
+		{"thinking_supported", "thinking_supported BOOLEAN NOT NULL DEFAULT false"},
+		{"thinking_default", "thinking_default BOOLEAN NOT NULL DEFAULT false"},
 	} {
 		if err := r.addColumnIfMissing(ctx, "chat_models", existing, col.name, col.ddl); err != nil {
 			return err
+		}
+	}
+	if addedThinking {
+		// One-time: seeding only runs on an EMPTY table, so an already-seeded
+		// deployment would otherwise never get the thinking switch on the two
+		// shipped models. Keyed on the seed ids; only in the run that adds the column.
+		if _, err := r.db.ExecContext(ctx, r.ph(`UPDATE chat_models SET thinking_supported = %s, thinking_default = (id = %s) WHERE id IN (%s, %s)`, 1, 2, 3, 4),
+			true, seedThinkingDefaultOnID, seedHereticID, seedHuihuiID); err != nil {
+			return fmt.Errorf("backfilling chat model thinking flags: %w", err)
 		}
 	}
 	if !addedContext {
@@ -3116,7 +3153,7 @@ func scanEmbeddingEndpoint(row scanner) (domain.EmbeddingHTTPEndpoint, error) {
 // key.
 const chatEndpointRowID = "default"
 
-const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, updated_at"
+const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default, updated_at"
 
 // GetChatEndpoint returns the single admin-configured chat endpoint, or
 // ports.ErrChatEndpointNotConfigured if it has never been saved.
@@ -3150,6 +3187,7 @@ func (r *Repository) SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint)
 		e.SystemPrompt, e.DefaultAgentID, e.CompletionTimeoutSeconds,
 		nullFloat(e.Sampling.Temperature), nullFloat(e.Sampling.TopP),
 		nullInt(e.Sampling.TopK), nullInt(e.Sampling.MaxOutputTokens),
+		e.ThinkingSupported, e.ThinkingDefault,
 		e.UpdatedAt.UTC().Format(crawledAtLayout),
 	)
 	if err != nil {
@@ -3172,7 +3210,7 @@ func scanChatEndpoint(row scanner) (domain.ChatEndpoint, error) {
 	if err := row.Scan(&e.BaseURL, &e.APIKey, &e.Model, &e.Enabled, &ragEnabledUnused,
 		&ragResultCountUnused, &e.MaxContextTokens, &e.WebSearchEnabled, &e.WebSearchBaseURL,
 		&e.WebSearchResultCount, &e.SystemPrompt, &e.DefaultAgentID, &e.CompletionTimeoutSeconds,
-		&temperature, &topP, &topK, &maxOutput, &updatedAt); err != nil {
+		&temperature, &topP, &topK, &maxOutput, &e.ThinkingSupported, &e.ThinkingDefault, &updatedAt); err != nil {
 		return domain.ChatEndpoint{}, err
 	}
 	e.Sampling = scanSampling(temperature, topP, topK, maxOutput)

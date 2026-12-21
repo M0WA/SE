@@ -246,3 +246,86 @@ func TestMigrateChatModelColumns_NoEndpointOrZeroBudgetLeavesRowsAtZero(t *testi
 		})
 	}
 }
+
+func TestMigrateChatModelColumns_BackfillsThinkingFlagsOnSeededRowsOnce(t *testing.T) {
+	dsn := uniqueSQLiteDSN(t)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range []string{
+		legacyChatModelsDDL,
+		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES
+			('qwen3_6_27b_heretic', 'H', 'm-h', true, 1), ('huihui_qwen3_6_27b_u', 'U', 'm-u', true, 2), ('custom', 'C', 'm-c', true, 3)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := reopenSQLiteTestRepo(t, dsn)
+	got, err := repo.ListChatModels(context.Background())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("list: %+v %v", got, err)
+	}
+	flags := map[string][2]bool{}
+	for _, m := range got {
+		flags[m.ID] = [2]bool{m.ThinkingSupported, m.ThinkingDefault}
+	}
+	if flags["qwen3_6_27b_heretic"] != [2]bool{true, false} || flags["huihui_qwen3_6_27b_u"] != [2]bool{true, true} || flags["custom"] != [2]bool{false, false} {
+		t.Errorf("backfill: %v", flags)
+	}
+
+	// One-time: an admin's later edit must survive the next start.
+	if _, err := db.Exec(`UPDATE chat_models SET thinking_supported = false, thinking_default = false WHERE id = 'huihui_qwen3_6_27b_u'`); err != nil {
+		t.Fatal(err)
+	}
+	repo2 := reopenSQLiteTestRepo(t, dsn)
+	got, _ = repo2.ListChatModels(context.Background())
+	for _, m := range got {
+		if m.ID == "huihui_qwen3_6_27b_u" && (m.ThinkingSupported || m.ThinkingDefault) {
+			t.Errorf("backfill must not re-run: %+v", m)
+		}
+	}
+}
+
+func TestMigrate_AddsThinkingAndSamplingColumnsToLegacyChatTables(t *testing.T) {
+	dsn := uniqueSQLiteDSN(t)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range []string{
+		`CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE chats (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
+			history TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+		`INSERT INTO chats (id, user_id, title, history, created_at, updated_at) VALUES ('c1', 'u1', 'old', '[{"role":"user","content":"hi"}]', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`,
+		`CREATE TABLE chat_endpoint (
+			id TEXT PRIMARY KEY, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
+			rag_result_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL)`,
+		`INSERT INTO chat_endpoint (id, base_url, model, updated_at) VALUES ('default', 'http://x', 'm', '2026-01-01T00:00:00Z')`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := reopenSQLiteTestRepo(t, dsn)
+	ctx := context.Background()
+	c, err := repo.GetChat(ctx, "u1", "c1")
+	if err != nil || c.Thinking != nil || !c.Sampling.IsZero() || len(c.History) != 1 {
+		t.Fatalf("legacy chat must read as no thinking/sampling: %+v %v", c, err)
+	}
+	topK := 3
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: "c1", OwnerUserID: "u1", Title: "old", Thinking: bptr(true), Sampling: domain.ChatSampling{TopK: &topK}}); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ = repo.GetChat(ctx, "u1", "c1"); c.Thinking == nil || !*c.Thinking || *c.Sampling.TopK != 3 {
+		t.Errorf("new columns writable: %+v", c)
+	}
+	e, err := repo.GetChatEndpoint(ctx)
+	if err != nil || e.ThinkingSupported || e.ThinkingDefault {
+		t.Errorf("legacy endpoint must default to no thinking switch: %+v %v", e, err)
+	}
+}

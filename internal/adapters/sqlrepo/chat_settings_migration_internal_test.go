@@ -2,9 +2,11 @@ package sqlrepo
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"searchengine/internal/domain"
+	"searchengine/internal/ports"
 )
 
 func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
@@ -60,6 +62,152 @@ func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
 		}
 		if err := repo.migrateChatModelColumns(ctx); err == nil {
 			t.Error("expected the backfill (no chat_endpoint table) to surface an error")
+		}
+	})
+}
+
+func TestMigrateChatColumns_ErrorBranches(t *testing.T) {
+	ctx := context.Background()
+	t.Run("closed database", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		_ = repo.Close()
+		if err := repo.migrateChatColumns(ctx); err == nil {
+			t.Error("expected an error from a closed database")
+		}
+	})
+	t.Run("alter failures", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id`} {
+			if _, err := repo.db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.migrateChatColumns(ctx); err == nil {
+			t.Error("expected the ALTER failure to surface")
+		}
+	})
+	t.Run("second column alter fails", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		// A table that already has "thinking" but not "sampling", read-only
+		// through a view-less trick: drop sampling's chance by making the
+		// table a view that lists thinking only.
+		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking`} {
+			if _, err := repo.db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.migrateChatColumns(ctx); err == nil {
+			t.Error("expected the sampling ALTER failure to surface")
+		}
+	})
+}
+
+func TestMigrateChatModelColumns_ThinkingBackfillFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	// Recreate chat_models without the thinking columns but with a trigger
+	// that rejects the backfill UPDATE.
+	for _, q := range []string{
+		`DROP TABLE chat_models`,
+		`CREATE TABLE chat_models (id TEXT PRIMARY KEY, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER,
+			max_context_tokens INTEGER NOT NULL DEFAULT 0, completion_timeout_seconds INTEGER NOT NULL DEFAULT 0,
+			system_prompt_addition TEXT NOT NULL DEFAULT '', temperature REAL, top_p REAL, top_k INTEGER, max_output_tokens INTEGER)`,
+		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES ('qwen3_6_27b_heretic', 'H', 'm', true, 1)`,
+		`CREATE TRIGGER no_update BEFORE UPDATE ON chat_models BEGIN SELECT RAISE(ABORT, 'nope'); END`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.migrateChatModelColumns(ctx); err == nil {
+		t.Error("expected the thinking backfill failure to surface")
+	}
+}
+
+func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
+	ctx := context.Background()
+	hist := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q"}}
+	msg := domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "a"}
+
+	t.Run("closed database", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		_ = repo.Close()
+		if _, err := repo.GetChat(ctx, "u", "c"); err == nil || errors.Is(err, ports.ErrChatNotFound) {
+			t.Errorf("GetChat: %v", err)
+		}
+		if err := repo.SetChatHistory(ctx, "u", "c", hist); err == nil || errors.Is(err, ports.ErrChatNotFound) {
+			t.Errorf("SetChatHistory: %v", err)
+		}
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil || errors.Is(err, ports.ErrChatNotFound) {
+			t.Errorf("Append: %v", err)
+		}
+	})
+
+	insert := func(t *testing.T, repo *Repository, history, sampling string) {
+		t.Helper()
+		if _, err := repo.db.ExecContext(ctx, `INSERT INTO chats (id, user_id, title, history, sampling, created_at, updated_at) VALUES ('c', 'u', 't', ?, ?, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')`, history, sampling); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("unparsable stored sampling is treated as unset", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		insert(t, repo, `[]`, `{not json`)
+		c, err := repo.GetChat(ctx, "u", "c")
+		if err != nil || !c.Sampling.IsZero() {
+			t.Errorf("got %+v %v", c, err)
+		}
+		chats, err := repo.ListChats(ctx, "u")
+		if err != nil || len(chats) != 1 {
+			t.Errorf("listing must not fail on bad sampling: %v %v", chats, err)
+		}
+	})
+
+	t.Run("corrupt stored history surfaces from append", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		insert(t, repo, `{broken`, ``)
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil {
+			t.Error("expected a decode error")
+		}
+		if _, err := repo.GetChat(ctx, "u", "c"); err == nil {
+			t.Error("GetChat must surface a decode error too")
+		}
+	})
+
+	t.Run("empty stored history never matches a non-empty expectation", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		insert(t, repo, ``, ``)
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg)
+		if err != nil || applied {
+			t.Errorf("applied=%v err=%v", applied, err)
+		}
+	})
+
+	t.Run("compare-and-set loses when the row changes under it", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		insert(t, repo, `[{"role":"user","content":"q"}]`, ``)
+		// RAISE(IGNORE) silently skips the row, i.e. the UPDATE affects 0 rows,
+		// exactly what a concurrent writer changing history leaves behind.
+		if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER skip_update BEFORE UPDATE ON chats BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+			t.Fatal(err)
+		}
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg)
+		if err != nil || applied {
+			t.Errorf("applied=%v err=%v, want a clean skip", applied, err)
+		}
+	})
+
+	t.Run("update error surfaces", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		insert(t, repo, `[{"role":"user","content":"q"}]`, ``)
+		if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER fail_update BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT, 'nope'); END`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil {
+			t.Error("expected the update error")
+		}
+		if err := repo.SetChatHistory(ctx, "u", "c", hist); err == nil {
+			t.Error("SetChatHistory must surface the update error")
 		}
 	})
 }

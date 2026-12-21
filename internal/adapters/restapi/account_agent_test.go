@@ -536,6 +536,7 @@ func TestAgentRun_FullChain(t *testing.T) {
 	req.AddCookie(login.Result().Cookies()[0])
 	rec := httptest.NewRecorder()
 	f.h.RoutesSearch().ServeHTTP(rec, req)
+	rec = awaitChatJob(t, f.h, login.Result().Cookies()[0], rec)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("chat: %d %s", rec.Code, rec.Body.String())
 	}

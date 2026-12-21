@@ -1430,6 +1430,73 @@ button:focus-visible {
   justify-content: center;
 }
 
+/* #chat-stop sits beside #chat-send in the compose row and takes over the
+   same square footprint -- shown only while the active tab has a running
+   turn (see index.js's updateJobControls). Same flex centering as
+   #chat-send, and an inline SVG square (currentColor) rather than a "■"
+   glyph, which some fonts render as a colored emoji-style box. */
+#chat-stop {
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#chat-stop[hidden] { display: none; }
+
+/* .chat-option-group keeps a toggle and its own hint bubble together on the
+   .chat-options row, and hides both at once (index.js shows it only for a
+   model whose Thinking switch the admin enabled). display: flex is an author
+   rule and would beat [hidden], same fix as .chat-options[hidden] above. */
+.chat-option-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.chat-option-group[hidden] { display: none; }
+
+/* Per-chat sampling overrides below the compose row: collapsed by default
+   (most people never touch them), a label / input / range-hint grid when
+   open. Inputs are compact, the hint text sits under each so the allowed
+   range is visible without hovering. */
+.chat-sampling {
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+}
+.chat-sampling[hidden] { display: none; }
+.chat-sampling summary { cursor: pointer; }
+.chat-sampling summary:hover { color: var(--accent); }
+.chat-sampling-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 0.75rem;
+  row-gap: 0.15rem;
+  align-items: center;
+  margin-top: 0.6rem;
+}
+.chat-sampling-grid label { margin: 0; }
+.chat-sampling-grid .field { width: 100%; max-width: 10rem; padding: 0.25rem 0.4rem; font-size: 0.85rem; }
+.chat-sampling-hint {
+  grid-column: 2 / -1;
+  font-size: 0.78rem;
+  margin: 0 0 0.3rem 0.5rem;
+}
+.chat-sampling-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.25rem;
+}
+.chat-sampling-reset {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.82rem;
+}
+.chat-sampling-actions .error-text { font-size: 0.82rem; min-height: 0; }
+
 .lede {
   color: var(--ink-muted);
   font-size: 0.95rem;

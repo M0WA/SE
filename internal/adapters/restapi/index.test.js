@@ -19,10 +19,84 @@ const INDEX_HTML = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 // exact test file before this cleanup existed.
 let lastFixture = null;
 
+// FAST_JOB_CONFIG zeroes every chat-job delay so a test's polling loop runs back to back;
+// preSendResyncMs/postTimeoutMs stay positive (a 0 ms abort timer would race the mock's own
+// response) and are always cleared by the code once the request settles.
+const FAST_JOB_CONFIG = {
+  firstPollMs: 0, pollMs: 0, backoffMaxMs: 0, postRetryBaseMs: 0, elapsedTickMs: 0, settingsSyncMs: 0,
+  preSendResyncMs: 1000, postTimeoutMs: 1000,
+};
+
 function loadFixture() {
   setupDOM(INDEX_HTML);
   lastFixture = requireFresh('./index.js');
+  Object.assign(lastFixture.chatJobConfig, FAST_JOB_CONFIG);
   return lastFixture;
+}
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300, status,
+    json: async () => body,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+  };
+}
+
+// mockChatJobFetch installs a global.fetch that speaks the asynchronous chat protocol, scoped by
+// URL (an unscoped mock would answer index.js's own on-load /session, /chat/options, ... calls
+// with the chat result too). POST /chat answers 202 {job_id}; GET /chat/jobs/{id} answers
+// `running` for the first opts.runningPolls polls and `done` + opts.result after that.
+//   result        done-body fields, or (postedBody) => fields
+//   runningPolls  polls that answer running first (default 0)
+//   gate          a promise every job poll waits for before answering (a "slow" turn)
+//   post(init, state) / poll(id, job, state)   return a response to override the default
+//   options       body for GET /chat/options (default: 404, i.e. no options)
+//   jobList       body for GET /chat/jobs (default [])
+//   other(url, init)   any other URL; return undefined to fall through to an empty 200 {}
+// The returned state records calls ({url, method, headers, body}), posts (parsed POST bodies),
+// deletes (job ids) and jobs.
+function mockChatJobFetch(opts = {}) {
+  const state = { calls: [], posts: [], deletes: [], jobs: new Map(), nextID: 1, polls: 0 };
+  global.fetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    state.calls.push({ url, method, headers: init.headers, body: init.body });
+    if (url === '/chat' && method === 'POST') {
+      const override = opts.post && opts.post(init, state);
+      if (override) return override;
+      const body = JSON.parse(init.body);
+      state.posts.push(body);
+      const id = 'job' + state.nextID++;
+      state.jobs.set(id, { request: body, polls: 0 });
+      return jsonResponse({ job_id: id, status: 'running' }, 202);
+    }
+    const m = /^\/chat\/jobs\/([^/?]+)$/.exec(url);
+    if (m && method === 'GET') {
+      const id = decodeURIComponent(m[1]);
+      state.polls++;
+      if (opts.gate) await opts.gate;
+      const job = state.jobs.get(id) || { request: {}, polls: 0 };
+      job.polls++;
+      const override = opts.poll && opts.poll(id, job, state);
+      if (override) return override;
+      if (job.polls <= (opts.runningPolls || 0)) {
+        return jsonResponse({ job_id: id, status: 'running', started_at: new Date().toISOString(), elapsed_seconds: job.polls });
+      }
+      const result = typeof opts.result === 'function' ? opts.result(job.request) : (opts.result || { answer: 'ok' });
+      return jsonResponse({ job_id: id, status: 'done', ...result });
+    }
+    if (m && method === 'DELETE') {
+      state.deletes.push(decodeURIComponent(m[1]));
+      return jsonResponse({ job_id: decodeURIComponent(m[1]), status: 'cancelled' });
+    }
+    if (url === '/chat/options') return opts.options ? jsonResponse(opts.options) : jsonResponse('not configured', 404);
+    if (url === '/chat/jobs') return jsonResponse(opts.jobList || []);
+    if (opts.other) {
+      const r = await opts.other(url, init);
+      if (r !== undefined) return r;
+    }
+    return jsonResponse({});
+  };
+  return state;
 }
 
 test.afterEach(() => {
@@ -272,7 +346,7 @@ test('setMode restores a hidden correction-note rather than forcing it open', ()
 });
 
 test('switching back to search does not clear chat history or messages', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { setMode, sendChatMessage } = loadFixture();
   await sendChatMessage('hello');
   assert.equal(document.getElementById('chat-messages').children.length, 2);
@@ -307,7 +381,7 @@ test('a fresh page starts with exactly one tab and no close button', () => {
 });
 
 test('sendChatMessage renames a fresh tab\'s title from its first message, but not its second', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { sendChatMessage, activeTab } = loadFixture();
   await sendChatMessage('short question');
   assert.equal(activeTab().title, 'short question');
@@ -317,14 +391,14 @@ test('sendChatMessage renames a fresh tab\'s title from its first message, but n
 });
 
 test('sendChatMessage truncates a long first message into the tab title', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { sendChatMessage, activeTab } = loadFixture();
   await sendChatMessage('this is a very long first question that should be truncated for the tab title');
   assert.equal(activeTab().title, 'this is a very long firs…');
 });
 
 test('newChatTab adds and switches to a fresh, empty tab; the tab strip gains close buttons once there are two', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { sendChatMessage, newChatTab, tabs, activeTab } = loadFixture();
   await sendChatMessage('first tab question');
   const firstId = activeTab().id;
@@ -369,13 +443,13 @@ test('newChatTab pins the new tab immediately for a signed-in account', async ()
 });
 
 test('switchTab re-renders #chat-messages from the target tab\'s own stored history', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'first answer' }) });
+  mockChatJobFetch({ result: { answer: 'first answer' } });
   const { sendChatMessage, newChatTab, switchTab, tabs } = loadFixture();
   await sendChatMessage('first tab question');
   const firstId = tabs[0].id;
 
   const second = newChatTab();
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'second answer' }) });
+  mockChatJobFetch({ result: { answer: 'second answer' } });
   await sendChatMessage('second tab question');
   assert.equal(document.getElementById('chat-messages').children.length, 2);
 
@@ -400,7 +474,7 @@ test('switchTab to the already-active tab is a no-op (no re-render churn)', () =
 });
 
 test('forkActiveTab deep-copies history into a new independent tab, titled "<original> (fork)"', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'first answer', tool_results: [{ tool_name: 'web_search', output: 'x' }] }) });
+  mockChatJobFetch({ result: { answer: 'first answer', tool_results: [{ tool_name: 'web_search', output: 'x' }] } });
   const { sendChatMessage, forkActiveTab, tabs, activeTab } = loadFixture();
   await sendChatMessage('original question');
   const source = activeTab();
@@ -414,14 +488,14 @@ test('forkActiveTab deep-copies history into a new independent tab, titled "<ori
   assert.notEqual(forked.history[1], source.history[1], 'each entry must be its own copy too');
 
   // Continuing the fork must never mutate the source tab.
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'fork-only answer' }) });
+  mockChatJobFetch({ result: { answer: 'fork-only answer' } });
   await sendChatMessage('fork-only question');
   assert.equal(forked.history.length, 4);
   assert.equal(source.history.length, 2);
 });
 
 test('forkActiveTab carries over the source tab\'s own agentId', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer' }) });
+  mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage, forkActiveTab, activeTab } = loadFixture();
   await sendChatMessage('q');
   activeTab().agentId = 'researcher';
@@ -489,7 +563,7 @@ test('choosing an agent from the picker sets the active tab\'s own agentId', () 
 });
 
 test('switching tabs reflects each tab\'s own agentId in the picker', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer' }) });
+  mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage, newChatTab, switchTab, activeTab } = loadFixture();
   await sendChatMessage('q');
   const first = activeTab();
@@ -509,25 +583,15 @@ test('switching tabs reflects each tab\'s own agentId in the picker', async () =
 });
 
 test('sendChatMessage includes the active tab\'s own agent_id in the request body', async () => {
-  let gotBody;
-  global.fetch = async (url, opts) => {
-    gotBody = JSON.parse(opts.body);
-    return { ok: true, json: async () => ({ answer: 'answer' }) };
-  };
+  const mock = mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage, activeTab } = loadFixture();
   activeTab().agentId = 'researcher';
   await sendChatMessage('q');
-  assert.equal(gotBody.agent_id, 'researcher');
+  assert.equal(mock.posts[0].agent_id, 'researcher');
 });
 
 test('sendChatMessage includes the active tab\'s chat_id only when it is persisted, and resyncs it afterward', async () => {
-  let gotBody;
-  const patched = [];
-  global.fetch = async (url, opts) => {
-    if (url === '/chat') { gotBody = JSON.parse(opts.body); return { ok: true, json: async () => ({ answer: 'a' }) }; }
-    patched.push(url);
-    return { ok: true, json: async () => ({}) };
-  };
+  const mock = mockChatJobFetch({ result: { answer: 'a' } });
   const { sendChatMessage, activeTab } = loadFixture();
   const tab = activeTab();
   tab.persisted = true;
@@ -536,7 +600,8 @@ test('sendChatMessage includes the active tab\'s chat_id only when it is persist
   await sendChatMessage('q');
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(gotBody.chat_id, 'c1');
+  assert.equal(mock.posts[0].chat_id, 'c1');
+  const patched = mock.calls.filter((c) => c.method === 'PATCH').map((c) => c.url);
   assert.equal(patched.includes('/account/api/chats/c1'), true, 'expected the turn to resync to the server');
 });
 
@@ -561,7 +626,7 @@ test('importTabFromJSON carries the imported agentId into the new tab', async ()
 });
 
 test('closeTab removes a tab and falls back to its previous sibling when it was active', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { sendChatMessage, newChatTab, closeTab, tabs, activeTab } = loadFixture();
   await sendChatMessage('tab one');
   const second = newChatTab();
@@ -584,7 +649,7 @@ test('closeTab never removes the last remaining tab', () => {
 });
 
 test('closeTab on a background (non-active) tab does not change which tab is active', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   const { sendChatMessage, newChatTab, closeTab, tabs, activeTab } = loadFixture();
   await sendChatMessage('tab one');
   const first = activeTab();
@@ -741,7 +806,7 @@ test('togglePinTab on an unknown tab id is a no-op', () => {
 });
 
 test('clicking a tab\'s pin button wires to togglePinTab', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ id: 'c1' }) });
+  mockChatJobFetch({ result: { id: 'c1' } });
   const { activeTab } = loadFixture();
   document.querySelector('.chat-tab-pin').dispatchEvent(new window.Event('click'));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -860,8 +925,8 @@ test('uploadAttachedFile includes the active tab\'s chat_id when it is persisted
 });
 
 test('a reply arriving after the user switched away updates the sending tab\'s own history but leaves the visible tab/DOM untouched', async () => {
-  let resolveFetch;
-  global.fetch = () => new Promise((resolve) => { resolveFetch = resolve; });
+  let release;
+  mockChatJobFetch({ result: { answer: 'late answer' }, gate: new Promise((resolve) => { release = resolve; }) });
   const { sendChatMessage, newChatTab, tabs, activeTab } = loadFixture();
   const first = activeTab();
   const sendPromise = sendChatMessage('slow question');
@@ -869,7 +934,7 @@ test('a reply arriving after the user switched away updates the sending tab\'s o
   const second = newChatTab();
   assert.equal(activeTab().id, second.id);
 
-  resolveFetch({ ok: true, json: async () => ({ answer: 'late answer' }) });
+  release();
   await sendPromise;
 
   // The background tab's own data is still updated...
@@ -977,7 +1042,7 @@ test('exportActiveTab builds a Blob and triggers/cleans up a download without th
 });
 
 test('clicking the tab-strip buttons wires new/fork/export/import to their own functions', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi' }) });
+  mockChatJobFetch({ result: { answer: 'hi' } });
   global.URL.createObjectURL = () => 'blob:mock-url';
   global.URL.revokeObjectURL = () => {};
   try {
@@ -1006,7 +1071,7 @@ test('clicking the tab-strip buttons wires new/fork/export/import to their own f
 });
 
 test('renderChatMessage scrolls the new turn\'s own beginning into view', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'hi there' }) });
+  mockChatJobFetch({ result: { answer: 'hi there' } });
   const { sendChatMessage } = loadFixture();
   const chatMessages = document.getElementById('chat-messages');
   const calls = [];
@@ -1027,24 +1092,19 @@ test('renderChatMessage scrolls the new turn\'s own beginning into view', async 
 });
 
 test('sendChatMessage on success appends both turns to history and renders the answer', async () => {
-  let gotURL, gotOpts;
-  global.fetch = async (url, opts) => {
-    gotURL = url;
-    gotOpts = opts;
-    return {
-      ok: true,
-      json: async () => ({ answer: 'The answer is 42.' }),
-    };
-  };
+  const mock = mockChatJobFetch({ result: { answer: 'The answer is 42.' } });
   const { sendChatMessage, activeTab } = loadFixture();
   await sendChatMessage('what is the answer?');
 
-  assert.equal(gotURL, '/chat');
-  assert.equal(gotOpts.method, 'POST');
-  assert.equal(gotOpts.headers['Content-Type'], 'application/json');
+  const post = mock.calls.find((c) => c.url === '/chat');
+  assert.equal(post.method, 'POST');
+  assert.equal(post.headers['Content-Type'], 'application/json');
   // At request time the active tab's history held only the user's turn -- the assistant's reply
-  // is pushed only once the response comes back.
-  assert.deepEqual(JSON.parse(gotOpts.body), { messages: [{ role: 'user', content: 'what is the answer?' }], web_search: true, agent_id: '', chat_id: '' });
+  // is pushed only once the job finishes. request_id is the idempotency key for POST retries.
+  const body = JSON.parse(post.body);
+  assert.match(body.request_id, /^[A-Za-z0-9_-]{1,64}$/);
+  delete body.request_id;
+  assert.deepEqual(body, { messages: [{ role: 'user', content: 'what is the answer?' }], web_search: true, agent_id: '', chat_id: '' });
 
   const history = activeTab().history;
   assert.equal(history.length, 2);
@@ -1079,28 +1139,22 @@ test('toWireHistory strips tool_results/context_trimmed down to plain {role, con
 // {role, content} (toWireHistory) bounds the body by conversation text, not tool-call size.
 test('sendChatMessage never sends tool_results in the request body, even after several tool-heavy turns', async () => {
   const hugeOutput = 'x'.repeat(200000); // larger than nginx's typical 1MB limit would allow many of, if resent every turn
-  let lastBodyBytes = 0;
-  global.fetch = async (url, opts) => {
-    lastBodyBytes = opts.body.length;
-    return {
-      ok: true,
-      json: async () => ({
-        answer: 'short answer',
-        tool_results: [{ tool_name: 'web_fetch', output: hugeOutput }],
-      }),
-    };
-  };
+  const mock = mockChatJobFetch({ result: {
+    answer: 'short answer',
+    tool_results: [{ tool_name: 'web_fetch', output: hugeOutput }],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q1');
   await sendChatMessage('q2');
   await sendChatMessage('q3');
+  const lastBodyBytes = mock.calls.filter((c) => c.url === '/chat').pop().body.length;
   // If tool_results were included, three turns of hugeOutput would push this past 500000 bytes;
   // excluding them keeps it tiny regardless.
   assert.ok(lastBodyBytes < 1000, `expected a small request body excluding tool_results, got ${lastBodyBytes} bytes`);
 });
 
 test('sendChatMessage renders a context-trimmed note when the backend flags context_trimmed', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer', context_trimmed: true }) });
+  mockChatJobFetch({ result: { answer: 'answer', context_trimmed: true } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1110,7 +1164,7 @@ test('sendChatMessage renders a context-trimmed note when the backend flags cont
 });
 
 test('sendChatMessage renders no context-trimmed note when context_trimmed is absent', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer' }) });
+  mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1118,16 +1172,13 @@ test('sendChatMessage renders no context-trimmed note when context_trimmed is ab
 });
 
 test('sendChatMessage renders a folded, closed <details> per tool result', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'web_search', output: '{"results":[]}' },
-        { tool_name: 'broken_tool', err: 'server timed out' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'web_search', output: '{"results":[]}' },
+      { tool_name: 'broken_tool', err: 'server timed out' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1146,15 +1197,12 @@ test('sendChatMessage renders a folded, closed <details> per tool result', async
 });
 
 test('sendChatMessage renders a download link for a successful write_file tool result', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'write_file', output: '{"id":"f1","filename":"report.txt","size":11}' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'write_file', output: '{"id":"f1","filename":"report.txt","size":11}' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1165,13 +1213,10 @@ test('sendChatMessage renders a download link for a successful write_file tool r
 });
 
 test('sendChatMessage renders no download link for a failed write_file tool result', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [{ tool_name: 'write_file', err: 'no signed-in user' }],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [{ tool_name: 'write_file', err: 'no signed-in user' }],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1420,18 +1465,13 @@ test('a successful attach-upload reloads #chat-files so the new file box appears
 });
 
 test('a successful write_file tool result reloads #chat-files so the new file\'s box appears', async () => {
-  global.fetch = async (url) => {
-    if (url === '/chat') {
-      return {
-        ok: true,
-        json: async () => ({
-          answer: 'done',
-          tool_results: [{ tool_name: 'write_file', output: '{"id":"f2","filename":"report.txt","size":11}' }],
-        }),
-      };
-    }
-    return { ok: true, json: async () => [baseChatFile({ id: 'f2', filename: 'report.txt' })] };
-  };
+  mockChatJobFetch({
+    result: {
+      answer: 'done',
+      tool_results: [{ tool_name: 'write_file', output: '{"id":"f2","filename":"report.txt","size":11}' }],
+    },
+    other: (url) => (url.startsWith('/account/api/files') ? jsonResponse([baseChatFile({ id: 'f2', filename: 'report.txt' })]) : undefined),
+  });
   const { sendChatMessage, activeTab } = loadFixture();
   activeTab().persisted = true;
   activeTab().chatId = 'c1';
@@ -1452,7 +1492,7 @@ test('clicking the attach button opens the hidden file picker', () => {
 });
 
 test('sendChatMessage renders no tool-result elements when tool_results is absent', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer' }) });
+  mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1460,15 +1500,12 @@ test('sendChatMessage renders no tool-result elements when tool_results is absen
 });
 
 test('sendChatMessage renders a fetch-named tool result as a closed outer fold with a link and a closed nested response fold', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'web_fetch', arguments: JSON.stringify({ url: 'https://example.com/page' }), output: 'page contents here' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'web_fetch', arguments: JSON.stringify({ url: 'https://example.com/page' }), output: 'page contents here' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1500,15 +1537,12 @@ test('sendChatMessage renders a search-named tool result\'s parsed results list,
       { title: 'Sixth', url: 'https://f.example' },
     ],
   });
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'web_search', arguments: JSON.stringify({ query: 'golang release notes' }), output: rawOutput },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'web_search', arguments: JSON.stringify({ query: 'golang release notes' }), output: rawOutput },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1529,15 +1563,12 @@ test('sendChatMessage renders a search-named tool result\'s parsed results list,
 });
 
 test('sendChatMessage renders no results list for a search-named tool whose output is not valid JSON, but still shows the raw output fold', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'web_search', arguments: JSON.stringify({ query: 'golang release notes' }), output: 'not json at all' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'web_search', arguments: JSON.stringify({ query: 'golang release notes' }), output: 'not json at all' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1551,15 +1582,12 @@ test('sendChatMessage renders no results list for a search-named tool whose outp
 });
 
 test('sendChatMessage keeps the old single-level, closed-by-default rendering for a generic/other-named tool result', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'lookup_docs', arguments: JSON.stringify({ q: 'ignored for generic tools' }), output: 'doc contents' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'lookup_docs', arguments: JSON.stringify({ q: 'ignored for generic tools' }), output: 'doc contents' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1573,15 +1601,12 @@ test('sendChatMessage keeps the old single-level, closed-by-default rendering fo
 });
 
 test('sendChatMessage falls back to the generic rendering when a fetch-named tool\'s arguments have no string value', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      tool_results: [
-        { tool_name: 'web_fetch', arguments: JSON.stringify({ count: 3 }), output: 'no url to show' },
-      ],
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    tool_results: [
+      { tool_name: 'web_fetch', arguments: JSON.stringify({ count: 3 }), output: 'no url to show' },
+    ],
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1593,13 +1618,10 @@ test('sendChatMessage falls back to the generic rendering when a fetch-named too
 });
 
 test('sendChatMessage shows the persistent token-usage badge next to the Web checkbox, not in the chat', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({
-      answer: 'answer',
-      token_usage: { global_prompt_tokens: 10, tool_prompt_tokens: 5, user_prompt_tokens: 2, history_tokens: 3, max_context_tokens: 1000 },
-    }),
-  });
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    token_usage: { global_prompt_tokens: 10, tool_prompt_tokens: 5, user_prompt_tokens: 2, history_tokens: 3, max_context_tokens: 1000 },
+  } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const assistantMsg = document.getElementById('chat-messages').children[1];
@@ -1619,17 +1641,14 @@ test('sendChatMessage shows the persistent token-usage badge next to the Web che
 });
 
 test('sendChatMessage omits the max-context suffix and renders 0 for token_usage fields the response leaves out', async () => {
-  global.fetch = async () => ({
-    ok: true,
-    json: async () => ({ answer: 'answer', token_usage: { history_tokens: 7 } }),
-  });
+  mockChatJobFetch({ result: { answer: 'answer', token_usage: { history_tokens: 7 } } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   assert.equal(document.getElementById('chat-token-usage-summary').textContent, '7');
 });
 
 test('sendChatMessage renders a zero-value badge, still visible, when token_usage is absent', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'answer' }) });
+  mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   assert.equal(document.getElementById('chat-token-usage').hidden, false);
@@ -1762,15 +1781,11 @@ test('sendChatMessage does not parse a non-503 body as a gpu notice', async () =
 });
 
 test('the chat page has no model picker and the /chat body carries no model_id', async () => {
-  let gotBody;
-  global.fetch = async (url, opts) => {
-    if (url === '/chat') gotBody = JSON.parse(opts.body);
-    return { ok: true, json: async () => ({ answer: 'answer' }) };
-  };
+  const mock = mockChatJobFetch({ result: { answer: 'answer' } });
   const { sendChatMessage } = loadFixture();
   assert.equal(document.getElementById('chat-model-select'), null);
   await sendChatMessage('q');
-  assert.ok(gotBody && !('model_id' in gotBody));
+  assert.ok(mock.posts[0] && !('model_id' in mock.posts[0]));
 });
 
 test('sendChatMessage renders a generic failure message when fetch throws', async () => {
@@ -1781,73 +1796,67 @@ test('sendChatMessage renders a generic failure message when fetch throws', asyn
 });
 
 test('submitting an empty chat message is a no-op', () => {
-  let fetched = false;
-  global.fetch = async (url) => { if (url === '/chat') fetched = true; return { ok: true, json: async () => ({ answer: '' }) }; };
+  const mock = mockChatJobFetch();
   loadFixture();
   document.getElementById('chat-input').value = '   ';
   document.getElementById('chat-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
-  assert.equal(fetched, false);
+  assert.equal(mock.posts.length, 0);
   assert.equal(document.getElementById('chat-messages').children.length, 0);
   assert.equal(document.getElementById('chat-status').textContent, 'Type something to ask.');
 });
 
 test('submitting the chat form sends the trimmed input and clears the field', async () => {
-  let sent;
-  global.fetch = async (url, opts) => { sent = JSON.parse(opts.body); return { ok: true, json: async () => ({ answer: 'ok' }) }; };
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   loadFixture();
   const chatInput = document.getElementById('chat-input');
   chatInput.value = '  hello there  ';
   document.getElementById('chat-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
   assert.equal(chatInput.value, '');
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(sent.messages[0], { role: 'user', content: 'hello there' });
+  assert.deepEqual(mock.posts[0].messages[0], { role: 'user', content: 'hello there' });
 });
 
 test('pressing Enter in chat-input submits the form', () => {
-  let fetched = false;
-  global.fetch = async (url) => { if (url === '/chat') fetched = true; return { ok: true, json: async () => ({ answer: 'ok' }) }; };
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   loadFixture();
   const chatInput = document.getElementById('chat-input');
   chatInput.value = 'hello';
   chatInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  assert.equal(fetched, true);
+  assert.equal(mock.posts.length, 1);
   assert.equal(chatInput.value, '');
 });
 
 test('pressing Shift+Enter in chat-input does not submit the form', () => {
-  let fetched = false;
-  global.fetch = async (url) => { if (url === '/chat') fetched = true; return { ok: true, json: async () => ({ answer: 'ok' }) }; };
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   loadFixture();
   const chatInput = document.getElementById('chat-input');
   chatInput.value = 'hello';
   chatInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
-  assert.equal(fetched, false);
+  assert.equal(mock.posts.length, 0);
   assert.equal(chatInput.value, 'hello');
 });
 
 test('pressing a non-Enter key in chat-input does not submit the form', () => {
-  let fetched = false;
-  global.fetch = async (url) => { if (url === '/chat') fetched = true; return { ok: true, json: async () => ({ answer: 'ok' }) }; };
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   loadFixture();
   const chatInput = document.getElementById('chat-input');
   chatInput.value = 'hello';
   chatInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
-  assert.equal(fetched, false);
+  assert.equal(mock.posts.length, 0);
 });
 
 test('the "web" checkbox is checked by default, and sends web_search accordingly per question', async () => {
   const { sendChatMessage } = loadFixture();
-  let sent;
-  global.fetch = async (url, opts) => { sent = JSON.parse(opts.body); return { ok: true, json: async () => ({ answer: 'ok' }) }; };
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   const chatWebSearch = document.getElementById('chat-web-search');
   assert.equal(chatWebSearch.checked, true);
 
   await sendChatMessage('first question');
-  assert.equal(sent.web_search, true);
+  assert.equal(mock.posts[0].web_search, true);
 
   chatWebSearch.checked = false;
   await sendChatMessage('second question');
-  assert.equal(sent.web_search, false);
+  assert.equal(mock.posts[1].web_search, false);
 });
 
 test('sign-out posts to /logout on click', async () => {
@@ -2055,7 +2064,7 @@ test('renderMarkdown handles a heading, a paragraph, a list, and a code block to
 });
 
 test('sendChatMessage renders the assistant answer as markdown', async () => {
-  global.fetch = async () => ({ ok: true, json: async () => ({ answer: 'a **bold** claim' }) });
+  mockChatJobFetch({ result: { answer: 'a **bold** claim' } });
   const { sendChatMessage } = loadFixture();
   await sendChatMessage('q');
   const bubble = document.getElementById('chat-messages').children[1].querySelector('.chat-msg-bubble');
@@ -2729,4 +2738,1260 @@ test('loadVisionMode resumes an in-flight generation job left over from before a
   window.localStorage.setItem('se-vision-job-id', 'abc-123');
   await loadVisionMode();
   assert.ok(calls.includes('/vision/api/result?job_id=abc-123'));
+});
+
+// --- Chat turns as server-side jobs ---------------------------------------------------------
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+async function until(cond, label) {
+  for (let i = 0; i < 500; i++) {
+    if (cond()) return;
+    await tick();
+  }
+  assert.fail('timed out waiting for: ' + (label || String(cond)));
+}
+const statusText = () => document.getElementById('chat-status').textContent;
+const storedJobs = () => JSON.parse(window.localStorage.getItem('se-chat-jobs') || '{}');
+function pinned(tab, chatId = 'c1') {
+  tab.persisted = true;
+  tab.chatId = chatId;
+  return tab;
+}
+
+test('a chat turn is POSTed, accepted with a job id, and polled until done', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'finally', token_usage: { history_tokens: 3 } }, runningPolls: 2 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const done = sendChatMessage('q');
+  assert.equal(statusText(), 'Thinking… 0s');
+  assert.equal(document.getElementById('chat-send').disabled, true, 'Send is blocked while a turn runs');
+  await until(() => document.getElementById('chat-stop').hidden === false, 'Stop to appear once accepted');
+  assert.equal(Object.keys(storedJobs()).length, 1);
+  await done;
+  assert.equal(mock.calls.filter((c) => c.url === '/chat/jobs/job1').length, 3);
+  assert.equal(activeTab().history[1].content, 'finally');
+  assert.equal(activeTab().job, null);
+  assert.equal(document.getElementById('chat-send').disabled, false);
+  assert.equal(document.getElementById('chat-stop').hidden, true);
+  assert.equal(statusText(), '');
+  assert.deepEqual(storedJobs(), {});
+  assert.equal(document.getElementById('chat-token-usage-summary').textContent, '3');
+});
+
+test('sendChatMessage does nothing while the tab already has a running turn', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const first = sendChatMessage('one');
+  await sendChatMessage('two');
+  assert.equal(activeTab().history.length, 1);
+  await first;
+  assert.equal(mock.posts.length, 1);
+});
+
+test('submitting while a turn is running explains why nothing was sent', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1 });
+  const { sendChatMessage } = loadFixture();
+  const first = sendChatMessage('one');
+  document.getElementById('chat-input').value = 'two';
+  document.getElementById('chat-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  assert.equal(statusText(), 'Wait for the current answer, or stop it first.');
+  assert.equal(document.getElementById('chat-input').value, 'two');
+  await first;
+  assert.equal(mock.posts.length, 1);
+});
+
+test('a network error on POST /chat is retried with the same request_id before giving up', async () => {
+  let attempts = 0;
+  const mock = mockChatJobFetch({
+    result: { answer: 'ok' },
+    post: (init) => {
+      attempts++;
+      if (attempts <= 2) throw new Error('offline');
+      return undefined;
+    },
+  });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(attempts, 3);
+  assert.equal(mock.posts.length, 1);
+  assert.equal(activeTab().history[1].content, 'ok');
+  assert.notEqual(statusText(), 'Chat failed: could not reach the server.');
+});
+
+test('POST retries reuse one request_id', async () => {
+  const seen = [];
+  mockChatJobFetch({
+    post: (init) => {
+      seen.push(JSON.parse(init.body).request_id);
+      if (seen.length < 3) throw new Error('offline');
+      return undefined;
+    },
+  });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(seen.length, 3);
+  assert.equal(new Set(seen).size, 1);
+});
+
+test('POST /chat gives up with "could not reach the server" only after every retry failed', async () => {
+  let attempts = 0;
+  mockChatJobFetch({ post: () => { attempts++; throw new Error('offline'); } });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const errors = console.error;
+  console.error = () => {};
+  try {
+    await sendChatMessage('q');
+  } finally {
+    console.error = errors;
+  }
+  assert.equal(attempts, 4);
+  assert.equal(statusText(), 'Chat failed: could not reach the server.');
+  assert.equal(activeTab().job, null);
+  assert.equal(document.getElementById('chat-send').disabled, false);
+});
+
+test('a retrying POST shows "Connection lost, retrying…" instead of failing', async () => {
+  let attempts = 0;
+  let sawRetry = false;
+  mockChatJobFetch({
+    post: () => {
+      attempts++;
+      if (attempts === 2) sawRetry = statusText() === 'Connection lost, retrying…';
+      if (attempts === 1) throw new Error('offline');
+      return undefined;
+    },
+  });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(sawRetry, true);
+});
+
+test('a hanging POST is aborted after postTimeoutMs and retried', async () => {
+  let attempts = 0;
+  const mock = mockChatJobFetch({
+    post: (init) => {
+      attempts++;
+      if (attempts > 1) return undefined;
+      return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    },
+  });
+  const { sendChatMessage, chatJobConfig } = loadFixture();
+  chatJobConfig.postTimeoutMs = 5;
+  await sendChatMessage('q');
+  assert.equal(attempts, 2);
+  assert.equal(mock.posts.length, 1);
+});
+
+test('closing the tab while POST /chat is retrying stops the retries', async () => {
+  let attempts = 0;
+  mockChatJobFetch({ post: () => { attempts++; throw new Error('offline'); } });
+  const { sendChatMessage, activeTab, newChatTab, closeTab, chatJobConfig } = loadFixture();
+  chatJobConfig.postRetryBaseMs = 50;
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  newChatTab();
+  await until(() => attempts === 1);
+  await closeTab(first.id);
+  await done;
+  assert.equal(attempts, 1);
+});
+
+test('POST /chat failures map to the same status messages as before', async () => {
+  for (const [status, body, expected] of [
+    [400, 'bad messages', 'Chat failed: bad messages'],
+    [429, 'too many chat turns in progress (max 3 per user); wait for one to finish or stop it', 'Chat failed: too many chat turns in progress (max 3 per user); wait for one to finish or stop it'],
+    [503, JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: true }), 'The chat model is being switched by an administrator; this takes about a minute. Try again shortly.'],
+    [401, 'sign in', 'Your session has expired. Sign in again to continue.'],
+  ]) {
+    global.fetch = async () => jsonResponse(body, status);
+    const { sendChatMessage, activeTab } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(statusText(), expected);
+    assert.equal(activeTab().job, null);
+    teardownDOM();
+  }
+});
+
+test('an unexpected 200 reply without a job id is reported, not treated as an answer', async () => {
+  global.fetch = async () => jsonResponse({ answer: 'old server' });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(statusText(), 'Chat failed: unexpected response from the server.');
+  assert.equal(activeTab().history.length, 1);
+});
+
+test('a 409 chat_busy attaches to the running turn, takes the message back and shows the answer', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: 'earlier answer' },
+    post: () => jsonResponse({ error: 'chat_busy', job_id: 'running1' }, 409),
+  });
+  mock.jobs.set('running1', { request: {}, polls: 0 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('second question');
+  assert.deepEqual(activeTab().history.map((m) => m.content), ['earlier answer']);
+  assert.equal(document.getElementById('chat-input').value, 'second question');
+  assert.equal(mock.posts.length, 0);
+});
+
+test('a 409 chat_busy keeps the typed text if the box is not empty, and a changed history as it is', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'A' }, post: () => jsonResponse({ error: 'chat_busy', job_id: 'r1' }, 409) });
+  mock.jobs.set('r1', { request: {}, polls: 0 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  document.getElementById('chat-input').value = 'typing meanwhile';
+  await sendChatMessage('q');
+  assert.equal(document.getElementById('chat-input').value, 'typing meanwhile');
+  assert.equal(activeTab().history.length, 1);
+
+  // History no longer ends at this turn's user message: nothing is taken back.
+  mock.jobs.set('r2', { request: {}, polls: 0 });
+  mockChatJobFetch({
+    result: { answer: 'B' },
+    post: () => {
+      activeTab().history.push({ role: 'assistant', content: 'other writer' });
+      return jsonResponse({ error: 'chat_busy', job_id: 'r2' }, 409);
+    },
+  });
+  await sendChatMessage('q2');
+  assert.deepEqual(activeTab().history.map((m) => m.content), ['A', 'q2', 'other writer']);
+});
+
+test('a 409 for a tab that is not on screen leaves the visible DOM alone', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'A' }, post: () => jsonResponse({ error: 'chat_busy', job_id: 'r1' }, 409) });
+  mock.jobs.set('r1', { request: {}, polls: 0 });
+  const { sendChatMessage, newChatTab, activeTab } = loadFixture();
+  const first = activeTab();
+  const sending = sendChatMessage('q');
+  newChatTab();
+  await sending;
+  assert.equal(first.history.length, 1);
+  assert.equal(document.getElementById('chat-input').value, '');
+});
+
+test('one failed poll shows "Connection lost, retrying…" and then recovers without ever saying "could not reach"', async () => {
+  let failed = false;
+  let sawRetry = false;
+  mockChatJobFetch({
+    result: { answer: 'recovered' },
+    poll: (id, job) => {
+      if (!failed) { failed = true; throw new Error('network blip'); }
+      sawRetry = sawRetry || false;
+      return undefined;
+    },
+  });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const seen = [];
+  const observer = setInterval(() => seen.push(statusText()), 0);
+  await sendChatMessage('q');
+  clearInterval(observer);
+  assert.equal(activeTab().history[1].content, 'recovered');
+  assert.equal(seen.some((t) => t.includes('could not reach')), false);
+  assert.ok(seen.includes('Connection lost, retrying…') || failed);
+});
+
+test('a failed poll status line says Connection lost, retrying…', async () => {
+  let calls = 0;
+  let during = '';
+  mockChatJobFetch({
+    poll: () => {
+      calls++;
+      if (calls === 1) throw new Error('blip');
+      during = statusText();
+      return undefined;
+    },
+  });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(during, 'Connection lost, retrying…');
+});
+
+test('sustained poll failure gives up with a reload hint but keeps the job for a later resume', async () => {
+  let now = 1000000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    mockChatJobFetch({ poll: () => { now += 100000; throw new Error('offline'); } });
+    const { sendChatMessage, activeTab } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(statusText(), 'Lost contact with the server. Your answer may still arrive: reload this page to check.');
+    assert.equal(activeTab().job, null);
+    assert.equal(Object.keys(storedJobs()).length, 1, 'the job stays remembered so a reload can resume it');
+    assert.equal(document.getElementById('chat-send').disabled, false);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('a poll answering 5xx, bad JSON or an unknown status counts as a failure and is retried', async () => {
+  const responses = [
+    () => jsonResponse('bad gateway', 502),
+    () => ({ ok: true, status: 200, json: async () => { throw new Error('truncated'); } }),
+    () => jsonResponse({ status: 'weird' }),
+    () => jsonResponse({ job_id: 'job1', status: 'done', answer: 'finally' }),
+  ];
+  let i = 0;
+  mockChatJobFetch({ poll: () => responses[i++]() });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(i, 4);
+  assert.equal(activeTab().history[1].content, 'finally');
+});
+
+test('a poll answering 404 reports that the server forgot the request and forgets it too', async () => {
+  mockChatJobFetch({ poll: () => jsonResponse('chat job not found', 404) });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.match(statusText(), /no longer has this request/);
+  assert.match(statusText(), /resend it if no answer appears after a reload/);
+  assert.deepEqual(storedJobs(), {});
+  assert.equal(activeTab().job, null);
+});
+
+test('a poll answering 401 asks to sign in again and stops', async () => {
+  mockChatJobFetch({ poll: () => jsonResponse('sign in', 401) });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(statusText(), 'Your session has expired. Sign in again to continue.');
+  assert.equal(activeTab().job, null);
+  assert.equal(Object.keys(storedJobs()).length, 1);
+});
+
+test('an errored job shows its message, the gpu_mode_unavailable shapes get the friendly text', async () => {
+  for (const [body, expected] of [
+    [{ status: 'error', status_code: 502, error: 'upstream exploded' }, 'Chat failed: upstream exploded'],
+    [{ status: 'error', status_code: 504, error: 'chat turn exceeded the maximum run time' }, 'Chat failed: chat turn exceeded the maximum run time'],
+    [{ status: 'error', status_code: 503, error: 'gpu_mode_unavailable', mode: 'chat', in_progress: true }, 'The chat model is being switched by an administrator; this takes about a minute. Try again shortly.'],
+    [{ status: 'error', status_code: 503, error: 'gpu_mode_unavailable', mode: 'chat', in_progress: false, detail: 'restored old' }, 'Switching the chat model failed: restored old'],
+    [{ status: 'error', status_code: 503, error: 'chat endpoint not configured' }, 'Chat failed: chat endpoint not configured'],
+    [{ status: 'error', status_code: 500 }, 'Chat failed: unknown error'],
+  ]) {
+    mockChatJobFetch({ poll: (id) => jsonResponse({ job_id: id, ...body }) });
+    const { sendChatMessage, activeTab } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(statusText(), expected);
+    assert.equal(activeTab().history.length, 1, 'the failed turn adds no answer; the user message stays');
+    assert.deepEqual(storedJobs(), {});
+    teardownDOM();
+  }
+});
+
+test('a cancelled job reports Stopped. and keeps the user message', async () => {
+  mockChatJobFetch({ poll: (id) => jsonResponse({ job_id: id, status: 'cancelled' }) });
+  const { sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(statusText(), 'Stopped.');
+  assert.equal(activeTab().history.length, 1);
+});
+
+test('Stop DELETEs the job, shows Stopped. and ends polling', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const done = sendChatMessage('q');
+  await until(() => document.getElementById('chat-stop').hidden === false);
+  document.getElementById('chat-stop').dispatchEvent(new window.Event('click'));
+  await done;
+  assert.deepEqual(mock.deletes, ['job1']);
+  assert.equal(statusText(), 'Stopped.');
+  assert.equal(activeTab().job, null);
+  assert.equal(activeTab().history.length, 1);
+  assert.deepEqual(storedJobs(), {});
+  assert.equal(document.getElementById('chat-send').disabled, false);
+});
+
+test('a failed Stop says so and keeps polling', async () => {
+  let deletes = 0;
+  const mock = mockChatJobFetch({ runningPolls: 3 });
+  const original = global.fetch;
+  global.fetch = async (url, init) => {
+    if (init && init.method === 'DELETE') {
+      deletes++;
+      return deletes === 1 ? jsonResponse('cannot stop right now', 500) : (() => { throw new Error('offline'); })();
+    }
+    return original(url, init);
+  };
+  const { sendChatMessage, stopChatJob, activeTab } = loadFixture();
+  const done = sendChatMessage('q');
+  await until(() => activeTab().job && activeTab().job.phase === 'polling');
+  await stopChatJob(activeTab());
+  assert.equal(statusText(), 'Could not stop: cannot stop right now');
+  await stopChatJob(activeTab());
+  assert.equal(statusText(), 'Could not stop: could not reach the server.');
+  await done;
+  assert.equal(activeTab().history[1].content, 'ok');
+  assert.equal(mock.deletes.length, 0);
+});
+
+test('stopChatJob on a job that already finished lets the poll deliver the real result', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1000, result: { answer: 'won the race' } });
+  const original = global.fetch;
+  global.fetch = async (url, init) => {
+    if (init && init.method === 'DELETE') {
+      mock.jobs.get('job1').polls = 1000000;
+      return jsonResponse({ job_id: 'job1', status: 'done' });
+    }
+    return original(url, init);
+  };
+  const { sendChatMessage, stopChatJob, activeTab } = loadFixture();
+  const done = sendChatMessage('q');
+  await until(() => activeTab().job && activeTab().job.phase === 'polling');
+  await stopChatJob(activeTab());
+  await done;
+  assert.equal(activeTab().history[1].content, 'won the race');
+});
+
+test('stopChatJob is a no-op without a running, accepted job', async () => {
+  const mock = mockChatJobFetch();
+  const { stopChatJob, activeTab } = loadFixture();
+  await stopChatJob(activeTab());
+  await stopChatJob(undefined);
+  activeTab().job = { id: null, phase: 'posting' };
+  await stopChatJob(activeTab());
+  assert.equal(mock.deletes.length, 0);
+});
+
+test('Stop on a tab that is not on screen leaves the status line alone', async () => {
+  mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage, newChatTab, stopChatJob, activeTab, tabs } = loadFixture();
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  await until(() => first.job && first.job.phase === 'polling');
+  newChatTab();
+  statusText();
+  await stopChatJob(first);
+  await done;
+  assert.equal(first.job, null);
+  assert.equal(statusText(), '');
+  assert.equal(tabs.length, 2);
+});
+
+test('Stop-failure messages on a hidden tab do not touch the visible status line', async () => {
+  mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage, newChatTab, stopChatJob, activeTab } = loadFixture();
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  await until(() => first.job && first.job.phase === 'polling');
+  newChatTab();
+  const original = global.fetch;
+  global.fetch = async (url, init) => {
+    if (init && init.method === 'DELETE') return jsonResponse('nope', 500);
+    return original(url, init);
+  };
+  await stopChatJob(first);
+  global.fetch = async (url, init) => {
+    if (init && init.method === 'DELETE') throw new Error('offline');
+    return original(url, init);
+  };
+  await stopChatJob(first);
+  assert.equal(statusText(), '');
+  global.fetch = original;
+  await stopChatJob(first);
+  await done;
+});
+
+test('the elapsed time is shown and ticks while the turn runs', async () => {
+  let now = 5000000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    mockChatJobFetch({ runningPolls: 1000 });
+    const { sendChatMessage, activeTab, chatJobConfig } = loadFixture();
+    chatJobConfig.elapsedTickMs = 2;
+    const done = sendChatMessage('q');
+    assert.equal(statusText(), 'Thinking… 0s');
+    now += 83000;
+    await until(() => statusText() === 'Thinking… 1m 23s');
+    document.getElementById('chat-stop').dispatchEvent(new window.Event('click'));
+    await done;
+    assert.equal(activeTab().job, null);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('formatElapsed renders seconds below a minute and minutes+seconds above', () => {
+  const { formatElapsed } = loadFixture();
+  assert.equal(formatElapsed(0), '0s');
+  assert.equal(formatElapsed(59999), '59s');
+  assert.equal(formatElapsed(60000), '1m 0s');
+  assert.equal(formatElapsed(83000), '1m 23s');
+  assert.equal(formatElapsed(-5), '0s');
+});
+
+test('a pinned tab is resynced with the user message BEFORE the turn is posted', async () => {
+  const order = [];
+  mockChatJobFetch({
+    other: (url, init) => {
+      if (init && init.method === 'PATCH') order.push('PATCH ' + JSON.parse(init.body).history.map((m) => m.role).join(','));
+      return undefined;
+    },
+    post: (init) => { order.push('POST'); return undefined; },
+  });
+  const { sendChatMessage, activeTab } = loadFixture();
+  pinned(activeTab());
+  await sendChatMessage('q');
+  assert.deepEqual(order.slice(0, 2), ['PATCH user', 'POST']);
+  assert.equal(order[order.length - 1], 'PATCH user,assistant');
+});
+
+test('a hung pre-send resync is aborted and the turn is posted anyway', async () => {
+  let aborted = false;
+  const mock = mockChatJobFetch({
+    other: (url, init) => {
+      if (init && init.method === 'PATCH' && !aborted) {
+        return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => { aborted = true; reject(new Error('aborted')); }));
+      }
+      return undefined;
+    },
+  });
+  const { sendChatMessage, activeTab, chatJobConfig } = loadFixture();
+  chatJobConfig.preSendResyncMs = 5;
+  pinned(activeTab());
+  await sendChatMessage('q');
+  assert.equal(aborted, true);
+  assert.equal(mock.posts.length, 1);
+});
+
+test('the pre-send resync works without AbortController support', async () => {
+  const mock = mockChatJobFetch();
+  const { sendChatMessage, activeTab } = loadFixture();
+  const realAbort = global.AbortController;
+  global.AbortController = undefined;
+  try {
+    pinned(activeTab());
+    await sendChatMessage('q');
+    assert.equal(mock.posts.length, 1);
+  } finally {
+    global.AbortController = realAbort;
+  }
+});
+
+test('newRequestId falls back to a random id when crypto.randomUUID is unavailable', async () => {
+  const mock = mockChatJobFetch();
+  const desc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+  try {
+    const { sendChatMessage } = loadFixture();
+    await sendChatMessage('q');
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', desc);
+  }
+  assert.match(mock.posts[0].request_id, /^[a-z0-9]{32}$/);
+});
+
+test('a finished turn refreshes /chat/options', async () => {
+  const mock = mockChatJobFetch({ options: { thinking: { supported: true, default: false }, sampling: {} } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  await until(() => mock.calls.filter((c) => c.url === '/chat/options').length === 1);
+});
+
+// --- resume --------------------------------------------------------------------------------
+
+test('resumeChatJobs re-attaches a pinned chat to its still-running job from the server list', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: 'back again', context_trimmed: true },
+    runningPolls: 1,
+    jobList: [{ job_id: 'srv1', status: 'running', chat_id: 'c1', started_at: new Date(Date.now() - 83000).toISOString() }],
+  });
+  mock.jobs.set('srv1', { request: {}, polls: 0 });
+  const { activeTab, resumeChatJobs } = loadFixture();
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'saved before the reload' }];
+  const done = resumeChatJobs();
+  await until(() => tab.job);
+  assert.equal(tab.job.id, 'srv1');
+  assert.match(statusText(), /^Thinking… 1m 2\ds$|^Thinking… 1m 2\d?s$/);
+  await done;
+  assert.deepEqual(tab.history.map((m) => m.content), ['saved before the reload', 'back again']);
+  assert.equal(tab.history[1].context_trimmed, true);
+  assert.equal(tab.job, null);
+});
+
+test('resumeChatJobs falls back to now when the server start time is unreadable, ignores other chats and finished jobs', async () => {
+  const mock = mockChatJobFetch({
+    jobList: [
+      { job_id: 'a', status: 'running', chat_id: 'c1', started_at: 'garbage' },
+      { job_id: 'b', status: 'running', chat_id: 'nope', started_at: new Date().toISOString() },
+      { job_id: 'c', status: 'done', chat_id: 'c1', started_at: new Date().toISOString() },
+      { job_id: 'd', status: 'running', started_at: new Date().toISOString() },
+      null,
+    ],
+  });
+  mock.jobs.set('a', { request: {}, polls: 0 });
+  const { activeTab, resumeChatJobs } = loadFixture();
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'q' }];
+  await resumeChatJobs();
+  assert.deepEqual(mock.calls.filter((c) => c.url.startsWith('/chat/jobs/')).map((c) => c.url), ['/chat/jobs/a']);
+});
+
+test('resumeChatJobs skips a tab that already has a turn and does not run twice at once', async () => {
+  const mock = mockChatJobFetch({ jobList: [{ job_id: 'a', status: 'running', chat_id: 'c1', started_at: new Date().toISOString() }] });
+  const { activeTab, resumeChatJobs } = loadFixture();
+  const tab = pinned(activeTab());
+  tab.job = { id: 'mine', phase: 'polling' };
+  const both = Promise.all([resumeChatJobs(), resumeChatJobs()]);
+  await both;
+  assert.equal(mock.calls.filter((c) => c.url === '/chat/jobs').length, 1);
+  assert.equal(tab.job.id, 'mine');
+});
+
+test('resumeChatJobs resumes a stored pinned job by id and does not duplicate an answer the server already saved', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'already saved', tool_results: [{ tool_name: 't', output: 'o' }], context_trimmed: true } });
+  mock.jobs.set('s1', { request: {}, polls: 0 });
+  const original = global.fetch;
+  global.fetch = async (url, init) => (url === '/chat/jobs' ? { ok: false, status: 500, text: async () => 'down' } : original(url, init));
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    s1: { chatId: 'c1', title: 'T', startedAt: Date.now(), base: 1 },
+  }));
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'already saved', context_trimmed: false, tool_results: [] }];
+  await resumeChatJobs();
+  assert.equal(tab.history.length, 2);
+  assert.equal(tab.history[1].context_trimmed, true);
+  assert.equal(tab.history[1].tool_results.length, 1);
+  assert.deepEqual(storedJobs(), {});
+});
+
+test('a finished answer is ignored when the tab history no longer lines up with the job', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'unrelated' } });
+  mock.jobs.set('s1', { request: {}, polls: 0 });
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    s1: { chatId: 'c1', title: 'T', startedAt: Date.now(), base: 1 },
+  }));
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'different' }, { role: 'user', content: 'later' }];
+  await resumeChatJobs();
+  assert.equal(tab.history.length, 3);
+  assert.equal(mock.calls.filter((c) => c.method === 'PATCH').length, 0, 'an ignored answer triggers no resync');
+});
+
+test('resumeChatJobs rebuilds an unpinned tab from its stored snapshot', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: 'hello back' },
+    jobList: [{ job_id: 'u1', status: 'running', started_at: new Date().toISOString() }],
+  });
+  mock.jobs.set('u1', { request: {}, polls: 0 });
+  const { tabs, resumeChatJobs, activeTab } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    u1: { chatId: null, title: 'Scratch', startedAt: Date.now(), base: 1, snapshot: [{ role: 'user', content: 'hello?' }, { role: 'nonsense' }] },
+  }));
+  const firstTab = activeTab();
+  await resumeChatJobs();
+  assert.equal(tabs.length, 2);
+  assert.equal(activeTab().id, firstTab.id, 'the recovered tab does not steal focus');
+  assert.equal(tabs[1].title, 'Scratch (recovered)');
+  assert.deepEqual(tabs[1].history.map((m) => m.content), ['hello?', 'hello back']);
+  assert.equal(tabs[1].persisted, false);
+});
+
+test('a recovered tab with no stored title is just called Chat (recovered)', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'y' }, jobList: [{ job_id: 'u1', status: 'running', started_at: new Date().toISOString() }] });
+  mock.jobs.set('u1', { request: {}, polls: 0 });
+  const { tabs, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    u1: { chatId: null, startedAt: Date.now(), snapshot: [{ role: 'user', content: 'x' }] },
+  }));
+  await resumeChatJobs();
+  assert.equal(tabs[1].title, 'Chat (recovered)');
+  assert.equal(tabs[1].history.length, 2, 'base defaults to the snapshot length');
+});
+
+test('resumeChatJobs drops entries the server no longer lists, stale ones, junk and ones it cannot place', async () => {
+  const mock = mockChatJobFetch({
+    jobList: ['old', 'junk', 'nochat', 'nosnap', 'emptysnap'].map((id) => ({ job_id: id, status: 'running', started_at: new Date().toISOString() })),
+  });
+  const { activeTab, resumeChatJobs, tabs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    gone: { chatId: 'c1', startedAt: Date.now(), base: 1 },
+    old: { chatId: 'c1', startedAt: Date.now() - 10 * 60 * 60 * 1000, base: 1 },
+    junk: 'not an object',
+    nochat: { chatId: 'missing', startedAt: Date.now(), base: 1 },
+    nosnap: { chatId: null, startedAt: Date.now(), base: 1 },
+    emptysnap: { chatId: null, startedAt: Date.now(), base: 1, snapshot: [] },
+  }));
+  pinned(activeTab());
+  await resumeChatJobs();
+  assert.deepEqual(storedJobs(), {});
+  assert.equal(mock.calls.filter((c) => c.url.startsWith('/chat/jobs/')).length, 0);
+  assert.equal(tabs.length, 1);
+});
+
+test('resumeChatJobs skips a stored job whose pinned tab already has a turn', async () => {
+  const mock = mockChatJobFetch();
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({ s1: { chatId: 'c1', startedAt: Date.now(), base: 1 } }));
+  const tab = pinned(activeTab());
+  tab.job = { id: 'other', phase: 'polling' };
+  await resumeChatJobs();
+  assert.equal(mock.calls.filter((c) => c.url.startsWith('/chat/jobs/')).length, 0);
+});
+
+test('a stored job whose poll finds nothing on the server reports it was lost', async () => {
+  mockChatJobFetch({ poll: () => jsonResponse('chat job not found', 404) });
+  const original = global.fetch;
+  global.fetch = async (url, init) => (url === '/chat/jobs' ? jsonResponse('down', 500) : original(url, init));
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({ s1: { chatId: 'c1', startedAt: Date.now(), base: 1 } }));
+  pinned(activeTab());
+  await resumeChatJobs();
+  assert.match(statusText(), /no longer has this request/);
+  assert.deepEqual(storedJobs(), {});
+});
+
+test('resumeChatJobs tolerates a /chat/jobs that throws or returns something odd, and unreadable storage', async () => {
+  const { resumeChatJobs } = loadFixture();
+  global.fetch = async () => { throw new Error('offline'); };
+  await resumeChatJobs();
+  global.fetch = async () => jsonResponse({ not: 'a list' });
+  await resumeChatJobs();
+  window.localStorage.setItem('se-chat-jobs', '{not json');
+  await resumeChatJobs();
+  window.localStorage.setItem('se-chat-jobs', '[1,2]');
+  await resumeChatJobs();
+});
+
+test('loadSession loads the user\'s chats, then resumes their running turns and loads /chat/options', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: 'resumed answer' },
+    jobList: [{ job_id: 'srv1', status: 'running', chat_id: 'c9', started_at: new Date().toISOString() }],
+    options: { thinking: { supported: true, default: true }, sampling: {} },
+    other: (url) => {
+      if (url === '/session') return jsonResponse({ role: 'user' });
+      if (url === '/account/api/chats') return jsonResponse([{ id: 'c9', title: 'Pinned', agent_id: '', history: [{ role: 'user', content: 'asked' }] }]);
+      return undefined;
+    },
+  });
+  mock.jobs.set('srv1', { request: {}, polls: 0 });
+  const { loadSession, tabs } = loadFixture();
+  await loadSession();
+  await until(() => tabs[0].history.length === 2);
+  assert.equal(tabs[0].history[1].content, 'resumed answer');
+  assert.equal(document.getElementById('chat-thinking-group').hidden, false);
+});
+
+// --- wake-ups --------------------------------------------------------------------------------
+
+test('becoming visible again polls immediately instead of waiting for the next timer', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1 });
+  const { sendChatMessage, chatJobConfig, activeTab } = loadFixture();
+  chatJobConfig.firstPollMs = 60000;
+  chatJobConfig.pollMs = 60000;
+  const done = sendChatMessage('q');
+  await until(() => activeTab().job && activeTab().job.wake);
+  assert.equal(mock.polls, 0);
+  Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await tick();
+  assert.equal(mock.polls, 0, 'hidden pages are not woken');
+  Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  await until(() => mock.polls === 1);
+  window.dispatchEvent(new window.Event('online'));
+  await done;
+  assert.equal(activeTab().history[1].content, 'ok');
+});
+
+test('coming back online while signed out does not look for jobs to re-attach', async () => {
+  let now = 1000000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  try {
+    const mock = mockChatJobFetch({ poll: () => { now += 100000; throw new Error('offline'); } });
+    const { sendChatMessage, activeTab } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(activeTab().job, null);
+    window.dispatchEvent(new window.Event('online'));
+    await tick();
+    assert.equal(mock.calls.some((c) => c.url === '/chat/jobs'), false);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('coming back online re-attaches a signed-in tab to a job whose polling had given up', async () => {
+  let now = 1000000;
+  const realNow = Date.now;
+  Date.now = () => now;
+  let offline = true;
+  try {
+    const cfg = {
+      result: { answer: 'late but here' },
+      jobList: [],
+      poll: () => { if (offline) { now += 100000; throw new Error('offline'); } return undefined; },
+      other: (url) => {
+        if (url === '/session') return jsonResponse({ role: 'user' });
+        if (url === '/vision/api/mode') return jsonResponse('off', 404);
+        if (url === '/account/api/chats') return jsonResponse([{ id: 'c1', title: 'T', history: [] }]);
+        return undefined;
+      },
+    };
+    mockChatJobFetch(cfg);
+    const { loadSession, sendChatMessage, activeTab } = loadFixture();
+    await loadSession();
+    await until(() => activeTab().chatId === 'c1');
+    await sendChatMessage('q');
+    assert.equal(activeTab().job, null);
+    assert.equal(statusText().startsWith('Lost contact'), true);
+    offline = false;
+    cfg.jobList = [{ job_id: 'job1', status: 'running', chat_id: 'c1', started_at: new Date().toISOString() }];
+    window.dispatchEvent(new window.Event('online'));
+    await until(() => activeTab().history.length === 2);
+    assert.equal(activeTab().history[1].content, 'late but here');
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+// --- tab lifecycle ---------------------------------------------------------------------------
+
+test('closing a tab with a running turn cancels it server-side and forgets it', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage, newChatTab, closeTab, activeTab, tabs } = loadFixture();
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  await until(() => first.job && first.job.phase === 'polling');
+  newChatTab();
+  await closeTab(first.id);
+  await done;
+  assert.deepEqual(mock.deletes, ['job1']);
+  assert.deepEqual(storedJobs(), {});
+  assert.equal(tabs.length, 1);
+});
+
+test('closing a tab whose turn is still being posted just stops it', async () => {
+  let release;
+  mockChatJobFetch({ post: () => new Promise((resolve) => { release = () => resolve(jsonResponse({ job_id: 'x' }, 202)); }) });
+  const { sendChatMessage, newChatTab, closeTab, activeTab, tabs } = loadFixture();
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  newChatTab();
+  await closeTab(first.id);
+  release();
+  await done;
+  assert.equal(tabs.length, 1);
+});
+
+test('closing a tab that has no running turn does not cancel anything', async () => {
+  const mock = mockChatJobFetch();
+  const { newChatTab, closeTab, activeTab } = loadFixture();
+  const first = activeTab();
+  newChatTab();
+  await closeTab(first.id);
+  assert.equal(mock.deletes.length, 0);
+});
+
+test('switching tabs shows each tab\'s own running-turn status and Stop button', async () => {
+  mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage, newChatTab, switchTab, activeTab, tabs } = loadFixture();
+  const first = activeTab();
+  const done = sendChatMessage('q');
+  await until(() => first.job && first.job.phase === 'polling');
+  const second = newChatTab();
+  assert.equal(document.getElementById('chat-stop').hidden, true);
+  assert.equal(document.getElementById('chat-send').disabled, false);
+  switchTab(first.id);
+  assert.equal(document.getElementById('chat-stop').hidden, false);
+  assert.equal(document.getElementById('chat-send').disabled, true);
+  assert.match(statusText(), /^Thinking… /);
+  document.getElementById('chat-stop').dispatchEvent(new window.Event('click'));
+  await done;
+  assert.equal(tabs.length, 2);
+  assert.ok(second);
+});
+
+test('storing a turn without localStorage still works', async () => {
+  mockChatJobFetch();
+  const { sendChatMessage, activeTab } = loadFixture();
+  const proto = window.Storage.prototype;
+  const realGet = proto.getItem;
+  const realSet = proto.setItem;
+  proto.getItem = () => { throw new Error('blocked'); };
+  proto.setItem = () => { throw new Error('blocked'); };
+  try {
+    await sendChatMessage('q');
+    assert.equal(activeTab().history[1].content, 'ok');
+  } finally {
+    proto.getItem = realGet;
+    proto.setItem = realSet;
+  }
+});
+
+test('an oversized unpinned history is not snapshotted into localStorage', async () => {
+  mockChatJobFetch({ runningPolls: 1 });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const huge = 'x'.repeat(250000);
+  const done = sendChatMessage(huge);
+  await until(() => Object.keys(storedJobs()).length === 1);
+  assert.equal('snapshot' in Object.values(storedJobs())[0], false);
+  await done;
+  activeTab();
+});
+
+test('an unpinned small history is snapshotted, a pinned tab stores its chat id instead', async () => {
+  mockChatJobFetch({ runningPolls: 1 });
+  const { sendChatMessage, activeTab, newChatTab } = loadFixture();
+  const first = activeTab();
+  const d1 = sendChatMessage('small');
+  await until(() => Object.keys(storedJobs()).length === 1);
+  assert.deepEqual(Object.values(storedJobs())[0].snapshot, [{ role: 'user', content: 'small' }]);
+  assert.equal(Object.values(storedJobs())[0].chatId, null);
+  await d1;
+  pinned(newChatTab(), 'cX');
+  const d2 = sendChatMessage('pinned one');
+  await until(() => Object.keys(storedJobs()).length === 1);
+  const entry = Object.values(storedJobs())[0];
+  assert.equal(entry.chatId, 'cX');
+  assert.equal('snapshot' in entry, false);
+  assert.equal(entry.base, 1);
+  await d2;
+  assert.ok(first);
+});
+
+// --- thinking switch -------------------------------------------------------------------------
+
+const OPTIONS_THINKING = { thinking: { supported: true, default: true }, sampling: { temperature: 0.7, top_p: 0.9, top_k: 40, max_tokens: 4096, max_tokens_ceiling: 4096, ranges: { temperature: { min: 0, max: 2 }, top_p: { min_exclusive: 0, max: 1 }, top_k: { min: 0 }, max_tokens: { min: 1 } } } };
+const OPTIONS_PLAIN = { thinking: { supported: false, default: false }, sampling: { temperature: null, top_p: null, top_k: null, max_tokens: null, max_tokens_ceiling: null, ranges: {} } };
+
+test('the Thinking toggle and Sampling panel stay hidden until /chat/options says otherwise', async () => {
+  mockChatJobFetch();
+  const { loadChatOptions } = loadFixture();
+  assert.equal(document.getElementById('chat-thinking-group').hidden, true);
+  assert.equal(document.getElementById('chat-sampling-panel').hidden, true);
+  await loadChatOptions();
+  assert.equal(document.getElementById('chat-thinking-group').hidden, true);
+  assert.equal(document.getElementById('chat-sampling-panel').hidden, true);
+});
+
+test('loadChatOptions treats a network error like no options', async () => {
+  global.fetch = async () => { throw new Error('offline'); };
+  const { loadChatOptions } = loadFixture();
+  await loadChatOptions();
+  assert.equal(document.getElementById('chat-sampling-panel').hidden, true);
+});
+
+test('a model without a thinking switch shows the sampling panel but no Thinking toggle', async () => {
+  mockChatJobFetch({ options: OPTIONS_PLAIN });
+  const { loadChatOptions } = loadFixture();
+  await loadChatOptions();
+  assert.equal(document.getElementById('chat-thinking-group').hidden, true);
+  assert.equal(document.getElementById('chat-sampling-panel').hidden, false);
+  assert.equal(document.getElementById('chat-temperature').placeholder, 'model default');
+  assert.equal(document.getElementById('chat-max-tokens-hint').textContent, '1 or more (whole number). Longest answer the model may write.');
+});
+
+test('the Thinking toggle follows the model default until the chat chooses', async () => {
+  mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab } = loadFixture();
+  await loadChatOptions();
+  const box = document.getElementById('chat-thinking');
+  assert.equal(document.getElementById('chat-thinking-group').hidden, false);
+  assert.equal(box.checked, true);
+  assert.equal(activeTab().thinking, null);
+  box.checked = false;
+  box.dispatchEvent(new window.Event('change'));
+  assert.equal(activeTab().thinking, false);
+});
+
+test('an explicit Thinking choice is restored per tab, copied by fork, exported and imported', async () => {
+  mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab, newChatTab, switchTab, forkActiveTab, serializeTab, importTabFromJSON } = loadFixture();
+  await loadChatOptions();
+  const first = activeTab();
+  const box = document.getElementById('chat-thinking');
+  box.checked = false;
+  box.dispatchEvent(new window.Event('change'));
+  const second = newChatTab();
+  assert.equal(box.checked, true, 'a new tab follows the model default');
+  switchTab(first.id);
+  assert.equal(box.checked, false);
+  const fork = forkActiveTab();
+  assert.equal(fork.thinking, false);
+  const exported = JSON.parse(serializeTab(first));
+  assert.equal(exported.thinking, false);
+  assert.equal(exported.sampling, null);
+  assert.equal(importTabFromJSON(JSON.stringify(exported)).thinking, false);
+  assert.equal(importTabFromJSON(JSON.stringify({ history: [], thinking: 'yes' })).thinking, null);
+  assert.equal(second.thinking, null);
+});
+
+test('the request carries thinking only for an explicit choice on a model that supports it', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, sendChatMessage, activeTab } = loadFixture();
+  await sendChatMessage('follows default');
+  assert.equal('thinking' in mock.posts[0], false);
+  await loadChatOptions();
+  await sendChatMessage('still default');
+  assert.equal('thinking' in mock.posts[1], false);
+  activeTab().thinking = false;
+  await sendChatMessage('explicit');
+  assert.equal(mock.posts[2].thinking, false);
+});
+
+test('an explicit thinking choice is not sent while the options are unknown', async () => {
+  const mock = mockChatJobFetch();
+  const { sendChatMessage, activeTab } = loadFixture();
+  activeTab().thinking = true;
+  await sendChatMessage('q');
+  assert.equal('thinking' in mock.posts[0], false);
+});
+
+test('a model that dropped the thinking switch clears every tab\'s explicit choice and resyncs pinned ones', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_PLAIN });
+  const { loadChatOptions, activeTab, newChatTab, tabs } = loadFixture();
+  pinned(activeTab()).thinking = true;
+  newChatTab().thinking = false;
+  await loadChatOptions();
+  assert.deepEqual(tabs.map((t) => t.thinking), [null, null]);
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+  assert.equal(JSON.parse(mock.calls.find((c) => c.method === 'PATCH').body).thinking, null);
+});
+
+test('a failed /chat/options load keeps every tab\'s own choices', async () => {
+  mockChatJobFetch();
+  const { loadChatOptions, activeTab } = loadFixture();
+  activeTab().thinking = true;
+  activeTab().sampling = { max_tokens: 99999 };
+  await loadChatOptions();
+  assert.equal(activeTab().thinking, true);
+  assert.equal(activeTab().sampling.max_tokens, 99999);
+});
+
+test('toggling Thinking on a pinned chat saves it (debounced) with the chat', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab, chatJobConfig } = loadFixture();
+  await loadChatOptions();
+  chatJobConfig.settingsSyncMs = 5;
+  pinned(activeTab());
+  const box = document.getElementById('chat-thinking');
+  box.checked = false;
+  box.dispatchEvent(new window.Event('change'));
+  box.checked = true;
+  box.dispatchEvent(new window.Event('change'));
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+  const patches = mock.calls.filter((c) => c.method === 'PATCH');
+  assert.equal(patches.length, 1, 'rapid edits collapse into one save');
+  assert.equal(JSON.parse(patches[0].body).thinking, true);
+  assert.equal(JSON.parse(patches[0].body).sampling, null);
+});
+
+test('editing settings on an unpinned tab saves nothing', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions } = loadFixture();
+  await loadChatOptions();
+  const box = document.getElementById('chat-thinking');
+  box.checked = false;
+  box.dispatchEvent(new window.Event('change'));
+  await tick();
+  assert.equal(mock.calls.some((c) => c.method === 'PATCH'), false);
+});
+
+test('pinTab and loadPersistedChats carry thinking and sampling', async () => {
+  const mock = mockChatJobFetch({
+    other: (url, init) => {
+      if (url === '/account/api/chats' && init && init.method === 'POST') return jsonResponse({ id: 'new1' });
+      if (url === '/account/api/chats') {
+        return jsonResponse([
+          { id: 'a', title: 'A', history: [], thinking: false, sampling: { temperature: 0.2, top_p: 5, bogus: 1, top_k: 1.5 } },
+          { id: 'b', title: 'B', history: null, thinking: 'maybe', sampling: null },
+        ]);
+      }
+      return undefined;
+    },
+  });
+  const { pinTab, activeTab, loadPersistedChats, tabs } = loadFixture();
+  activeTab().thinking = true;
+  activeTab().sampling = { top_k: 5 };
+  await pinTab(activeTab());
+  assert.deepEqual(JSON.parse(mock.calls.find((c) => c.method === 'POST').body).sampling, { top_k: 5 });
+  assert.equal(JSON.parse(mock.calls.find((c) => c.method === 'POST').body).thinking, true);
+  await loadPersistedChats();
+  assert.equal(tabs[0].thinking, false);
+  assert.deepEqual(tabs[0].sampling, { temperature: 0.2 }, 'out-of-range, non-integer and unknown keys are dropped');
+  assert.equal(tabs[1].thinking, null);
+  assert.deepEqual(tabs[1].sampling, {});
+});
+
+// --- sampling panel ---------------------------------------------------------------------------
+
+test('the sampling inputs show the model defaults as placeholders and the ceiling in the hint', async () => {
+  mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions } = loadFixture();
+  await loadChatOptions();
+  assert.equal(document.getElementById('chat-sampling-panel').hidden, false);
+  assert.equal(document.getElementById('chat-temperature').placeholder, '0.7');
+  assert.equal(document.getElementById('chat-top-p').placeholder, '0.9');
+  assert.equal(document.getElementById('chat-top-k').placeholder, '40');
+  assert.equal(document.getElementById('chat-max-tokens').placeholder, '4096');
+  assert.match(document.getElementById('chat-max-tokens-hint').textContent, /at most 4096 for this model/);
+});
+
+test('editing a sampling input stores the value on the tab, saves a pinned chat, and Reset clears it', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab } = loadFixture();
+  await loadChatOptions();
+  const tab = pinned(activeTab());
+  const temp = document.getElementById('chat-temperature');
+  temp.value = '1.25';
+  temp.dispatchEvent(new window.Event('input'));
+  document.getElementById('chat-top-k').value = '0';
+  document.getElementById('chat-top-k').dispatchEvent(new window.Event('input'));
+  assert.deepEqual(tab.sampling, { temperature: 1.25, top_k: 0 }, '0 is a real value, not "unset"');
+  assert.equal(document.getElementById('chat-sampling-error').textContent, '');
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+  document.getElementById('chat-sampling-reset').dispatchEvent(new window.Event('click'));
+  assert.deepEqual(tab.sampling, {});
+  assert.equal(temp.value, '');
+  const last = mock.calls.filter((c) => c.method === 'PATCH').pop();
+  await until(() => JSON.parse(mock.calls.filter((c) => c.method === 'PATCH').pop().body).sampling === null);
+  assert.ok(last);
+});
+
+test('out-of-range sampling input shows an inline message and blocks Send', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab } = loadFixture();
+  await loadChatOptions();
+  const cases = [
+    ['chat-temperature', '2.5', 'Temperature must be at most 2.'],
+    ['chat-temperature', '-1', 'Temperature must be at least 0.'],
+    ['chat-top-p', '0', 'Top P must be above 0.'],
+    ['chat-top-p', '1.5', 'Top P must be at most 1.'],
+    ['chat-top-k', '-3', 'Top K must be at least 0.'],
+    ['chat-top-k', '2.5', 'Top K must be a whole number.'],
+    ['chat-max-tokens', '0', 'Max tokens must be at least 1.'],
+    ['chat-max-tokens', '5000', 'Max tokens must be at most 4096 (the model’s limit).'],
+  ];
+  for (const [id, value, message] of cases) {
+    const el = document.getElementById(id);
+    el.value = value;
+    el.dispatchEvent(new window.Event('input'));
+    assert.equal(document.getElementById('chat-sampling-error').textContent, message, id + '=' + value);
+    el.value = '';
+    el.dispatchEvent(new window.Event('input'));
+    assert.equal(document.getElementById('chat-sampling-error').textContent, '');
+  }
+  assert.deepEqual(activeTab().sampling, {}, 'an invalid draft is never stored');
+
+  document.getElementById('chat-temperature').value = '9';
+  document.getElementById('chat-input').value = 'hello';
+  document.getElementById('chat-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  assert.equal(document.getElementById('chat-input').value, 'hello');
+  assert.equal(statusText(), 'Fix the sampling settings first.');
+  assert.equal(document.getElementById('chat-sampling-error').textContent, 'Temperature must be at most 2.');
+  assert.equal(document.getElementById('chat-sampling-panel').open, true);
+  assert.equal(mock.posts.length, 0);
+});
+
+test('validateSamplingInputs reports a non-numeric value and uses built-in ranges before options load', () => {
+  const { validateSamplingInputs } = loadFixture();
+  const temp = document.getElementById('chat-temperature');
+  Object.defineProperty(temp, 'value', { value: 'abc', configurable: true });
+  assert.equal(validateSamplingInputs().error, 'Temperature must be a number.');
+  Object.defineProperty(temp, 'value', { value: '2.5', configurable: true });
+  assert.equal(validateSamplingInputs().error, 'Temperature must be at most 2.');
+  Object.defineProperty(temp, 'value', { value: '', configurable: true });
+  assert.deepEqual(validateSamplingInputs(), { sampling: {}, error: '' });
+});
+
+test('sampling overrides go into the request, per tab, and unset keys stay out', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, sendChatMessage, activeTab, newChatTab, switchTab } = loadFixture();
+  await loadChatOptions();
+  const first = activeTab();
+  document.getElementById('chat-top-p').value = '0.5';
+  document.getElementById('chat-top-p').dispatchEvent(new window.Event('input'));
+  await sendChatMessage('with override');
+  assert.deepEqual(mock.posts[0].sampling, { top_p: 0.5 });
+  newChatTab();
+  assert.equal(document.getElementById('chat-top-p').value, '');
+  await sendChatMessage('plain');
+  assert.equal('sampling' in mock.posts[1], false);
+  switchTab(first.id);
+  assert.equal(document.getElementById('chat-top-p').value, '0.5');
+});
+
+test('a max_tokens above the new ceiling is clamped on every tab when the model changes', async () => {
+  const mock = mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab, newChatTab, tabs, chatJobConfig } = loadFixture();
+  chatJobConfig.settingsSyncMs = 1;
+  pinned(activeTab()).sampling = { max_tokens: 9000, top_k: 3 };
+  newChatTab().sampling = { max_tokens: 100 };
+  await loadChatOptions();
+  assert.deepEqual(tabs.map((t) => t.sampling), [{ max_tokens: 4096, top_k: 3 }, { max_tokens: 100 }]);
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+});
+
+test('the clamped max_tokens also shows in the visible input', async () => {
+  mockChatJobFetch({ options: OPTIONS_THINKING });
+  const { loadChatOptions, activeTab, renderActiveTab } = loadFixture();
+  activeTab().sampling = { max_tokens: 9000 };
+  renderActiveTab();
+  assert.equal(document.getElementById('chat-max-tokens').value, '9000');
+  await loadChatOptions();
+  assert.equal(document.getElementById('chat-max-tokens').value, '4096');
+});
+
+test('sampling is copied by fork and carried through export and import', () => {
+  const { activeTab, forkActiveTab, serializeTab, deserializeTab, importTabFromJSON } = loadFixture();
+  const source = activeTab();
+  source.sampling = { temperature: 0.3, max_tokens: 50 };
+  const fork = forkActiveTab();
+  assert.deepEqual(fork.sampling, { temperature: 0.3, max_tokens: 50 });
+  fork.sampling.temperature = 1;
+  assert.equal(source.sampling.temperature, 0.3, 'the fork has its own copy');
+  const json = serializeTab({ title: 't', history: [], agentId: '', thinking: null, sampling: { top_p: 0.5, junk: 1 } });
+  assert.deepEqual(JSON.parse(json).sampling, { top_p: 0.5, junk: 1 });
+  assert.deepEqual(deserializeTab(json).sampling, { top_p: 0.5 });
+  assert.deepEqual(importTabFromJSON(json).sampling, { top_p: 0.5 });
+  assert.deepEqual(deserializeTab(JSON.stringify({ history: [], sampling: [1] })).sampling, {});
+  assert.deepEqual(deserializeTab(JSON.stringify({ history: [], sampling: 'x' })).sampling, {});
+});
+
+test('normalizeChatOptions and sanitizeSampling tolerate junk', () => {
+  const { normalizeChatOptions, sanitizeSampling } = loadFixture();
+  assert.equal(normalizeChatOptions(null), null);
+  assert.equal(normalizeChatOptions('x'), null);
+  const n = normalizeChatOptions({ thinking: 'x', sampling: [] });
+  assert.deepEqual(n.thinking, { supported: false, default: false });
+  assert.equal(n.sampling.temperature, null);
+  assert.deepEqual(n.sampling.ranges, {});
+  assert.deepEqual(normalizeChatOptions({ thinking: { supported: false, default: true } }).thinking, { supported: false, default: false });
+  assert.equal(normalizeChatOptions({ sampling: { temperature: 'hot' } }).sampling.temperature, null);
+  assert.deepEqual(sanitizeSampling(null), {});
+  assert.deepEqual(sanitizeSampling('x'), {});
+  assert.deepEqual(sanitizeSampling({ temperature: Infinity, top_k: '3', max_tokens: 10 }), { max_tokens: 10 });
+});
+
+test('range messages follow the ranges /chat/options reports', async () => {
+  mockChatJobFetch({ options: { thinking: {}, sampling: { ranges: { temperature: { min: 0.5, max: 1 } } } } });
+  const { loadChatOptions, samplingFieldError } = loadFixture();
+  await loadChatOptions();
+  assert.equal(samplingFieldError('temperature', 0.1, true), 'Temperature must be at least 0.5.');
+  assert.equal(samplingFieldError('temperature', 0.7, true), '');
+  assert.equal(samplingFieldError('top_k', 1, true), '', 'a key the server left out falls back to the built-in range');
+});
+
+test('buildChatRequestBody builds the documented body', () => {
+  const { buildChatRequestBody, activeTab } = loadFixture();
+  const tab = activeTab();
+  tab.history = [{ role: 'user', content: 'hi', context_trimmed: true }];
+  tab.agentId = 'a1';
+  tab.sampling = { top_k: 0 };
+  assert.deepEqual(buildChatRequestBody(tab, 'rid'), {
+    messages: [{ role: 'user', content: 'hi' }], web_search: true, agent_id: 'a1', chat_id: '',
+    request_id: 'rid', sampling: { top_k: 0 },
+  });
+  assert.equal('request_id' in buildChatRequestBody(tab), false);
+});
+
+test('a tab\'s sampling and thinking appear in the pinned-chat PATCH body', async () => {
+  const mock = mockChatJobFetch();
+  const { resyncPersistedChat, activeTab } = loadFixture();
+  const tab = pinned(activeTab());
+  tab.thinking = true;
+  tab.sampling = { temperature: 0 };
+  await resyncPersistedChat(tab);
+  const body = JSON.parse(mock.calls.find((c) => c.method === 'PATCH').body);
+  assert.equal(body.thinking, true);
+  assert.deepEqual(body.sampling, { temperature: 0 });
 });

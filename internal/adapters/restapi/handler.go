@@ -316,7 +316,10 @@ type Handler struct {
 	// only, same *sqlrepo.Repository as files. Also consulted by
 	// handleUploadFile/fileAccessTokenFor to verify a client-supplied
 	// chat_id before trusting it.
-	chats           ports.ChatStore
+	chats ports.ChatStore
+	// chatJobs holds the in-memory chat turns POST /chat starts (see
+	// chat_jobs.go) -- built by New like fileTokens/agentTokens, lost on restart.
+	chatJobs        *chatJobStore
 	users           ports.UserStore
 	health          ports.HealthChecker
 	onCrawlComplete func()
@@ -523,6 +526,7 @@ func New(cfg Config) *Handler {
 		files:                 cfg.Files,
 		fileTokens:            newFileTokenStore(),
 		agentTokens:           newAgentTokenStore(),
+		chatJobs:              newChatJobStore(),
 		chats:                 cfg.Chats,
 		health:                cfg.Health,
 		onCrawlComplete:       cfg.OnCrawlComplete,
@@ -582,6 +586,10 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/index.js", h.handleIndexJS)
 	mux.HandleFunc("/search", h.requireAuthAPIOrInternalKey(h.handleSearch))
 	mux.HandleFunc("POST /chat", h.requireAuthAPI(h.handleChat))
+	mux.HandleFunc("/chat/options", h.requireAuthAPI(h.handleChatOptions))
+	mux.HandleFunc("/chat/jobs", h.requireAuthAPI(h.handleChatJobList))
+	mux.HandleFunc("GET /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobGet))
+	mux.HandleFunc("DELETE /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobDelete))
 	mux.HandleFunc("/agents", h.requireAuthAPI(h.handleChatAgents))
 	mux.HandleFunc("/session", h.requireAuthAPI(h.handleSession))
 	mux.HandleFunc("/account", h.requireAuthPage(h.handleAccountPage))

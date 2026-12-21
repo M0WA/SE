@@ -226,19 +226,11 @@ func (h *Handler) handleUploadFile(w http.ResponseWriter, r *http.Request, userI
 // client-supplied chat_id (a bearer-token upload's chat_id is already
 // scoped by the token). false, including h.chats unconfigured, never a crash.
 func (h *Handler) userOwnsChat(ctx context.Context, userID, chatID string) bool {
-	if h.chats == nil {
+	if h.chats == nil || userID == "" || chatID == "" {
 		return false
 	}
-	chats, err := h.chats.ListChats(ctx, userID)
-	if err != nil {
-		return false
-	}
-	for _, c := range chats {
-		if c.ID == chatID {
-			return true
-		}
-	}
-	return false
+	_, err := h.chats.GetChat(ctx, userID, chatID)
+	return err == nil
 }
 
 // handleAccountFile downloads (GET) or deletes (DELETE) one of the calling

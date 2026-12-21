@@ -33,7 +33,7 @@ mcp-agent exposes ask_agent (`task`, optional `agent`) and ask_agents (`tasks`: 
 - **Nothing is saved.** A sub-agent's run is never stored as a chat; only its answer text comes back to the parent.
 - **Signed-in accounts only.** It needs a signed-in account with a user id (an anonymous visitor has none); without one both tools report "not available". It holds no database credential, only a short-lived per-turn token scoped to that user.
 - **It must be in scope.** Add a row for it like any other (Transport stdio, Command /usr/bin/searchengine-mcp-agent, Arguments empty or -base-url) and include that row in the MCP-server scope of each [agent](agent-detail.md) that should be able to delegate.
-- **Time budget.** The parent turn including all its sub-agents must finish inside nginx's 300-second proxy read timeout, which is why the defaults are 90 and 200 seconds. Each sub-agent also runs its own tool rounds, so keep delegated tasks small.
+- **Time budget.** The parent turn including all its sub-agents must finish inside the server's 10-minute cap for one chat turn (a turn runs as a background job, so nginx's proxy timeout no longer applies); the defaults of 90 and 200 seconds leave room for the parent's own completions. Each sub-agent also runs its own tool rounds, so keep delegated tasks small.
 
 ## Adding a server you host yourself
 

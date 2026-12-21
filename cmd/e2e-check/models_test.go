@@ -110,12 +110,20 @@ func (f *fakeAdmin) handler() http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(f.statusBody())
 	})
+	// POST /chat answers 202 + a job, and GET /chat/jobs/{id} the finished
+	// reply -- the same protocol chatRaw follows against the real server.
+	// f.chatCode != 0 is a synchronous refusal (e.g. 503), which chatRaw
+	// passes through untouched.
 	mux.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
 		if f.chatCode != 0 {
 			http.Error(w, "x", f.chatCode)
 			return
 		}
-		_, _ = w.Write([]byte(`{"answer":"PONG"}`))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"job_id":"job1","status":"running"}`))
+	})
+	mux.HandleFunc("/chat/jobs/job1", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"job_id":"job1","status":"done","answer":"PONG"}`))
 	})
 	mux.HandleFunc(pathAdminChatModels+"/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPatch {
@@ -445,7 +453,7 @@ func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
 		t.Fatal("different addition")
 	}
 	body := a.requestBody()
-	if len(body) != 11 {
+	if len(body) != 13 {
 		t.Fatalf("body has %d keys: %v", len(body), body)
 	}
 	raw, _ := json.Marshal(body)
@@ -467,7 +475,7 @@ func jsonServer(t *testing.T, path string, status int, body string) *client {
 }
 
 func TestCheckAdminChatEndpointSettings(t *testing.T) {
-	ok := `{"max_context_tokens":24576,"completion_timeout_seconds":240,"temperature":null,"top_p":0.9,"top_k":0,"max_output_tokens":null}`
+	ok := `{"max_context_tokens":24576,"completion_timeout_seconds":240,"temperature":null,"top_p":0.9,"top_k":0,"max_output_tokens":null,"thinking_supported":true,"thinking_default":false}`
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -478,6 +486,8 @@ func TestCheckAdminChatEndpointSettings(t *testing.T) {
 		{"missing timeout", `{"max_context_tokens":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"completion_timeout_seconds\""},
 		{"null timeout", `{"max_context_tokens":1,"completion_timeout_seconds":null,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "must be a number, got null"},
 		{"string sampling", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":"hot","top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "number or null"},
+		{"missing thinking key", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"thinking_supported\""},
+		{"non-boolean thinking", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null,"thinking_supported":"yes","thinking_default":false}`, 200, "must be a boolean"},
 		{"not json", `x`, 200, "invalid character"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -516,7 +526,7 @@ func settingsFake(t *testing.T, leakInvalid bool) *client {
 	var mu sync.Mutex
 	rows := map[string]adminChatModel{}
 	n := 0
-	endpoint := map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil}
+	endpoint := map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil, "thinking_supported": false, "thinking_default": false}
 	invalid := func(b map[string]any) string {
 		num := func(k string) (float64, bool) { v, ok := b[k].(float64); return v, ok }
 		if v, ok := num("max_context_tokens"); ok && v < 0 {
@@ -542,6 +552,11 @@ func settingsFake(t *testing.T, leakInvalid bool) *client {
 		}
 		if s, _ := b["system_prompt_addition"].(string); len(s) > 20000 {
 			return "system_prompt_addition too long"
+		}
+		if d, _ := b["thinking_default"].(bool); d {
+			if sup, _ := b["thinking_supported"].(bool); !sup {
+				return "thinking_default requires thinking_supported"
+			}
 		}
 		return ""
 	}

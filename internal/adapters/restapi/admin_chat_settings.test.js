@@ -644,11 +644,13 @@ const sampleModels = () => [
     id: 'fast', name: 'Fast <b>', model: 'org/fast-7b', enabled: true, position: 1,
     max_context_tokens: 24576, completion_timeout_seconds: 120, system_prompt_addition: 'Be brief.',
     temperature: 0, top_p: null, top_k: 0, max_output_tokens: null,
+    thinking_supported: true, thinking_default: true,
   },
   {
     id: 'big', name: 'Big', model: 'org/big-70b', enabled: false, position: 2,
     max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
     temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
+    thinking_supported: true, thinking_default: false,
   },
 ];
 
@@ -670,21 +672,21 @@ test('loadChatModels with no models shows the empty-state message and just the D
   assert.match(document.getElementById('chat-models-status').textContent, /No selectable models yet -- the instance uses the endpoint's own model/);
 });
 
-test('the table has name/model id/enabled/context/timeout/position columns, Default first without a delete icon', async () => {
+test('the table has name/model id/enabled/context/timeout/thinking/position columns, Default first without a delete icon', async () => {
   const state = { models: sampleModels(), calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
   const heads = Array.from(document.querySelectorAll('#chat-models-table thead th')).map((th) => th.textContent);
-  assert.deepEqual(heads, ['name', 'model id', 'enabled', 'context', 'timeout', 'position', '']);
+  assert.deepEqual(heads, ['name', 'model id', 'enabled', 'context', 'timeout', 'thinking', 'position', '']);
   const rows = tableRows();
   assert.equal(rows.length, 3);
   const cells = (r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent);
-  assert.deepEqual(cells(rows[0]).slice(0, 6), ['Default', 'llama-3', 'always', '6000', '120s', '-']);
+  assert.deepEqual(cells(rows[0]).slice(0, 7), ['Default', 'llama-3', 'always', '6000', '120s', 'No', '-']);
   assert.equal(rows[0].querySelector('button[aria-label="Delete"]'), null);
   assert.equal(rows[0].querySelector('input'), null, 'Default has no enabled checkbox');
   assert.notEqual(rows[0].querySelector('button[aria-label="Edit"]'), null);
-  assert.deepEqual(cells(rows[1]).slice(0, 2).concat(cells(rows[1]).slice(3, 6)), ['Fast <b>', 'org/fast-7b', '24576', '120s', '1']);
-  assert.deepEqual(cells(rows[2]).slice(3, 6), ['0 = no trimming', 'default', '2']);
+  assert.deepEqual(cells(rows[1]).slice(0, 2).concat(cells(rows[1]).slice(3, 7)), ['Fast <b>', 'org/fast-7b', '24576', '120s', 'Supported, on by default', '1']);
+  assert.deepEqual(cells(rows[2]).slice(3, 7), ['0 = no trimming', 'default', 'Supported, off by default', '2']);
   assert.equal(rows[1].querySelector('input[type="checkbox"]').checked, true);
   assert.equal(rows[2].querySelector('input[type="checkbox"]').checked, false);
   assert.equal(rows[1].querySelector('b'), null, 'name must not be parsed as HTML');
@@ -715,7 +717,7 @@ test('the Edit icon expands one detail row under its row; clicking it again or C
   clickEl(editBtn(1));
   assert.equal(detailRows().length, 1);
   assert.equal(tableRows()[1].nextElementSibling, detailRows()[0], 'detail row sits directly under its model row');
-  assert.equal(detailRows()[0].querySelector('td').colSpan, 7);
+  assert.equal(detailRows()[0].querySelector('td').colSpan, 8);
   assert.equal(editBtn(1).getAttribute('aria-expanded'), 'true');
   // Opening another one closes the first.
   clickEl(editBtn(2));
@@ -752,7 +754,7 @@ test('a row detail form is prefilled from the row, null sampling shows as blank 
   assert.equal(field('temperature').max, '2');
   assert.equal(detailRows()[0].querySelector('fieldset legend').textContent, 'Sampling (blank = backend default)');
   // Every field has the standard info bubble.
-  assert.equal(detailRows()[0].querySelectorAll('.hint').length, 10);
+  assert.equal(detailRows()[0].querySelectorAll('.hint').length, 12);
   // The model id text input is a real <label for> target.
   assert.equal(detailRows()[0].querySelector('label[for="' + field('max-context').id + '"]').textContent, 'Max context tokens');
 });
@@ -804,6 +806,7 @@ test('saving a row detail sends the full body: numbers, blank sampling as null, 
       name: 'Faster', model: 'org/faster-7b', enabled: true, position: 5,
       max_context_tokens: 8000, completion_timeout_seconds: 60, system_prompt_addition: 'Answer in German.',
       temperature: 0, top_p: null, top_k: 40, max_output_tokens: null,
+      thinking_supported: true, thinking_default: true,
     },
   });
   // A successful save reloads the list, collapsing the detail row.
@@ -1002,6 +1005,7 @@ test('addChatModel POSTs the form with defaults for the advanced fields, clears 
       name: 'Fast', model: 'org/fast-7b', enabled: true, position: 3,
       max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
       temperature: null, top_p: null, top_k: null, max_output_tokens: null,
+      thinking_supported: false, thinking_default: false,
     },
   });
   assert.equal(document.getElementById('chat-model-new-name').value, '');
@@ -1017,7 +1021,7 @@ test('the Add model form has a collapsed Advanced section whose fields are sent 
   const adv = document.getElementById('chat-model-new-advanced');
   assert.equal(adv.tagName, 'DETAILS');
   assert.equal(adv.open, false);
-  assert.equal(adv.querySelector('summary').textContent, 'Advanced (context, timeout, system prompt, sampling)');
+  assert.equal(adv.querySelector('summary').textContent, 'Advanced (context, timeout, thinking, system prompt, sampling)');
   const f = (suffix) => adv.querySelector('[id$="-' + suffix + '"]');
   assert.equal(f('name'), null, 'identity fields stay in the main add form');
   assert.equal(f('max-context').value, '0');
@@ -1038,6 +1042,7 @@ test('the Add model form has a collapsed Advanced section whose fields are sent 
     name: 'Fast', model: 'org/fast-7b', enabled: true, position: 0,
     max_context_tokens: 4096, completion_timeout_seconds: 30, system_prompt_addition: 'Be brief.',
     temperature: 0, top_p: 0.9, top_k: 0, max_output_tokens: 256,
+    thinking_supported: false, thinking_default: false,
   });
   assert.equal(f('max-context').value, '0');
   assert.equal(f('addition').value, '');
@@ -1072,6 +1077,7 @@ test('toggling Enabled PATCHes the full row immediately, including every hidden 
       name: 'Big', model: 'org/big-70b', enabled: true, position: 2,
       max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
       temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
+      thinking_supported: true, thinking_default: false,
     },
   });
 });
@@ -1088,6 +1094,7 @@ test('toggling Enabled on a row that lacks the new fields still sends a complete
     name: 'Old', model: 'org/old', enabled: false, position: 0,
     max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
     temperature: null, top_p: null, top_k: null, max_output_tokens: null,
+    thinking_supported: false, thinking_default: false,
   });
 });
 
@@ -1555,3 +1562,138 @@ test('editing the Default detail form\'s budget re-renders the donut while Defau
   assert.equal(donutValues()['Remaining for context/history'] > 0, true);
 });
 
+
+
+// --- thinking switch (per-model + Default entry) ---------------------------------------------
+
+test('a row detail form shows the two thinking checkboxes prefilled; Default is disabled while unsupported', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  assert.equal(field('thinking-supported').checked, true);
+  assert.equal(field('thinking-default').checked, true);
+  assert.equal(field('thinking-default').disabled, false);
+  assert.equal(detailRows()[0].querySelector('label[for="' + field('thinking-supported').id + '"]').textContent.trim(), 'Supports thinking switch');
+  assert.equal(detailRows()[0].querySelector('label[for="' + field('thinking-default').id + '"]').textContent.trim(), 'Thinking on by default');
+  // Unticking Supports clears and disables Default.
+  field('thinking-supported').checked = false;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  assert.equal(field('thinking-default').checked, false);
+  assert.equal(field('thinking-default').disabled, true);
+  // Ticking it again re-enables Default (still unticked).
+  field('thinking-supported').checked = true;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  assert.equal(field('thinking-default').disabled, false);
+  assert.equal(field('thinking-default').checked, false);
+});
+
+test('saving a row sends thinking_supported/thinking_default as ticked, and never default without supported', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(2));
+  assert.equal(field('thinking-default').checked, false);
+  field('thinking-default').checked = true;
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, true);
+  assert.equal(state.calls[0].body.thinking_default, true);
+
+  state.models = sampleModels();
+  state.calls.length = 0;
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  field('thinking-supported').checked = false;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, false);
+  assert.equal(state.calls[0].body.thinking_default, false);
+});
+
+test('a stale thinking_default on a model that does not support thinking reads as off', async () => {
+  const state = { models: [{ id: 'm', name: 'M', model: 'org/m', enabled: true, thinking_supported: false, thinking_default: true }], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[1].querySelectorAll('td'))[5].textContent, 'No');
+  clickEl(editBtn(1));
+  assert.equal(field('thinking-default').checked, false);
+  assert.equal(field('thinking-default').disabled, true);
+});
+
+test('the Add model form sends the thinking checkboxes and resets them after adding', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const adv = document.getElementById('chat-model-new-advanced');
+  const f = (suffix) => adv.querySelector('[id$="-' + suffix + '"]');
+  assert.equal(f('thinking-default').disabled, true);
+  f('thinking-supported').checked = true;
+  f('thinking-supported').dispatchEvent(new window.Event('change'));
+  f('thinking-default').checked = true;
+  document.getElementById('chat-model-new-name').value = 'Think';
+  document.getElementById('chat-model-new-model').value = 'org/think';
+  clickEl(document.getElementById('add-chat-model-btn'));
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, true);
+  assert.equal(state.calls[0].body.thinking_default, true);
+  assert.equal(f('thinking-supported').checked, false);
+});
+
+test('the Default entry shows its thinking summary, edits it, and saves it with the chat endpoint', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: true, thinking_default: true }) };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) {
+      return { ok: true, json: async () => baseChatEndpoint(patched ? { thinking_supported: true, thinking_default: true } : { thinking_supported: true, thinking_default: false }) };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'Supported, off by default');
+  clickEl(editBtn(0));
+  assert.equal(field('thinking-supported').checked, true);
+  assert.equal(field('thinking-default').checked, false);
+  field('thinking-default').checked = true;
+  clickEl(detailSave());
+  await tick(); await tick(); await tick();
+  assert.equal(patched.thinking_supported, true);
+  assert.equal(patched.thinking_default, true);
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'Supported, on by default');
+});
+
+test('Save chat settings sends the Default thinking values loaded from the endpoint even when the detail was never opened', async () => {
+  const state = { models: [], calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint() };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: true, thinking_default: true }) };
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  clickEl(document.getElementById('save-chat-settings-btn'));
+  await tick(); await tick(); await tick();
+  assert.equal(patched.thinking_supported, true);
+  assert.equal(patched.thinking_default, true);
+});
+
+test('a Default thinking_default without thinking_supported on the endpoint reads as off', async () => {
+  const state = { models: [], calls: [] };
+  const inner = modelsFetch(state);
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: false, thinking_default: true }) };
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'No');
+});

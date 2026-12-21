@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 )
@@ -122,5 +123,120 @@ func TestChatEndpoint_WithEffective(t *testing.T) {
 	}
 	if orig.Model != "m" || orig.MaxContextTokens != 1 {
 		t.Errorf("receiver must not be mutated: %+v", orig)
+	}
+}
+
+func TestChatSampling_IsZero(t *testing.T) {
+	if !(ChatSampling{}).IsZero() {
+		t.Error("empty must be zero")
+	}
+	for _, s := range []ChatSampling{
+		{Temperature: fptr(0)}, {TopP: fptr(1)}, {TopK: iptr(0)}, {MaxOutputTokens: iptr(1)},
+	} {
+		if s.IsZero() {
+			t.Errorf("%+v must not be zero", s)
+		}
+	}
+}
+
+func TestChatSampling_Override(t *testing.T) {
+	model := ChatSampling{Temperature: fptr(0.7), TopP: fptr(0.9), TopK: iptr(40), MaxOutputTokens: iptr(1000)}
+	t.Run("request wins per field", func(t *testing.T) {
+		got := model.Override(ChatSampling{Temperature: fptr(0), TopK: iptr(0), MaxOutputTokens: iptr(500)})
+		if *got.Temperature != 0 || *got.TopP != 0.9 || *got.TopK != 0 || *got.MaxOutputTokens != 500 {
+			t.Errorf("unexpected merge: %+v", got)
+		}
+	})
+	t.Run("empty request keeps model values, copied", func(t *testing.T) {
+		got := model.Override(ChatSampling{})
+		if *got.Temperature != 0.7 || *got.MaxOutputTokens != 1000 {
+			t.Errorf("unexpected: %+v", got)
+		}
+		if got.Temperature == model.Temperature || got.MaxOutputTokens == model.MaxOutputTokens {
+			t.Error("pointers must be copied, not shared")
+		}
+	})
+	t.Run("max tokens clamped to model ceiling", func(t *testing.T) {
+		got := model.Override(ChatSampling{MaxOutputTokens: iptr(5000)})
+		if *got.MaxOutputTokens != 1000 {
+			t.Errorf("want clamp to 1000, got %d", *got.MaxOutputTokens)
+		}
+		if *model.MaxOutputTokens != 1000 {
+			t.Error("receiver mutated")
+		}
+	})
+	t.Run("no model ceiling means no clamp", func(t *testing.T) {
+		got := ChatSampling{}.Override(ChatSampling{MaxOutputTokens: iptr(5000), TopP: fptr(0.5)})
+		if *got.MaxOutputTokens != 5000 || *got.TopP != 0.5 || got.Temperature != nil || got.TopK != nil {
+			t.Errorf("unexpected: %+v", got)
+		}
+	})
+	t.Run("both unset stays nil", func(t *testing.T) {
+		if !(ChatSampling{}).Override(ChatSampling{}).IsZero() {
+			t.Error("want zero")
+		}
+	})
+}
+
+func TestChatSampling_JSON(t *testing.T) {
+	b, err := json.Marshal(ChatSampling{Temperature: fptr(0), TopK: iptr(0), MaxOutputTokens: iptr(5)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != `{"temperature":0,"top_k":0,"max_tokens":5}` {
+		t.Errorf("unexpected JSON: %s", b)
+	}
+	var back ChatSampling
+	if err := json.Unmarshal([]byte(`{"top_p":0.5,"max_tokens":9}`), &back); err != nil || *back.TopP != 0.5 || *back.MaxOutputTokens != 9 {
+		t.Errorf("unexpected decode: %+v %v", back, err)
+	}
+}
+
+func TestChatThinking(t *testing.T) {
+	if err := (ChatThinking{Supported: true, Default: true}).Validate(); err != nil {
+		t.Error(err)
+	}
+	if err := (ChatThinking{}).Validate(); err != nil {
+		t.Error(err)
+	}
+	if err := (ChatThinking{Default: true}).Validate(); err == nil || err.Error() != "thinking_default requires thinking_supported" {
+		t.Errorf("want default-requires-supported error, got %v", err)
+	}
+	yes, no := true, false
+	cases := []struct {
+		name string
+		th   ChatThinking
+		req  *bool
+		want *bool
+	}{
+		{"unsupported ignores request", ChatThinking{}, &yes, nil},
+		{"unsupported nil", ChatThinking{}, nil, nil},
+		{"supported default false", ChatThinking{Supported: true}, nil, &no},
+		{"supported default true", ChatThinking{Supported: true, Default: true}, nil, &yes},
+		{"request overrides default", ChatThinking{Supported: true, Default: true}, &no, &no},
+		{"request true over default false", ChatThinking{Supported: true}, &yes, &yes},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := c.th.Effective(c.req)
+			if (got == nil) != (c.want == nil) || (got != nil && *got != *c.want) {
+				t.Errorf("want %v, got %v", c.want, got)
+			}
+		})
+	}
+}
+
+func TestChatThinkingCarriedThroughSettings(t *testing.T) {
+	m := ChatModel{ThinkingSupported: true, ThinkingDefault: true}
+	if got := m.Settings().Thinking; !got.Supported || !got.Default {
+		t.Errorf("model settings: %+v", got)
+	}
+	e := ChatEndpoint{ThinkingSupported: true}
+	if got := e.DefaultModelSettings().Thinking; !got.Supported || got.Default {
+		t.Errorf("default settings: %+v", got)
+	}
+	got := ChatEndpoint{}.WithEffective(EffectiveChatModel{Settings: ChatModelSettings{Thinking: ChatThinking{Supported: true, Default: true}}})
+	if !got.ThinkingSupported || !got.ThinkingDefault {
+		t.Errorf("WithEffective: %+v", got)
 	}
 }

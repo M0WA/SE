@@ -21,13 +21,29 @@ type pinnedChatRequest struct {
 	Title   string               `json:"title"`
 	AgentID string               `json:"agent_id"`
 	History []domain.ChatMessage `json:"history"`
+	// Thinking is the chat's own thinking toggle; null/absent follows the
+	// model default. Sampling holds the chat's own overrides; null/absent
+	// clears them (PATCH is a full replace).
+	Thinking *bool                `json:"thinking"`
+	Sampling *domain.ChatSampling `json:"sampling"`
+}
+
+// samplingValue is the request's sampling as the domain value (zero for null).
+func (r pinnedChatRequest) samplingValue() domain.ChatSampling {
+	if r.Sampling == nil {
+		return domain.ChatSampling{}
+	}
+	return *r.Sampling
 }
 
 type pinnedChatResponse struct {
-	ID        string               `json:"id"`
-	Title     string               `json:"title"`
-	AgentID   string               `json:"agent_id"`
-	History   []domain.ChatMessage `json:"history"`
+	ID      string               `json:"id"`
+	Title   string               `json:"title"`
+	AgentID string               `json:"agent_id"`
+	History []domain.ChatMessage `json:"history"`
+	// Thinking and Sampling are emitted as explicit nulls when unset.
+	Thinking  *bool                `json:"thinking"`
+	Sampling  *domain.ChatSampling `json:"sampling"`
 	CreatedAt string               `json:"created_at"`
 	UpdatedAt string               `json:"updated_at"`
 }
@@ -37,11 +53,30 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 	if history == nil {
 		history = []domain.ChatMessage{}
 	}
+	var sampling *domain.ChatSampling
+	if !c.Sampling.IsZero() {
+		sampling = &c.Sampling
+	}
 	return pinnedChatResponse{
 		ID: c.ID, Title: c.Title, AgentID: c.AgentID, History: history,
+		Thinking: c.Thinking, Sampling: sampling,
 		CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt: c.UpdatedAt.UTC().Format(time.RFC3339),
 	}
+}
+
+// validatePinnedChatRequest checks the title and the sampling overrides,
+// reporting false after writing a 400.
+func validatePinnedChatRequest(w http.ResponseWriter, req pinnedChatRequest) bool {
+	if req.Title == "" {
+		http.Error(w, "title must not be empty", http.StatusBadRequest)
+		return false
+	}
+	if err := validateChatSampling(req.samplingValue()); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 // handleAccountChats lists (GET) or pins a new chat (POST) for the calling
@@ -68,12 +103,12 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if req.Title == "" {
-			http.Error(w, "title must not be empty", http.StatusBadRequest)
+		if !validatePinnedChatRequest(w, req) {
 			return
 		}
 		c, err := h.chats.CreateChat(r.Context(), domain.PersistedChat{
 			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID, History: req.History,
+			Thinking: req.Thinking, Sampling: req.samplingValue(),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -85,7 +120,7 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAccountUpdateChat replaces a pinned chat's Title/AgentID/History --
+// handleAccountUpdateChat replaces a pinned chat's Title/AgentID/History/Thinking/Sampling --
 // used both for a plain rename and for resyncing history after each turn.
 func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request) {
 	if !requireConfigured(w, h.chats != nil, accountChatsFeatureName) {
@@ -100,13 +135,13 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	if req.Title == "" {
-		http.Error(w, "title must not be empty", http.StatusBadRequest)
+	if !validatePinnedChatRequest(w, req) {
 		return
 	}
 	c := domain.PersistedChat{
 		ID: r.PathValue("id"), OwnerUserID: userID,
 		Title: req.Title, AgentID: req.AgentID, History: req.History,
+		Thinking: req.Thinking, Sampling: req.samplingValue(),
 	}
 	err := h.chats.UpdateChat(r.Context(), c)
 	respondOrNotFound(w, err, ports.ErrChatNotFound, accountChatNotFound, toPinnedChatResponse(c))

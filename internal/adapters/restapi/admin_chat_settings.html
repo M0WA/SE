@@ -62,7 +62,7 @@
 
   <section class="panel">
     <h2>Models</h2>
-    <p class="lede" style="margin: 0 0 1rem;">The chat models an administrator can activate for the whole instance (with Model and Apply in Chat endpoint above), all served by that endpoint (same base URL and API key). Each model carries its own context budget, timeout, extra system prompt and sampling -- edit them with the edit icon on its row. The Default entry is the endpoint's own model id; the rows below are an allow-list of further upstream model ids. The active model's row can't be deleted, disabled or re-pointed until another model is activated; its other settings can be edited at any time and apply on the next chat turn.</p>
+    <p class="lede" style="margin: 0 0 1rem;">The chat models an administrator can activate for the whole instance (with Model and Apply in Chat endpoint above), all served by that endpoint (same base URL and API key). Each model carries its own context budget, timeout, thinking switch, extra system prompt and sampling -- edit them with the edit icon on its row. The Default entry is the endpoint's own model id; the rows below are an allow-list of further upstream model ids. The active model's row can't be deleted, disabled or re-pointed until another model is activated; its other settings can be edited at any time and apply on the next chat turn.</p>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-default-model">Default model id</label>
@@ -95,7 +95,7 @@
       <input id="chat-model-new-position" class="field" type="number" step="1" value="0">
     </div>
     <details id="chat-model-new-advanced" class="chat-model-new-advanced">
-      <summary>Advanced (context, timeout, system prompt, sampling)</summary>
+      <summary>Advanced (context, timeout, thinking, system prompt, sampling)</summary>
       <div class="chat-model-new-advanced-body"></div>
     </details>
     <button id="add-chat-model-btn" type="button">Add model</button>

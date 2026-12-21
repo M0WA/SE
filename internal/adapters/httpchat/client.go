@@ -30,17 +30,14 @@ import (
 // captionCallTimeout for the same class of fix on the separate
 // vision-captioning HTTP call.
 //
-// Raised again from 180s to match nginx's own proxy_read_timeout
-// (packaging/nginx/searchengine.conf, 300s on the "/" location that
-// proxies /chat) -- a single completion call being cut off at 180s while
-// nginx itself would have tolerated up to 300s was a needless mismatch,
-// especially now that one turn can chain multiple sequential completions
-// (see completeDetectingLeakedToolCalls's own bounded retries plus the
-// existing tool-calling follow-up loop) -- each individual call deserves
-// the same runway nginx already grants the turn as a whole. Now also
-// admin-configurable per endpoint (domain.ChatEndpoint.
-// CompletionTimeoutSeconds) for a deployment whose own nginx timeout, or
-// whose model's own typical latency, differs from this default.
+// One turn can chain multiple sequential completions (see
+// completeDetectingLeakedToolCalls's own bounded retries plus the existing
+// tool-calling follow-up loop), and this default bounds each individual
+// call. The whole turn is bounded separately by restapi's chatJobMaxRuntime
+// (10 minutes): a turn runs as a detached server-side job and no longer
+// holds one HTTP request open, so nginx's proxy_read_timeout does not
+// apply to it. Admin-configurable per endpoint/model
+// (domain.ChatEndpoint.CompletionTimeoutSeconds).
 const requestTimeout = 300 * time.Second
 
 // maxHTTPClientTimeout is a generous safety ceiling on the shared
@@ -187,6 +184,11 @@ type chatCompletionRequest struct {
 	TopP        *float64 `json:"top_p,omitempty"`
 	TopK        *int     `json:"top_k,omitempty"`
 	MaxTokens   *int     `json:"max_tokens,omitempty"`
+	// ChatTemplateKwargs is the top-level chat_template_kwargs object both
+	// vLLM and llama.cpp's server (with --jinja) accept in the chat
+	// completions body. Sent only when the active model supports the
+	// thinking switch (endpoint.EnableThinking non-nil).
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
 type chatCompletionResponse struct {
@@ -209,6 +211,9 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 	}
 	if len(tools) > 0 {
 		reqPayload.ToolChoice = "auto"
+	}
+	if endpoint.EnableThinking != nil {
+		reqPayload.ChatTemplateKwargs = map[string]any{"enable_thinking": *endpoint.EnableThinking}
 	}
 	reqBody, err := json.Marshal(reqPayload)
 	if err != nil {

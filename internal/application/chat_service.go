@@ -141,6 +141,16 @@ type ChatOptions struct {
 	// resolved and used). Sub-runs set it: the parent turn already passed
 	// both, and re-running them per sub-run would only add GPU-host reads.
 	SkipModelEnsure bool
+	// Thinking is this chat's own thinking-toggle request. It only matters
+	// when the active model supports the switch (see domain.ChatThinking):
+	// nil then follows the model's default, and for an unsupported model
+	// the value is silently ignored.
+	Thinking *bool
+	// Sampling holds this chat's own sampling overrides; unset fields follow
+	// the active model's values, and MaxOutputTokens is clamped to the
+	// model's configured value when it sets one (see ChatSampling.Override).
+	// Sub-agent runs leave it zero: they use the model's defaults.
+	Sampling domain.ChatSampling
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -201,6 +211,11 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	if err != nil {
 		return ChatResult{}, err
 	}
+	// Per-turn thinking/sampling are set on the endpoint copy, so they apply
+	// to every Complete call of the turn: tool rounds, forced final and the
+	// leaked-tool-call retry.
+	endpoint.EnableThinking = eff.Settings.Thinking.Effective(opts.Thinking)
+	endpoint.Sampling = eff.Settings.Sampling.Override(opts.Sampling)
 	// Self-heal: if the GPU host's backend serves something other than the
 	// active model, EnsureChatModel starts a reload and reports it as
 	// ErrChatModelSwitching. A fresh switch marker means an admin-owned
@@ -396,6 +411,12 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		assistantMsg = nextMsg
 		currentMessages = updatedFollowUp
 	}
+	// A cancelled/expired turn must not return a partial "success": the
+	// follow-up error above is best-effort (break), and would otherwise let
+	// a cancel look like a finished answer.
+	if err := ctx.Err(); err != nil {
+		return ChatResult{}, err
+	}
 
 	answer := trimAnswer(assistantMsg.Content)
 
@@ -428,10 +449,55 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		})
 		if finalMsg, err := s.completer.Complete(ctx, endpoint, forceFinal, nil); err == nil {
 			answer = trimAnswer(finalMsg.Content)
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			return ChatResult{}, ctxErr
 		}
 	}
 
 	return ChatResult{Answer: answer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, TokenUsage: tokenUsage}, nil
+}
+
+// Preflight reports, without any network call to the GPU host or the chat
+// backend, whether a turn could start right now: ErrChatEndpointNotConfigured
+// when the endpoint is missing or disabled, ErrChatModelSwitching while an
+// admin-owned model switch is in progress. Same error identities as Chat, so
+// restapi's mapping is shared. It deliberately does NOT call
+// EnsureChatModel: that may reload the backend and belongs in the turn itself.
+func (s *ChatService) Preflight(ctx context.Context) error {
+	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if !endpoint.Enabled {
+		return ports.ErrChatEndpointNotConfigured
+	}
+	rec, _, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return err
+	}
+	if s.ensurer != nil && rec.Switching(s.clock()) {
+		return ports.ErrChatModelSwitching
+	}
+	return nil
+}
+
+// ModelSettings returns the settings of the model that would serve a turn
+// right now (the Default entry or the active row, resolved exactly as Chat
+// does) -- backs GET /chat/options. ErrChatEndpointNotConfigured when the
+// endpoint is missing or disabled.
+func (s *ChatService) ModelSettings(ctx context.Context) (domain.ChatModelSettings, error) {
+	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
+	if err != nil {
+		return domain.ChatModelSettings{}, err
+	}
+	if !endpoint.Enabled {
+		return domain.ChatModelSettings{}, ports.ErrChatEndpointNotConfigured
+	}
+	_, eff, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return domain.ChatModelSettings{}, err
+	}
+	return eff.Settings, nil
 }
 
 // trimAnswer drops the blank lines reasoning-parsed models (vLLM

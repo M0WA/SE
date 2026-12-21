@@ -34,6 +34,11 @@ type chatSettingsFields struct {
 	TopP                     *float64 `json:"top_p"`
 	TopK                     *int     `json:"top_k"`
 	MaxOutputTokens          *int     `json:"max_output_tokens"`
+	// ThinkingSupported: the model's chat template honours enable_thinking,
+	// so the chat page offers a per-chat Thinking toggle. ThinkingDefault is
+	// the toggle's initial state and requires ThinkingSupported.
+	ThinkingSupported bool `json:"thinking_supported"`
+	ThinkingDefault   bool `json:"thinking_default"`
 }
 
 // sampling returns f's sampling parameters as the domain type.
@@ -42,11 +47,17 @@ func (f chatSettingsFields) sampling() domain.ChatSampling {
 }
 
 // chatSettingsFieldsFrom is the inverse of sampling() plus the two scalars.
-func chatSettingsFieldsFrom(maxContextTokens, completionTimeoutSeconds int, s domain.ChatSampling) chatSettingsFields {
+func chatSettingsFieldsFrom(maxContextTokens, completionTimeoutSeconds int, s domain.ChatSampling, t domain.ChatThinking) chatSettingsFields {
 	return chatSettingsFields{
 		MaxContextTokens: maxContextTokens, CompletionTimeoutSeconds: completionTimeoutSeconds,
 		Temperature: s.Temperature, TopP: s.TopP, TopK: s.TopK, MaxOutputTokens: s.MaxOutputTokens,
+		ThinkingSupported: t.Supported, ThinkingDefault: t.Default,
 	}
+}
+
+// thinking returns f's thinking-switch configuration as the domain type.
+func (f chatSettingsFields) thinking() domain.ChatThinking {
+	return domain.ChatThinking{Supported: f.ThinkingSupported, Default: f.ThinkingDefault}
 }
 
 // validateChatSettingsFields range-checks f, reporting false after writing a
@@ -62,6 +73,8 @@ func validateChatSettingsFields(w http.ResponseWriter, f chatSettingsFields) boo
 		msg = fmt.Sprintf("completion_timeout_seconds must not exceed %d", domain.MaxChatCompletionTimeoutSeconds)
 	default:
 		if err := f.sampling().Validate(); err != nil {
+			msg = err.Error()
+		} else if err := f.thinking().Validate(); err != nil {
 			msg = err.Error()
 		}
 	}
@@ -97,7 +110,7 @@ func toChatModelResponse(m domain.ChatModel) chatModelResponse {
 	return chatModelResponse{
 		ID: m.ID, Name: m.Name, Model: m.Model, Enabled: m.Enabled, Position: m.Position,
 		SystemPromptAddition: m.SystemPromptAddition,
-		chatSettingsFields:   chatSettingsFieldsFrom(m.MaxContextTokens, m.CompletionTimeoutSeconds, m.Sampling),
+		chatSettingsFields:   chatSettingsFieldsFrom(m.MaxContextTokens, m.CompletionTimeoutSeconds, m.Sampling, m.Settings().Thinking),
 	}
 }
 
@@ -108,6 +121,7 @@ func (h *Handler) chatModelFromRequest(ctx context.Context, id string, req chatM
 		ID: id, Name: req.Name, Model: req.Model, Enabled: req.Enabled, Position: req.Position,
 		MaxContextTokens: req.MaxContextTokens, CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
 		SystemPromptAddition: req.SystemPromptAddition, Sampling: req.sampling(),
+		ThinkingSupported: req.ThinkingSupported, ThinkingDefault: req.ThinkingDefault,
 	}
 	if m.MaxContextTokens <= 0 {
 		m.MaxContextTokens = h.autoDetectModelContextTokens(ctx, m.Model)

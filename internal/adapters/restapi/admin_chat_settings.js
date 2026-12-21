@@ -40,7 +40,7 @@
   // state: populated by applyChatEndpoint, so saveChatEndpoint can send it even if the Default
   // row's detail form was never opened. Sampling nulls are preserved (null = backend default,
   // which is not the same thing as 0).
-  const defaultSettings = { model: '', max_context_tokens: 0, completion_timeout_seconds: 0, temperature: null, top_p: null, top_k: null, max_output_tokens: null };
+  const defaultSettings = { model: '', max_context_tokens: 0, completion_timeout_seconds: 0, temperature: null, top_p: null, top_k: null, max_output_tokens: null, thinking_supported: false, thinking_default: false };
 
   // nullable maps a missing/undefined JSON value to null, so a row/endpoint without a sampling key
   // reads as "unset" rather than undefined.
@@ -109,6 +109,8 @@
     defaultSettings.top_p = nullable(c.top_p);
     defaultSettings.top_k = nullable(c.top_k);
     defaultSettings.max_output_tokens = nullable(c.max_output_tokens);
+    defaultSettings.thinking_supported = !!c.thinking_supported;
+    defaultSettings.thinking_default = !!c.thinking_supported && !!c.thinking_default;
     // The Models table's Default row summarizes these, and its detail form is built from them.
     if (chatModelsLoaded) renderModelsTable();
   }
@@ -189,6 +191,8 @@
         top_p: dflt.top_p,
         top_k: dflt.top_k,
         max_output_tokens: dflt.max_output_tokens,
+        thinking_supported: !!dflt.thinking_supported,
+        thinking_default: !!dflt.thinking_default,
         enabled: chatEnabledEl.checked,
         system_prompt: chatSystemPromptEl.value,
         max_context_tokens: dflt.max_context_tokens,
@@ -367,7 +371,7 @@
   // the Default entry). Reset on every render; null when nothing is expanded.
   let openDetail = null;
   let detailSeq = 0;
-  const DETAIL_COLUMNS = 7;
+  const DETAIL_COLUMNS = 8;
 
   function setChatModelsError(msg) {
     chatModelsStatusEl.style.color = 'var(--accent)';
@@ -396,6 +400,8 @@
       top_p: nullable(m.top_p),
       top_k: nullable(m.top_k),
       max_output_tokens: nullable(m.max_output_tokens),
+      thinking_supported: !!m.thinking_supported,
+      thinking_default: !!m.thinking_default,
     };
   }
 
@@ -478,7 +484,9 @@
   }
 
   const HINT_CONTEXT = '0 = auto-detect on save from the model; only works while the backend serves this model, otherwise stays 0 = no trimming. Bounds how much conversation (leading prompts plus message history, estimated by character count) is sent per turn; older messages are dropped first. Auto-detect stores 75% of the model\'s own max context length, reserving the rest for its reply.';
-  const HINT_TIMEOUT = '0 = 300s built-in default, at most 1800. How long a single completion call may take before it is given up on (every call of a turn, including tool-calling rounds, is bounded independently). Keep it at or below nginx\'s proxy_read_timeout.';
+  const HINT_TIMEOUT = '0 = 300s built-in default, at most 1800. How long a single completion call may take before it is given up on (every call of a turn, including tool-calling rounds, is bounded independently). A whole chat turn is additionally capped at 10 minutes, whatever this is set to.';
+  const HINT_THINKING_SUPPORTED = 'Tick when this model\'s chat template understands the enable_thinking switch (e.g. Qwen3-style reasoning models). The chat page then shows a Thinking toggle and every request to this model carries chat_template_kwargs {"enable_thinking": true/false}. Leave unticked for a model without one -- nothing is sent and the toggle stays hidden.';
+  const HINT_THINKING_DEFAULT = 'Whether thinking is on for a chat that has not chosen. Ignored unless "Supports thinking switch" is ticked.';
   const HINT_ADDITION = 'Appended as a second system message, right after the global system prompt (System prompt below). Empty = none.';
   const HINT_MAX_OUTPUT = 'Sent as max_tokens. Reasoning models spend thinking tokens against this limit, so too low a value can cut the answer off.';
 
@@ -501,6 +509,32 @@
     }
     add('maxContext', detailInput(prefix + '-max-context', 'number', v.max_context_tokens || 0, { step: '1', min: '0' }), 'Max context tokens', HINT_CONTEXT);
     add('timeout', detailInput(prefix + '-timeout', 'number', v.completion_timeout_seconds || 0, { step: '1', min: '0', max: '1800' }), 'Completion timeout (s)', HINT_TIMEOUT);
+    const checkRow = (key, id, checked, label, hint) => {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.id = id;
+      input.checked = !!checked;
+      inputs[key] = input;
+      const row = document.createElement('div');
+      row.className = 'form-row form-row-check';
+      const lab = document.createElement('label');
+      lab.htmlFor = id;
+      lab.appendChild(input);
+      lab.appendChild(document.createTextNode(' ' + label));
+      row.appendChild(lab);
+      row.appendChild(hintButton(hint));
+      grid.appendChild(row);
+    };
+    checkRow('thinkingSupported', prefix + '-thinking-supported', v.thinking_supported, 'Supports thinking switch', HINT_THINKING_SUPPORTED);
+    checkRow('thinkingDefault', prefix + '-thinking-default', v.thinking_supported && v.thinking_default, 'Thinking on by default', HINT_THINKING_DEFAULT);
+    // "On by default" only means something for a model with the switch: unticking Supports clears
+    // and disables it (the server answers 400 for default-without-supported).
+    const syncThinkingDefault = () => {
+      if (!inputs.thinkingSupported.checked) inputs.thinkingDefault.checked = false;
+      inputs.thinkingDefault.disabled = !inputs.thinkingSupported.checked;
+    };
+    inputs.thinkingSupported.addEventListener('change', syncThinkingDefault);
+    syncThinkingDefault();
     if (opts.addition) {
       add('addition', detailInput(prefix + '-addition', 'textarea', v.system_prompt_addition || '', { rows: '6' }), 'System prompt addition', HINT_ADDITION, true);
     }
@@ -540,6 +574,8 @@
       top_p: nullableNumber(inputs.topP, Number),
       top_k: nullableNumber(inputs.topK, (r) => Number.parseInt(r, 10)),
       max_output_tokens: nullableNumber(inputs.maxOutput, (r) => Number.parseInt(r, 10)),
+      thinking_supported: inputs.thinkingSupported.checked,
+      thinking_default: inputs.thinkingSupported.checked && inputs.thinkingDefault.checked,
     };
     if (inputs.addition) out.system_prompt_addition = inputs.addition.value;
     return out;
@@ -607,6 +643,9 @@
 
   const contextSummary = (n) => (n > 0 ? String(n) : '0 = no trimming');
   const timeoutSummary = (n) => (n > 0 ? n + 's' : 'default');
+  // thinkingSummary is the Models table's Thinking cell: whether the model has the switch and, if
+  // so, which way it defaults.
+  const thinkingSummary = (supported, dflt) => (supported ? (dflt ? 'Supported, on by default' : 'Supported, off by default') : 'No');
 
   function editButton(onClick) {
     const btn = document.createElement('button');
@@ -640,6 +679,7 @@
     return [
       textCell('Default'), textCell(chatDefaultModelEl.value || d.model || '(not set)'), textCell('always'),
       textCell(contextSummary(d.max_context_tokens)), textCell(timeoutSummary(d.completion_timeout_seconds)),
+      textCell(thinkingSummary(d.thinking_supported, d.thinking_default)),
       textCell('-'), actions,
     ];
   }
@@ -673,6 +713,7 @@
     return [
       textCell(m.name), textCell(m.model), enabledCell,
       textCell(contextSummary(m.max_context_tokens || 0)), textCell(timeoutSummary(m.completion_timeout_seconds || 0)),
+      textCell(thinkingSummary(m.thinking_supported, m.thinking_supported && m.thinking_default)),
       textCell(String(m.position || 0)), actions,
     ];
   }
@@ -685,7 +726,7 @@
     openDetail = null;
     clear(chatModelsTableEl);
     chatModelsTableEl.appendChild(buildTable(
-      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'context' }, { label: 'timeout' }, { label: 'position' }, { label: '' }],
+      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'context' }, { label: 'timeout' }, { label: 'thinking' }, { label: 'position' }, { label: '' }],
       [DEFAULT_ROW].concat(chatModelsCache),
       (row) => (row.isDefault ? defaultRowCells() : chatModelRowCells(row)),
     ));

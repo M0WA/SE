@@ -703,6 +703,13 @@ func modelsServer(t *testing.T, data []map[string]interface{}) *httptest.Server 
 
 func completionBodyFor(t *testing.T, sampling domain.ChatSampling) map[string]interface{} {
 	t.Helper()
+	return completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", Sampling: sampling})
+}
+
+// completionBodyForEndpoint sends one completion with endpoint (BaseURL is
+// filled in) and returns the decoded request body the server saw.
+func completionBodyForEndpoint(t *testing.T, endpoint domain.ChatEndpoint) map[string]interface{} {
+	t.Helper()
 	var got map[string]interface{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
@@ -711,7 +718,7 @@ func completionBodyFor(t *testing.T, sampling domain.ChatSampling) map[string]in
 		})
 	}))
 	defer srv.Close()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", Sampling: sampling}
+	endpoint.BaseURL = srv.URL
 	if _, err := httpchat.New().Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -748,6 +755,27 @@ func TestComplete_OmitsSamplingKeysWhenUnset(t *testing.T) {
 		if _, ok := body[k]; ok {
 			t.Errorf("unset %s must be omitted from the request, got %v", k, body[k])
 		}
+	}
+}
+
+func TestComplete_SendsChatTemplateKwargsOnlyWhenThinkingSet(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name string
+		v    *bool
+		want bool
+	}{{"enabled", &yes, true}, {"disabled", &no, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", EnableThinking: c.v})
+			kw, ok := body["chat_template_kwargs"].(map[string]interface{})
+			if !ok || len(kw) != 1 || kw["enable_thinking"] != c.want {
+				t.Errorf("want chat_template_kwargs {enable_thinking:%v}, got %v", c.want, body["chat_template_kwargs"])
+			}
+		})
+	}
+	body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m"})
+	if _, ok := body["chat_template_kwargs"]; ok {
+		t.Errorf("chat_template_kwargs must be omitted when EnableThinking is nil, got %v", body["chat_template_kwargs"])
 	}
 }
 

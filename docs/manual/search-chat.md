@@ -38,7 +38,37 @@ Each result shows a clickable title (opens in a new tab), the full URL underneat
 
 ## Chat mode: asking a question
 
-Switch to Chat, type a question, and press Enter to send (Shift+Enter inserts a newline for a multi-line question first). The model answers using whatever context it's given -- the index, optionally the live web, and attached files -- and its reply renders as formatted text (headings, lists, bold/italic, code blocks, links) rather than raw markdown. Each answer appears directly under your question in a running transcript, top to bottom like any chat app.
+Switch to Chat, type a question, and press Enter to send (Shift+Enter inserts a newline for a multi-line question first). The model answers using whatever context it's given -- the index, optionally the live web, and attached files -- and its reply renders as formatted text (headings, lists, bold/italic, code blocks, links) rather than raw markdown. Each answer appears directly under your question in a running transcript, top to bottom like any chat app. While the model works, the status line under the transcript counts the time ("Thinking… 1m 23s") and a stop button (a filled square) appears next to Send; see "Long answers, reloads and Stop" below.
+
+## Long answers, reloads and Stop
+
+A chat turn does not hold one long connection open. Sending a message only hands it to the server, which starts the turn in the background and answers at once; the page then asks every second or two whether the answer is ready. Because the work happens on the server, a slow model, a phone that locks its screen, a flaky mobile connection or a page reload no longer loses the turn:
+
+![A running chat turn with the Stop button](images/search-chat-running.png)
+
+- **Short connection problems are retried quietly.** A failed check shows "Connection lost, retrying…" and tries again with growing pauses (up to 15 seconds apart); it never reports "could not reach the server" for a single hiccup. Coming back to the tab, or the network coming back, checks immediately. Only if contact stays lost for about two minutes does the page stop trying and say "Lost contact with the server. Your answer may still arrive: reload this page to check." -- the turn keeps running on the server, and a reload (or the connection returning) picks it up again. If sending the message itself fails (nothing could be reached at all), it is retried a few times before "Chat failed: could not reach the server." appears.
+- **Reloading mid-turn resumes it.** After a reload the page asks the server which of your turns are still running and shows the answer when it finishes. A turn from an unpinned tab is rebuilt from a copy this browser kept in its local storage, as a new tab called "<title> (recovered)"; a pinned chat comes back through its own saved history.
+- **Stop cancels the turn.** The stop button ends the turn on the server and aborts the model's work; your message stays in the transcript and the status reads "Stopped." Send is disabled while a turn is running in the tab, so Stop (or waiting) is the only way to ask something else in that tab; other tabs are unaffected.
+- **A pinned chat is saved by the server.** When the tab is pinned, the server stores your message as soon as the turn starts and appends the answer when it finishes, so closing the tab or losing the connection loses nothing. If the turn fails or is stopped, only your message is saved (resend it if you want another try). The page also saves the pinned chat itself before sending and after the answer arrives; whichever write comes last wins, and the server never overwrites a saved history that changed in the meantime. Only the text of the messages is saved -- the tool-result folds and the "older messages were dropped" note appear when an answer arrives live, not when a pinned chat is reloaded later.
+- **Limits.** Each account may have 3 turns running at once and the server 32 in total; past that, sending says so ("too many chat turns in progress") -- wait for one to finish or stop it. A turn that runs longer than 10 minutes is ended with "chat turn exceeded the maximum run time". Finished results are kept for 30 minutes (enough to reload and read them), and everything in progress is forgotten if the search server restarts -- the page then says "The server no longer has this request" and, for a pinned chat, your message is already saved.
+- **One running turn per pinned chat.** Sending while another tab or device already has a turn running for the same pinned chat does not start a second one: your text goes back into the input box and the page follows the running turn instead.
+
+## The Thinking switch
+
+Some models can reason step by step before answering. When the active model supports it (an administrator ticks "Supports thinking switch" for it in [Chat Settings](chat-settings.md)), a **Thinking** checkbox appears next to Web; with an info bubble beside it. It starts at the model's default and each tab remembers its own choice -- thinking usually gives better answers to hard questions and takes noticeably longer. A model without the switch shows no checkbox at all, and a leftover choice from a different model is dropped silently. The choice is saved with a pinned chat, copied by fork, and included in an exported chat file.
+
+## Sampling panel
+
+Below the message box a collapsed **Sampling** section lets a chat override how the model picks its words, for that chat only. It has four optional fields; each shows the model's own value as grey placeholder text ("model default" when the model sets none), and an empty field follows the model:
+
+| Field | Allowed values |
+|---|---|
+| Temperature | 0 to 2. Lower is more focused, higher is more varied. 0 is a real value. |
+| Top P | Above 0, up to 1. Only the most likely words adding up to this share are considered. |
+| Top K | A whole number, 0 or more. Only this many likely words are considered; 0 means no limit. |
+| Max tokens | A whole number, 1 or more. The longest answer the model may write. If the administrator set a maximum for the model, that value is also your ceiling: a larger number is rejected in the field ("must be at most ...") and the hint under it names the limit. |
+
+A value outside its range shows a red message under the panel and blocks Send until fixed or cleared. **Reset to model defaults** empties all four fields. Overrides are kept per tab, saved with a pinned chat, copied by fork and written into exported chat files (and read back on import; unknown or out-of-range values in an imported file are dropped). When the administrator switches to another model, the placeholders update after the next answer, and a Max tokens above the new ceiling is lowered to it.
 
 ## The Web toggle
 
@@ -54,11 +84,11 @@ Every user chats with the one model an administrator activated (Chat Settings ->
 
 ## Chat tabs: new, fork, export, import
 
-The strip above the transcript holds one tab per open conversation -- the + button starts a brand-new chat, pinned immediately if you're signed in (see "Pinning" below); the fork icon (⎇) deep-copies the current tab's full history into a new, independent tab, so you can branch a conversation without disturbing the original (a fork always starts unpinned, even from a pinned chat, so branching never silently saves a copy you didn't ask for). The download icon (⬇) saves the active tab as JSON; the upload icon (⬆) loads one back as a new tab, still the only way to bring a conversation in from outside this account.
+The strip above the transcript holds one tab per open conversation -- the + button starts a brand-new chat, pinned immediately if you're signed in (see "Pinning" below); the fork icon (⎇) deep-copies the current tab's full history into a new, independent tab, so you can branch a conversation without disturbing the original (a fork always starts unpinned, even from a pinned chat, so branching never silently saves a copy you didn't ask for). The download icon (⬇) saves the active tab as JSON (title, history, agent, plus its Thinking choice and Sampling overrides, `null` when unset); the upload icon (⬆) loads one back as a new tab, still the only way to bring a conversation in from outside this account.
 
 ## Pinning, renaming, and closing chats
 
-Each tab has its own pin button. An unpinned tab is session-only: closing or reloading the page discards it, and it can't attach files (see "Attaching files" below). A signed-in account's chats are pinned by default -- every new tab (though not a fork, see above) is saved to your account as soon as you create it, reloading automatically next time (most recently updated first) and able to attach files right away. Clicking the pin unpins a tab, deleting the saved chat and its attached files, though the tab stays open as a plain, session-only conversation; clicking it again re-pins it. Pinning additionally requires the files feature to be configured (see Settings > System); without it, every account's chats stay session-only the same way an unpinned tab does.
+Each tab has its own pin button. An unpinned tab is session-only: closing or reloading the page discards it, and it can't attach files (see "Attaching files" below). A pinned chat is also kept up to date by the server while a turn runs (see "Long answers, reloads and Stop"). A signed-in account's chats are pinned by default -- every new tab (though not a fork, see above) is saved to your account as soon as you create it, reloading automatically next time (most recently updated first) and able to attach files right away. Clicking the pin unpins a tab, deleting the saved chat and its attached files, though the tab stays open as a plain, session-only conversation; clicking it again re-pins it. Pinning additionally requires the files feature to be configured (see Settings > System); without it, every account's chats stay session-only the same way an unpinned tab does.
 
 Click a tab's own name to rename it, but only while it's already active -- clicking a background tab's name switches to it instead. A pinned tab's rename saves immediately; an unpinned tab's title is session-only, same as its history.
 

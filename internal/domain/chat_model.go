@@ -20,6 +20,10 @@ type ChatModel struct {
 	CompletionTimeoutSeconds int
 	SystemPromptAddition     string
 	Sampling                 ChatSampling
+	// ThinkingSupported/ThinkingDefault: see ChatThinking. Default is only
+	// meaningful when Supported.
+	ThinkingSupported bool
+	ThinkingDefault   bool
 }
 
 // Settings returns m's model-dependent properties as a ChatModelSettings.
@@ -29,6 +33,7 @@ func (m ChatModel) Settings() ChatModelSettings {
 		CompletionTimeoutSeconds: m.CompletionTimeoutSeconds,
 		SystemPromptAddition:     m.SystemPromptAddition,
 		Sampling:                 m.Sampling,
+		Thinking:                 ChatThinking{Supported: m.ThinkingSupported, Default: m.ThinkingDefault},
 	}
 }
 

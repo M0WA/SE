@@ -1579,7 +1579,8 @@ type chatEndpointRequest struct {
 	Model   string `json:"model"`
 	Enabled bool   `json:"enabled"`
 	// chatSettingsFields (max_context_tokens, completion_timeout_seconds,
-	// temperature, top_p, top_k, max_output_tokens) are the built-in Default
+	// temperature, top_p, top_k, max_output_tokens, thinking_supported,
+	// thinking_default) are the built-in Default
 	// model entry's own values -- see domain.ChatEndpoint. MaxContextTokens
 	// 0 is auto-detected on save; CompletionTimeoutSeconds 0 means "use
 	// httpchat's own default (300s)".
@@ -1629,7 +1630,7 @@ type chatEndpointResponse struct {
 func toChatEndpointResponse(e domain.ChatEndpoint) chatEndpointResponse {
 	return chatEndpointResponse{
 		BaseURL: e.BaseURL, HasAPIKey: e.APIKey != "", Model: e.Model, Enabled: e.Enabled,
-		chatSettingsFields: chatSettingsFieldsFrom(e.MaxContextTokens, e.CompletionTimeoutSeconds, e.Sampling),
+		chatSettingsFields: chatSettingsFieldsFrom(e.MaxContextTokens, e.CompletionTimeoutSeconds, e.Sampling, e.DefaultModelSettings().Thinking),
 		UpdatedAt:          e.UpdatedAt,
 		WebSearchEnabled:   e.WebSearchEnabled, WebSearchBaseURL: e.WebSearchBaseURL,
 		WebSearchResultCount: e.WebSearchResultCount,
@@ -1722,6 +1723,8 @@ func (h *Handler) handleAdminChatEndpoint(w http.ResponseWriter, r *http.Request
 			DefaultAgentID:           req.DefaultAgentID,
 			CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
 			Sampling:                 req.sampling(),
+			ThinkingSupported:        req.ThinkingSupported,
+			ThinkingDefault:          req.ThinkingDefault,
 		}
 		if e.MaxContextTokens <= 0 {
 			// e.APIKey is the stored (sealed) value; the probe needs plaintext.
