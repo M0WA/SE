@@ -232,13 +232,15 @@ vllm serve Qwen/Qwen3-VL-Embedding-8B --runner pooling --convert embed --gpu-mem
 vllm serve RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic --max-model-len 32768 --enable-auto-tool-choice --tool-call-parser hermes
 ```
 
-**Seeded chat models.** On its first start against an empty chat-model list, `searchengine-admin` seeds two selectable models in [Chat settings](chat-settings.md) (Selectable models): `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF` and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`. They are only rows in the allow-list. To actually switch to either one, the GPU host needs (see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)):
+**Seeded `agent` and `index` MCP servers.** On start, `searchengine-admin` adds an enabled MCP server row named `agent` (stdio, `/usr/bin/searchengine-mcp-agent`) and one named `index` (stdio, `/usr/bin/searchengine-mcp-index`) when that binary is installed and no row runs it yet, so the `ask_agent`/`ask_agents` tools and the `search` tool over this instance's own index work without manual setup (see [MCP servers](mcp-servers.md)). Disable the row instead of deleting it; a deleted row is created again on the next start.
+
+**Seeded chat models.** On its first start against an empty chat-model list, `searchengine-admin` seeds two selectable models in [Chat settings](chat-settings.md) (Models): `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF` and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`. They are only rows in the allow-list. To actually switch to either one, the GPU host needs (see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)):
 
 1. the matching unit from the `searchengine-gpu-control` package (`llama-chat.service` for the GGUF, `vllm-chat-huihui.service` for Huihui), set up once as described there;
 2. both ids registered in `/etc/searchengine/gpu-control.env` as `GPU_CONTROL_CHAT_MODELS=Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF=llama-chat.service,huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service` (plus `GPU_CONTROL_DEFAULT_CHAT_MODEL` and, for Huihui, `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS=600`), then `systemctl restart searchengine-gpu-control`;
 3. the model weights downloaded on the GPU host.
 
-Without these, applying a seeded model in Active model fails with a clear gpu-control error and the previous model stays active. If you do not plan to offer them (for example you only use a hosted chat endpoint), disable or delete the two rows in Chat settings; a deleted row stays deleted as long as at least one row remains.
+Without these, applying a seeded model (Model dropdown in Chat endpoint) fails with a clear gpu-control error and the previous model stays active. If you do not plan to offer them (for example you only use a hosted chat endpoint), disable or delete the two rows in Chat settings; a deleted row stays deleted as long as at least one row remains.
 
 ## 18. (Optional) Harden the host firewall
 

@@ -148,7 +148,7 @@ func TestAgentBeginStatus(t *testing.T) {
 
 func TestAgentAccessTokenFor(t *testing.T) {
 	ctx := context.Background()
-	h := &Handler{agentTokens: newAgentTokenStore(), chats: &stubChatStore{chats: []domain.PersistedChat{{ID: "mine"}}}}
+	h := &Handler{agentTokens: newAgentTokenStore(), chats: &stubChatStore{chats: []domain.PersistedChat{{ID: "mine", OwnerUserID: "u1"}}}}
 	if h.agentAccessTokenFor(ctx, "", chatRequest{}) != "" {
 		t.Error("no user must mint nothing")
 	}

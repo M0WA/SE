@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"searchengine/internal/domain"
+	"searchengine/internal/ports"
 )
 
 // stubChatStore is a minimal ports.ChatStore fake for this white-box test
@@ -27,6 +28,23 @@ func (s *stubChatStore) CreateChat(ctx context.Context, c domain.PersistedChat) 
 }
 func (s *stubChatStore) UpdateChat(ctx context.Context, c domain.PersistedChat) error { return nil }
 func (s *stubChatStore) DeleteChat(ctx context.Context, ownerUserID, id string) error { return nil }
+func (s *stubChatStore) GetChat(ctx context.Context, ownerUserID, id string) (domain.PersistedChat, error) {
+	if s.listErr != nil {
+		return domain.PersistedChat{}, s.listErr
+	}
+	for _, c := range s.chats {
+		if c.ID == id && c.OwnerUserID == ownerUserID {
+			return c, nil
+		}
+	}
+	return domain.PersistedChat{}, ports.ErrChatNotFound
+}
+func (s *stubChatStore) SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error {
+	return nil
+}
+func (s *stubChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+	return false, nil
+}
 
 func TestUserOwnsChat_NilChatsReturnsFalse(t *testing.T) {
 	h := &Handler{}
@@ -38,7 +56,7 @@ func TestUserOwnsChat_NilChatsReturnsFalse(t *testing.T) {
 func TestUserOwnsChat_StoreErrorReturnsFalse(t *testing.T) {
 	h := &Handler{chats: &stubChatStore{listErr: errors.New("boom")}}
 	if h.userOwnsChat(context.Background(), "alice", "c1") {
-		t.Error("expected false when ListChats errors")
+		t.Error("expected false when GetChat errors")
 	}
 }
 
@@ -46,6 +64,20 @@ func TestUserOwnsChat_OwnedChatReturnsTrue(t *testing.T) {
 	h := &Handler{chats: &stubChatStore{chats: []domain.PersistedChat{{ID: "c1", OwnerUserID: "alice"}}}}
 	if !h.userOwnsChat(context.Background(), "alice", "c1") {
 		t.Error("expected true for an owned chat")
+	}
+}
+
+func TestUserOwnsChat_EmptyIDsReturnFalse(t *testing.T) {
+	h := &Handler{chats: &stubChatStore{chats: []domain.PersistedChat{{ID: "c1", OwnerUserID: "alice"}}}}
+	if h.userOwnsChat(context.Background(), "", "c1") || h.userOwnsChat(context.Background(), "alice", "") {
+		t.Error("expected false for an empty user or chat id")
+	}
+}
+
+func TestUserOwnsChat_ForeignOwnerReturnsFalse(t *testing.T) {
+	h := &Handler{chats: &stubChatStore{chats: []domain.PersistedChat{{ID: "c1", OwnerUserID: "alice"}}}}
+	if h.userOwnsChat(context.Background(), "bob", "c1") {
+		t.Error("expected false for another user's chat")
 	}
 }
 

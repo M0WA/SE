@@ -13,6 +13,11 @@ type PersistedChat struct {
 	Title       string
 	AgentID     string
 	History     []ChatMessage
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Thinking is the chat's own thinking-toggle value; nil follows the
+	// active model's default. Sampling holds the chat's own sampling
+	// overrides (unset fields follow the model).
+	Thinking  *bool
+	Sampling  ChatSampling
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }

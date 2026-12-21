@@ -43,7 +43,7 @@ Everything about running and using SE: installing and configuring a deployment, 
 
 ## Chat
 
-- **[Chat Settings](chat-settings.md)** -- Configures the chat-completions backend, system prompt, default agent, web-search behavior, and context budget.
+- **[Chat Settings](chat-settings.md)** -- Configures the chat-completions backend, system prompt, default agent, web-search behavior, and each model's own context budget, timeout, extra system prompt and sampling.
 - **[MCP Servers](mcp-servers.md)** -- Lists every MCP server connection -- the tools your chat model can reach beyond training.
 - **[MCP Server detail](mcp-server-detail.md)** -- The add/edit page for a single MCP server connection.
 - **[Agents](agents.md)** -- Shows every agent you've defined for the chat page and lets you add or edit one.

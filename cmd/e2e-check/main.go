@@ -115,19 +115,14 @@ func main() {
 	includeSlow := flag.Bool("include-slow", false, "also run slow/known-heavy checks (sandbox package install, image OCR) that can take minutes")
 	includeVisionGenerate := flag.Bool("include-vision-generate", false, "also run a real Vision-mode generation round trip -- switches the shared GPU to Vision mode itself (taking chat offline for every real user until the generation finishes and it switches back), unlike every other vision check here, which is validation-only and never triggers this live")
 	allModels := flag.Bool("all-models", true, "run every model-dependent check (chat, web/datetime/sandbox/files tools, agents, mcp-agent, vision) once for EACH configured chat model -- the built-in Default entry first, then every enabled admin allow-list row by position -- by activating it via PUT /admin/api/chat-active-model (the GPU host stops the current chat backend and loads that model, 30-60s each way, chat 503s for every real user meanwhile) and always restoring the originally active model at the end, even on failure; model-independent checks (auth, admin CRUD, search, account) run once. -all-models=false runs everything once against whichever model is active right now, never switching. Falls back to that single run on its own when GPU mode / model switching is not available")
-	// 290s: nginx's own proxy_read_timeout is 300s
-	// (packaging/nginx/searchengine.conf) -- close enough to give a real,
-	// slow-but-legitimate turn the same headroom nginx itself grants (one
-	// turn can now chain several sequential completions: the leaked-tool-
-	// call recovery's own bounded retries, plus the existing tool-calling
-	// follow-up loop), while still failing via a clean Go HTTP client
-	// timeout slightly before nginx would forcibly cut the connection,
-	// rather than an ambiguous connection-reset. Previously 90s, stale
-	// from before nginx's own timeout was raised to 300s -- confirmed live
-	// (XLSX file_ids check): a real, non-buggy turn needing multiple
-	// sequential completions legitimately took over 90s and was cut off
-	// here first, misreported as a hang rather than a slow-but-working turn.
-	timeout := flag.Duration("chat-timeout", 290*time.Second, "per-request HTTP client timeout -- deliberately close to nginx's own proxy_read_timeout, so a check FAILS instead of hanging when that's misconfigured")
+	// Every request is short now: POST /chat answers 202 at once and a turn is
+	// followed by polling GET /chat/jobs/{id} (see chatRaw; the whole turn is
+	// capped by chatJobDeadline, just above the server's own 10 minutes), so
+	// this per-request timeout only has to outlast the slowest single
+	// request -- uploads, admin calls, one poll -- not a whole chat turn as
+	// it did when POST /chat held its connection open (and nginx's 300s
+	// proxy_read_timeout bounded it).
+	timeout := flag.Duration("chat-timeout", 290*time.Second, "per-request HTTP client timeout (every request is short: a chat turn is a job that is polled, not one long request)")
 	flag.Parse()
 
 	creds, err := loadCredentials(*credsPath)
@@ -182,6 +177,7 @@ func main() {
 		{"security: wrong password rejected", c.checkWrongPasswordRejected(creds.AdminUser)},
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
+		{"security: /search/api/index needs the internal key, not a session", c.checkIndexRouteNeedsKey},
 	}
 	run(adminOnce)
 
@@ -201,9 +197,14 @@ func main() {
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
+		{"admin: chat model per-model settings validate (400) without saving", c.checkAdminChatModelSettingsValidation},
+		{"admin: chat endpoint exposes the Default entry's persisted timeout/context/sampling", c.checkAdminChatEndpointSettings},
 		{"admin: active model status contract", c.checkAdminActiveModelContract},
+		{"chat options: GET /chat/options contract (exact keys, 401, 400s, clamp)", c.checkChatOptionsContract},
+		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
+		{"chat jobs: another account gets 404 on a job id (poll/cancel/list)", c.checkChatJobForeignUser404(creds.TestUser, creds.TestUserPassword)},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
-		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
+		{"admin: mcp-agent server row is configured (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
@@ -240,6 +241,8 @@ func main() {
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
+			{"persistent chat: thinking + sampling round trip, cleared by PATCH", c.checkAccountChatSettingsRoundTrip},
+			{"chat jobs: the server saves a pinned chat (answer, cancel, request_id replay, 409 busy)", c.checkChatJobPinnedPersistence},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
 			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
@@ -257,10 +260,14 @@ func main() {
 		}
 		adminModel := []check{
 			{"plain chat (no tools)", c.checkPlainChat},
+			{"chat jobs: 202 + Location + poll to done; 400s; 401 without a session", c.checkChatJobAccepted},
+			{"chat jobs: a turn survives the client dropping its connection", c.checkChatJobSurvivesDisconnect},
+			{"public chat response carries no per-model settings (token_usage only)", c.checkPublicChatNoModelSettings},
 			{"chat: math answer is numerically correct", c.checkMathChat},
 			{"web-search-gated chat", c.checkWebSearchChat},
 			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
 			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
+			{"mcp-index tool: search (own crawled index)", c.checkIndexTool},
 			{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
 			{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
 			{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
@@ -327,7 +334,6 @@ func main() {
 			{"persistent chat: delete (cascades files)", c.checkChatDelete},
 			{"persistent chat: delete fork", c.checkChatForkDelete},
 		})
-		c.removeScratchAgentServer(creds.AdminUser, creds.AdminPassword)
 	}
 
 	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", total.passed, total.failed, total.skipped, total.sum(), *host)
@@ -424,8 +430,8 @@ type client struct {
 	// be re-read at that point.
 	maxFileUploadKB     int
 	maxDocumentUploadKB int
-	// agentServer is ensured once as admin (ensureAgentServer), used by the
-	// mcp-agent checks in the regular-user phase and cleaned up at the end.
+	// agentServer is looked up once as admin (ensureAgentServer) and used by
+	// the mcp-agent checks in the regular-user phase.
 	agentServer agentServerState
 }
 
@@ -831,15 +837,16 @@ type chatOptions struct {
 	// restapi/chat.go's own doc comment on chatRequest.ChatID), it never
 	// loads a pinned chat's persisted history server-side. A client
 	// (this tool, or the real chat page) must resend every prior turn
-	// itself on each call.
+	// itself on each call (the server then also keeps that pinned chat's
+	// saved history up to date while the turn runs).
 	history []map[string]string
 }
 
 // chatOnce POSTs a single-turn (or, with opts.history, multi-turn)
-// conversation to /chat.
+// conversation to /chat and waits for the job to finish (see chatRaw).
 func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, error) {
 	var out chatResponse
-	messages := make([]map[string]string, 0, len(opts.history)+1)
+	var messages []map[string]string
 	messages = append(messages, opts.history...)
 	messages = append(messages, map[string]string{"role": "user", "content": question})
 	body := map[string]any{
@@ -852,8 +859,19 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	if opts.chatID != "" {
 		body["chat_id"] = opts.chatID
 	}
-	_, err := c.postJSON("/chat", body, &out)
-	return out, err
+	status, respBody, err := c.chatRaw(body)
+	if err != nil {
+		return out, err
+	}
+	if status >= 400 {
+		return out, fmt.Errorf("POST /chat: %d: %s", status, truncate(respBody, 300))
+	}
+	if len(respBody) > 0 {
+		if err := json.Unmarshal(respBody, &out); err != nil {
+			return out, fmt.Errorf("decoding response body %q: %w", truncate(respBody, 200), err)
+		}
+	}
+	return out, nil
 }
 
 // checkPlainChat proves the chat endpoint answers at all, with no MCP
@@ -1522,7 +1540,7 @@ func (c *client) checkChatModelSwitchStatusContract() error {
 func (c *client) chatTurnUntilServed() error {
 	deadline := time.Now().Add(6 * time.Minute)
 	for {
-		status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+		status, body, err := c.chatRaw(map[string]any{
 			"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
 		})
 		if err != nil {
@@ -1544,7 +1562,7 @@ func (c *client) chatTurnUntilServed() error {
 func (c *client) checkChatValidationBoundary() error {
 	const maxChatMessageContentLength = 32000 // must match chat.go's own unexported constant
 	overLong := strings.Repeat("x", maxChatMessageContentLength+1)
-	status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+	status, body, err := c.chatRaw(map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": overLong}},
 	})
 	if err != nil {
@@ -2631,17 +2649,24 @@ func (c *client) checkAgentToolIsolation() error {
 	}
 	defer c.deleteRequest(pathAdminAgents + "/" + created.ID)
 
-	out, err := c.chatOnce("Use your datetime tool to tell me the current UTC year.", chatOptions{agentID: created.ID})
-	if err != nil {
-		return err
+	// A reasoning model asked to use a tool it does not have sometimes emits
+	// a tool-call-shaped reply the backend swallows, leaving an empty
+	// answer (seen on Huihui roughly one turn in four). That is sampling
+	// noise, not what this check is about, so one empty answer is retried.
+	var out chatResponse
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err = c.chatOnce("Use your datetime tool to tell me the current UTC year.", chatOptions{agentID: created.ID})
+		if err != nil {
+			return err
+		}
+		if len(out.ToolResults) != 0 {
+			return fmt.Errorf("expected an agent with empty mcp_server_ids to have NO tools available, got tool_results: %+v", out.ToolResults)
+		}
+		if out.Answer != "" {
+			return nil
+		}
 	}
-	if len(out.ToolResults) != 0 {
-		return fmt.Errorf("expected an agent with empty mcp_server_ids to have NO tools available, got tool_results: %+v", out.ToolResults)
-	}
-	if out.Answer == "" {
-		return fmt.Errorf("got an empty answer")
-	}
-	return nil
+	return fmt.Errorf("got an empty answer twice")
 }
 
 // checkCrossUserResourceIsolation proves the same "404, never 403, so a
@@ -3086,6 +3111,9 @@ type pinnedChatResponse struct {
 	ID      string           `json:"id"`
 	Title   string           `json:"title"`
 	History []map[string]any `json:"history"`
+	// Thinking/Sampling are the chat's own settings (null = follow the model).
+	Thinking *bool          `json:"thinking"`
+	Sampling map[string]any `json:"sampling"`
 }
 
 // checkChatPin creates a pinned chat via the same endpoint the chat
@@ -3737,6 +3765,49 @@ type adminChatModel struct {
 	Model    string `json:"model"`
 	Enabled  bool   `json:"enabled"`
 	Position int    `json:"position"`
+	// Per-model settings. Sampling values are pointers: null (unset, the
+	// backend's own default) is a different thing from an explicit 0.
+	MaxContextTokens         int      `json:"max_context_tokens"`
+	CompletionTimeoutSeconds int      `json:"completion_timeout_seconds"`
+	SystemPromptAddition     string   `json:"system_prompt_addition"`
+	Temperature              *float64 `json:"temperature"`
+	TopP                     *float64 `json:"top_p"`
+	TopK                     *int     `json:"top_k"`
+	MaxOutputTokens          *int     `json:"max_output_tokens"`
+	// The model's thinking switch (see domain.ChatThinking): default needs supported.
+	ThinkingSupported bool `json:"thinking_supported"`
+	ThinkingDefault   bool `json:"thinking_default"`
+}
+
+// requestBody is the COMPLETE POST/PATCH body for this row: PATCH is a full
+// replace, so every editable field -- including the per-model settings and
+// explicit null sampling -- has to be sent or it resets.
+func (m adminChatModel) requestBody() map[string]any {
+	return map[string]any{
+		"name": m.Name, "model": m.Model, "enabled": m.Enabled, "position": m.Position,
+		"max_context_tokens":         m.MaxContextTokens,
+		"completion_timeout_seconds": m.CompletionTimeoutSeconds,
+		"system_prompt_addition":     m.SystemPromptAddition,
+		"temperature":                m.Temperature,
+		"top_p":                      m.TopP,
+		"top_k":                      m.TopK,
+		"max_output_tokens":          m.MaxOutputTokens,
+		"thinking_supported":         m.ThinkingSupported,
+		"thinking_default":           m.ThinkingDefault,
+	}
+}
+
+// sameChatModelSettings reports whether a and b carry identical per-model
+// settings (null vs 0 matters for the sampling pointers).
+func sameChatModelSettings(a, b adminChatModel) bool {
+	eqF := func(x, y *float64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	eqI := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return a.MaxContextTokens == b.MaxContextTokens &&
+		a.CompletionTimeoutSeconds == b.CompletionTimeoutSeconds &&
+		a.SystemPromptAddition == b.SystemPromptAddition &&
+		eqF(a.Temperature, b.Temperature) && eqF(a.TopP, b.TopP) &&
+		eqI(a.TopK, b.TopK) && eqI(a.MaxOutputTokens, b.MaxOutputTokens) &&
+		a.ThinkingSupported == b.ThinkingSupported && a.ThinkingDefault == b.ThinkingDefault
 }
 
 // activeModelStatus mirrors GET/PUT /admin/api/chat-active-model's body.
@@ -3766,7 +3837,7 @@ func (c *client) checkChatModelNotUserSelectable() error {
 	if status != http.StatusNotFound {
 		return fmt.Errorf("expected 404 from the removed %s, got %d: %s", pathPublicChatModelList, status, truncate(body, 200))
 	}
-	status, body, err = c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+	status, body, err = c.chatRaw(map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": smokeTestMessage}},
 		"model_id": noSuchChatModel,
 	})
@@ -3921,7 +3992,7 @@ func (c *client) checkActiveRowGuarded(rowID string) func() error {
 		if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
 			return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
 		}
-		// PATCH replaces every editable field, so send the row's own.
+		// PATCH replaces every editable field (settings included), so send the row's own.
 		var rows []adminChatModel
 		if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
 			return err
@@ -3932,8 +4003,8 @@ func (c *client) checkActiveRowGuarded(rowID string) func() error {
 				row = m
 			}
 		}
-		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
-			map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
+		row.Enabled = false
+		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID, row.requestBody())
 		if err != nil {
 			return err
 		}
@@ -3962,11 +4033,18 @@ func (c *client) activateAndWait(modelID string) error {
 	}
 }
 
-// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
-// admin list, duplicate upstream id rejected, delete, second delete 404. The
-// row reuses the chat endpoint's own model as its upstream id (GET
-// /admin/api/chat-endpoint's model), and is never activated, so it can never
-// reload the live GPU host.
+// pf/pi are pointer literals for the sampling fields.
+func pf(v float64) *float64 { return &v }
+func pi(v int) *int         { return &v }
+
+// checkAdminChatModelCRUD round-trips a scratch allow-list row: create (with
+// every per-model setting), admin list shows them, duplicate upstream id
+// rejected, a full-replace PATCH round-trips the settings (null sampling
+// stays null, an explicit 0 temperature/top_k stays 0), delete, second
+// delete 404. The row reuses the chat endpoint's own model as its upstream
+// id (GET /admin/api/chat-endpoint's model), is created with an explicit
+// context budget (so the server never probes the live endpoint), and is
+// never activated, so it can never reload the live GPU host.
 func (c *client) checkAdminChatModelCRUD() error {
 	var endpoint struct {
 		Model string `json:"model"`
@@ -3978,7 +4056,13 @@ func (c *client) checkAdminChatModelCRUD() error {
 	if upstream == "" {
 		upstream = "e2e-check-scratch-model"
 	}
-	body := map[string]any{"name": scratchName, "model": upstream, "enabled": true, "position": 999}
+	want := adminChatModel{
+		Name: scratchName, Model: upstream, Enabled: true, Position: 999,
+		MaxContextTokens: 4096, CompletionTimeoutSeconds: 120, SystemPromptAddition: "e2e-check scratch addition",
+		Temperature: pf(0), TopP: pf(0.9), TopK: pi(0), MaxOutputTokens: pi(256),
+		ThinkingSupported: true, ThinkingDefault: true,
+	}
+	body := want.requestBody()
 	var created adminChatModel
 	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
 		return err
@@ -3992,6 +4076,9 @@ func (c *client) checkAdminChatModelCRUD() error {
 			_, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID)
 		}
 	}()
+	if !sameChatModelSettings(want, created) {
+		return fmt.Errorf("POST response lost per-model settings: want %+v, got %+v", want, created)
+	}
 
 	var all []adminChatModel
 	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
@@ -3999,6 +4086,11 @@ func (c *client) checkAdminChatModelCRUD() error {
 	}
 	if !containsChatModel(all, created.ID) {
 		return fmt.Errorf("created model %q not in the admin list", created.ID)
+	}
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(want, m) {
+			return fmt.Errorf("admin list does not show the stored per-model settings: want %+v, got %+v", want, m)
+		}
 	}
 
 	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
@@ -4009,12 +4101,226 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
 	}
 
+	// Full-replace PATCH: only temperature 0 and top_k 0 stay set (explicit
+	// zeros), top_p and max_output_tokens go back to null, the addition is
+	// cleared, and the budget/timeout change.
+	patched := want
+	patched.MaxContextTokens, patched.CompletionTimeoutSeconds, patched.SystemPromptAddition = 8192, 0, ""
+	patched.TopP, patched.MaxOutputTokens = nil, nil
+	patched.ThinkingDefault = false // supported stays on, default goes off
+	var after adminChatModel
+	if _, err := c.patchJSON(pathAdminChatModels+"/"+created.ID, patched.requestBody(), &after); err != nil {
+		return err
+	}
+	if !sameChatModelSettings(patched, after) {
+		return fmt.Errorf("PATCH response: want %+v, got %+v", patched, after)
+	}
+	all = nil
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return err
+	}
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(patched, m) {
+			return fmt.Errorf("after PATCH the list shows %+v, want %+v (null sampling must stay null, 0 must stay 0)", m, patched)
+		}
+	}
+
 	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
 		return err
 	}
 	deleted = true
 	if st, _ := c.deleteRequest(pathAdminChatModels + "/" + created.ID); st != http.StatusNotFound {
 		return fmt.Errorf("expected 404 on a second delete, got %d", st)
+	}
+	return nil
+}
+
+// chatSettingsInvalid lists one out-of-range value per rule; each must be
+// answered 400 with the matching message, on both a chat model row and the
+// chat endpoint's own Default values.
+var chatSettingsInvalid = []struct {
+	field   string
+	value   any
+	message string
+	// also are further body fields set after field (thinking_default needs
+	// thinking_supported off to be invalid, whatever the live endpoint has).
+	also map[string]any
+}{
+	{"max_context_tokens", -1, "max_context_tokens must not be negative", nil},
+	{"completion_timeout_seconds", -1, "completion_timeout_seconds must not be negative", nil},
+	{"completion_timeout_seconds", 1801, "completion_timeout_seconds must not exceed 1800", nil},
+	{"temperature", 2.5, "temperature must be between 0 and 2", nil},
+	{"top_p", 0, "top_p must be greater than 0 and at most 1", nil},
+	{"top_k", -1, "top_k must not be negative", nil},
+	{"max_output_tokens", 0, "max_output_tokens must be greater than 0", nil},
+	{"thinking_default", true, "thinking_default requires thinking_supported", map[string]any{"thinking_supported": false}},
+}
+
+// checkAdminChatModelSettingsValidation proves every out-of-range per-model
+// setting is rejected with 400 and its message, on POST /admin/api/chat-models
+// and on PATCH /admin/api/chat-endpoint (the Default entry's values). Every
+// request is rejected before anything is saved, so nothing is created or
+// changed -- a stray 2xx would be a failure AND leave a scratch row behind,
+// which the deferred cleanup removes.
+func (c *client) checkAdminChatModelSettingsValidation() error {
+	var created []adminChatModel
+	defer func() {
+		for _, m := range created {
+			_, _ = c.deleteRequest(pathAdminChatModels + "/" + m.ID)
+		}
+	}()
+	for _, tc := range chatSettingsInvalid {
+		row := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-" + tc.field, Enabled: true, MaxContextTokens: 4096}
+		body := row.requestBody()
+		body[tc.field] = tc.value
+		for k, v := range tc.also {
+			body[k] = v
+		}
+		status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
+		if err != nil {
+			return err
+		}
+		if status < 400 {
+			var m adminChatModel
+			if json.Unmarshal(raw, &m) == nil && m.ID != "" {
+				created = append(created, m)
+			}
+		}
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
+			return fmt.Errorf("POST chat-models with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+		}
+	}
+	long := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-addition", Enabled: true, MaxContextTokens: 4096, SystemPromptAddition: strings.Repeat("x", 20001)}
+	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, long.requestBody())
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest || !strings.Contains(string(raw), "system_prompt_addition too long") {
+		return fmt.Errorf("expected 400 \"system_prompt_addition too long\" for a 20001-character addition, got %d: %s", status, truncate(raw, 200))
+	}
+
+	// The Default entry's own values: send the endpoint's current body with
+	// one value out of range (rejected before saving, so the live endpoint
+	// is never changed -- re-read below to prove it).
+	var current map[string]any
+	if _, err := c.getJSON(pathAdminChatEndpoint, &current); err != nil {
+		return err
+	}
+	for _, tc := range chatSettingsInvalid {
+		body := map[string]any{}
+		for k, v := range current {
+			body[k] = v
+		}
+		delete(body, "has_api_key")
+		delete(body, "updated_at")
+		body[tc.field] = tc.value
+		for k, v := range tc.also {
+			body[k] = v
+		}
+		status, raw, err := c.doJSONRaw(http.MethodPatch, pathAdminChatEndpoint, body)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
+			return fmt.Errorf("PATCH chat-endpoint with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+		}
+	}
+	var again map[string]any
+	if _, err := c.getJSON(pathAdminChatEndpoint, &again); err != nil {
+		return err
+	}
+	for _, k := range append(append([]string{}, chatEndpointSettingsKeys...), chatEndpointThinkingKeys...) {
+		if fmt.Sprint(current[k]) != fmt.Sprint(again[k]) {
+			return fmt.Errorf("a rejected PATCH changed the chat endpoint's %s: %v -> %v", k, current[k], again[k])
+		}
+	}
+	return nil
+}
+
+// chatEndpointSettingsKeys are the Default entry's per-model values on the
+// chat endpoint (GET/PATCH /admin/api/chat-endpoint).
+var chatEndpointSettingsKeys = []string{"max_context_tokens", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"}
+
+// chatEndpointThinkingKeys are the Default entry's thinking switch (booleans).
+var chatEndpointThinkingKeys = []string{"thinking_supported", "thinking_default"}
+
+// checkAdminChatEndpointSettings is the read-only half of the persistence
+// check for the Default entry's values: GET /admin/api/chat-endpoint must
+// carry every settings key (a number, or null for unset sampling), including
+// completion_timeout_seconds -- which an earlier version accepted on PATCH
+// but never stored, so GET always answered 0. It never PATCHes the live
+// endpoint.
+func (c *client) checkAdminChatEndpointSettings() error {
+	status, raw, err := c.getJSONRaw(pathAdminChatEndpoint)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathAdminChatEndpoint, status, truncate(raw, 200))
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for _, k := range chatEndpointSettingsKeys {
+		v, ok := fields[k]
+		if !ok {
+			return fmt.Errorf("GET %s has no %q", pathAdminChatEndpoint, k)
+		}
+		var n *float64
+		if err := json.Unmarshal(v, &n); err != nil {
+			return fmt.Errorf("%s must be a number or null, got %s", k, v)
+		}
+		if n == nil && (k == "max_context_tokens" || k == "completion_timeout_seconds") {
+			return fmt.Errorf("%s must be a number, got null", k)
+		}
+	}
+	for _, k := range chatEndpointThinkingKeys {
+		v, ok := fields[k]
+		if !ok {
+			return fmt.Errorf("GET %s has no %q", pathAdminChatEndpoint, k)
+		}
+		var b bool
+		if err := json.Unmarshal(v, &b); err != nil {
+			return fmt.Errorf("%s must be a boolean, got %s", k, v)
+		}
+	}
+	return nil
+}
+
+// checkPublicChatNoModelSettings proves a public chat answer exposes no
+// per-model setting: the only model-dependent number is token_usage's
+// max_context_tokens (the active model's budget); nothing else about the
+// model's sampling, timeout or system prompt addition is returned.
+func (c *client) checkPublicChatNoModelSettings() error {
+	status, body, err := c.chatRaw(map[string]any{
+		"messages":   []map[string]string{{"role": "user", "content": pingPrompt}},
+		"web_search": false,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("POST /chat: expected 200, got %d: %s", status, truncate(body, 200))
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return fmt.Errorf("decoding response body %q: %w", truncate(body, 200), err)
+	}
+	for _, k := range []string{"system_prompt_addition", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "max_context_tokens", "model"} {
+		if _, ok := raw[k]; ok {
+			return fmt.Errorf("the public chat response must not carry %q at top level", k)
+		}
+	}
+	var usage map[string]json.RawMessage
+	if err := json.Unmarshal(raw["token_usage"], &usage); err != nil {
+		return fmt.Errorf("token_usage missing or not an object: %w", err)
+	}
+	allowed := map[string]bool{"global_prompt_tokens": true, "user_prompt_tokens": true, "agent_prompt_tokens": true, "tool_prompt_tokens": true, "history_tokens": true, "max_context_tokens": true}
+	for k := range usage {
+		if !allowed[k] {
+			return fmt.Errorf("token_usage carries an unexpected key %q", k)
+		}
 	}
 	return nil
 }

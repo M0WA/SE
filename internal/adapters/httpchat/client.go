@@ -30,17 +30,14 @@ import (
 // captionCallTimeout for the same class of fix on the separate
 // vision-captioning HTTP call.
 //
-// Raised again from 180s to match nginx's own proxy_read_timeout
-// (packaging/nginx/searchengine.conf, 300s on the "/" location that
-// proxies /chat) -- a single completion call being cut off at 180s while
-// nginx itself would have tolerated up to 300s was a needless mismatch,
-// especially now that one turn can chain multiple sequential completions
-// (see completeDetectingLeakedToolCalls's own bounded retries plus the
-// existing tool-calling follow-up loop) -- each individual call deserves
-// the same runway nginx already grants the turn as a whole. Now also
-// admin-configurable per endpoint (domain.ChatEndpoint.
-// CompletionTimeoutSeconds) for a deployment whose own nginx timeout, or
-// whose model's own typical latency, differs from this default.
+// One turn can chain multiple sequential completions (see
+// completeDetectingLeakedToolCalls's own bounded retries plus the existing
+// tool-calling follow-up loop), and this default bounds each individual
+// call. The whole turn is bounded separately by restapi's chatJobMaxRuntime
+// (10 minutes): a turn runs as a detached server-side job and no longer
+// holds one HTTP request open, so nginx's proxy_read_timeout does not
+// apply to it. Admin-configurable per endpoint/model
+// (domain.ChatEndpoint.CompletionTimeoutSeconds).
 const requestTimeout = 300 * time.Second
 
 // maxHTTPClientTimeout is a generous safety ceiling on the shared
@@ -179,6 +176,19 @@ type chatCompletionRequest struct {
 	Messages   []wireChatMessage `json:"messages"`
 	Tools      []wireToolDef     `json:"tools,omitempty"`
 	ToolChoice string            `json:"tool_choice,omitempty"`
+	// Optional sampling parameters (domain.ChatSampling). Pointer +
+	// omitempty omits a field only when it is nil (unset, so the backend
+	// applies its own default); an explicit 0 -- temperature 0, top_k 0 --
+	// is still sent.
+	Temperature *float64 `json:"temperature,omitempty"`
+	TopP        *float64 `json:"top_p,omitempty"`
+	TopK        *int     `json:"top_k,omitempty"`
+	MaxTokens   *int     `json:"max_tokens,omitempty"`
+	// ChatTemplateKwargs is the top-level chat_template_kwargs object both
+	// vLLM and llama.cpp's server (with --jinja) accept in the chat
+	// completions body. Sent only when the active model supports the
+	// thinking switch (endpoint.EnableThinking non-nil).
+	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
 type chatCompletionResponse struct {
@@ -194,9 +204,16 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 	ctx, cancel := context.WithTimeout(ctx, completionTimeout(endpoint))
 	defer cancel()
 
-	reqPayload := chatCompletionRequest{Model: endpoint.Model, Messages: toWireMessages(messages), Tools: toWireTools(tools)}
+	reqPayload := chatCompletionRequest{
+		Model: endpoint.Model, Messages: toWireMessages(messages), Tools: toWireTools(tools),
+		Temperature: endpoint.Sampling.Temperature, TopP: endpoint.Sampling.TopP,
+		TopK: endpoint.Sampling.TopK, MaxTokens: endpoint.Sampling.MaxOutputTokens,
+	}
 	if len(tools) > 0 {
 		reqPayload.ToolChoice = "auto"
+	}
+	if endpoint.EnableThinking != nil {
+		reqPayload.ChatTemplateKwargs = map[string]any{"enable_thinking": *endpoint.EnableThinking}
 	}
 	reqBody, err := json.Marshal(reqPayload)
 	if err != nil {
@@ -248,6 +265,22 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 type modelInfo struct {
 	ID          string `json:"id"`
 	MaxModelLen int    `json:"max_model_len"`
+	// Meta is llama.cpp's per-model block. n_ctx is the context the server
+	// actually serves; n_ctx_train (the length the model was trained for,
+	// usually much larger than what is served) is deliberately NOT decoded:
+	// trimming against it would overrun the real context.
+	Meta struct {
+		NCtx int `json:"n_ctx"`
+	} `json:"meta"`
+}
+
+// servedContext is the entry's served context length: vLLM's max_model_len,
+// else llama.cpp's meta.n_ctx; 0 when the entry reports neither.
+func (m modelInfo) servedContext() int {
+	if m.MaxModelLen > 0 {
+		return m.MaxModelLen
+	}
+	return m.Meta.NCtx
 }
 
 type modelsListResponse struct {
@@ -256,13 +289,25 @@ type modelsListResponse struct {
 
 // ModelMaxContextTokens GETs {BaseURL}/models and returns the entry
 // matching endpoint.Model's max context length, as vLLM reports via
-// "max_model_len" -- auto-fills ChatEndpoint.MaxContextTokens instead of
-// requiring an admin to hand-type it.
+// "max_model_len" (or llama.cpp via "meta.n_ctx") -- auto-fills
+// MaxContextTokens instead of requiring an admin to hand-type it.
 //
 // ok is false, not an error, when the endpoint just doesn't report this
 // (best-effort, never required for chat to work). Falls back to the
 // response's first entry if none match by exact ID.
 func (c *Client) ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint) (int, bool, error) {
+	return c.modelMaxContextTokens(ctx, endpoint, true)
+}
+
+// ModelMaxContextTokensExact is ModelMaxContextTokens without the
+// first-entry fallback: only an entry whose id equals endpoint.Model counts.
+// A GPU host serves one model at a time, so for a model row that is not the
+// served one the fallback would report another model's length.
+func (c *Client) ModelMaxContextTokensExact(ctx context.Context, endpoint domain.ChatEndpoint) (int, bool, error) {
+	return c.modelMaxContextTokens(ctx, endpoint, false)
+}
+
+func (c *Client) modelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint, fallbackToFirst bool) (int, bool, error) {
 	url := strings.TrimRight(endpoint.BaseURL, "/") + "/models"
 	if err := checkEndpointURL(url); err != nil {
 		return 0, false, err
@@ -299,12 +344,12 @@ func (c *Client) ModelMaxContextTokens(ctx context.Context, endpoint domain.Chat
 		return 0, false, fmt.Errorf("httpchat: decoding models response: %w", err)
 	}
 	for _, m := range parsed.Data {
-		if m.ID == endpoint.Model && m.MaxModelLen > 0 {
-			return m.MaxModelLen, true, nil
+		if m.ID == endpoint.Model && m.servedContext() > 0 {
+			return m.servedContext(), true, nil
 		}
 	}
-	if len(parsed.Data) > 0 && parsed.Data[0].MaxModelLen > 0 {
-		return parsed.Data[0].MaxModelLen, true, nil
+	if fallbackToFirst && len(parsed.Data) > 0 && parsed.Data[0].servedContext() > 0 {
+		return parsed.Data[0].servedContext(), true, nil
 	}
 	return 0, false, nil
 }

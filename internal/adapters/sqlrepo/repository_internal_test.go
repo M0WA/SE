@@ -41,6 +41,11 @@ func TestIsAlreadyExistsError(t *testing.T) {
 			errors.New(`Error 1060 (42S21): Duplicate column name 'fetch_timeout_seconds'`),
 			true,
 		},
+		{
+			"sqlite concurrent ADD COLUMN race",
+			errors.New(`adding completion_timeout_seconds column: duplicate column name: completion_timeout_seconds`),
+			true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

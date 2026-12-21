@@ -43,6 +43,11 @@ stop the shared chat model for everyone.
   `llama-chat.service`, a docker-run llama.cpp CUDA server on the same
   `:8001`) -- started/stopped exactly like `vllm-chat.service`. Only one
   chat unit ever runs at a time.
+  A chat model whose template has a thinking switch (Qwen3-style) honours
+  `chat_template_kwargs.enable_thinking` in the chat-completions body --
+  searchengine sends it when the model has "Supports thinking switch" ticked
+  in Chat settings (vLLM reads it natively; llama.cpp needs `--jinja`, which
+  the unit must run with).
 - `vllm-embed.service` (the embedding model backing search/indexing,
   `:8000`) is **never touched** -- it stays running in both modes, so
   search and indexing keep working regardless of chat/vision state.
@@ -235,6 +240,22 @@ registered chat unit.
 4. `systemctl restart searchengine-gpu-control`.
 5. In searchengine's admin Chat page add the model to the chat-model list
    with **Model == the alias**.
+
+### Match the searchengine context budget to the unit's context length
+
+Each chat model row in searchengine's admin Chat Settings carries its own
+**Max context tokens** (the budget of conversation sent per turn). Keep it at
+or below what the unit really serves with, less the 25% reply reserve the
+admin page's auto-detect applies: `llama-chat.service` serves `-c 32768` and
+`vllm-chat-huihui.service` serves `--max-model-len 32768`, so both packaged
+models are seeded with 24576 (32768 x 0.75; a test pins the seeds to these
+two numbers). If you change `-c` / `--max-model-len` in a unit (or register
+another model), change that model's Max context tokens to match -- 0
+("auto-detect on save") only works while the backend serves that exact model
+at that moment, and otherwise stores 0, which means no trimming and lets an
+over-long conversation reach the backend. The same per-model page also holds
+the completion timeout, an extra system prompt and the sampling
+defaults; none of those need a unit change or a reload.
 
 ### The Huihui vLLM unit (`vllm-chat-huihui.service`)
 

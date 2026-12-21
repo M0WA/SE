@@ -837,6 +837,20 @@ type ChatStore interface {
 	// attached (sqlrepo does this explicitly, not via a foreign-key
 	// cascade -- see its dialect.go for why that isn't reliable everywhere).
 	DeleteChat(ctx context.Context, ownerUserID, id string) error
+	// GetChat returns one of ownerUserID's own pinned chats, or
+	// ErrChatNotFound -- a cheap ownership check and history read, unlike
+	// listing (and decoding) every chat.
+	GetChat(ctx context.Context, ownerUserID, id string) (domain.PersistedChat, error)
+	// SetChatHistory replaces ONLY the history and bumps updated_at -- never
+	// the title, agent, thinking or sampling -- ErrChatNotFound if the chat
+	// does not exist. Used by the server-side chat job at turn start.
+	SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error
+	// AppendChatMessageIfHistoryUnchanged appends msg to the stored history
+	// only when that history still equals expected (same length and the same
+	// final role+content), as a compare-and-set on the stored text; applied
+	// is false, with a nil error, when the history changed in between (or a
+	// concurrent writer won the race). ErrChatNotFound if the chat does not exist.
+	AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (applied bool, err error)
 }
 
 // ErrAgentNotFound is returned by AgentStore's Update and Delete when no

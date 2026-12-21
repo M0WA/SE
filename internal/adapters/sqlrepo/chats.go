@@ -6,14 +6,16 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
 
-const chatColumns = "id, user_id, title, agent_id, history, created_at, updated_at"
+const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at"
 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
@@ -46,15 +48,20 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	now := time.Now()
 	c.ID = randomChatID()
 	c.CreatedAt, c.UpdatedAt = now, now
-	insertSQL := r.ph(`INSERT INTO chats (id, user_id, title, agent_id, history, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7)
+	sampling, err := encodeChatSampling(c.Sampling)
+	if err != nil {
+		return domain.PersistedChat{}, err
+	}
+	insertSQL := r.ph(`INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
+		nullBool(c.Thinking), sampling,
 		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout)); err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("creating chat: %w", err)
 	}
 	return c, nil
 }
 
-// UpdateChat replaces c's editable fields (Title/AgentID/History) and
+// UpdateChat replaces c's editable fields (Title/AgentID/History/Thinking/Sampling) and
 // bumps UpdatedAt to now -- ports.ErrChatNotFound if no chat with
 // (c.OwnerUserID, c.ID) exists.
 func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) error {
@@ -62,8 +69,12 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return fmt.Errorf("encoding history: %w", err)
 	}
-	updateSQL := r.ph(`UPDATE chats SET title = %s, agent_id = %s, history = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4, 5, 6)
-	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
+	sampling, err := encodeChatSampling(c.Sampling)
+	if err != nil {
+		return err
+	}
+	updateSQL := r.ph(`UPDATE chats SET title = %s, agent_id = %s, history = %s, thinking = %s, sampling = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4, 5, 6, 7, 8)
+	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
 	}
@@ -101,9 +112,10 @@ func (r *Repository) DeleteChat(ctx context.Context, ownerUserID, id string) err
 
 func scanChat(row scanner) (domain.PersistedChat, error) {
 	var c domain.PersistedChat
-	var history sql.NullString
+	var history, sampling sql.NullString
+	var thinking sql.NullBool
 	var createdAt, updatedAt string
-	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt); err != nil {
 		return domain.PersistedChat{}, err
 	}
 	if history.Valid && history.String != "" {
@@ -111,9 +123,114 @@ func scanChat(row scanner) (domain.PersistedChat, error) {
 			return domain.PersistedChat{}, fmt.Errorf("decoding history: %w", err)
 		}
 	}
+	if thinking.Valid {
+		v := thinking.Bool
+		c.Thinking = &v
+	}
+	// An unparsable stored sampling value is treated as unset (and logged),
+	// never a reason to fail listing every chat the user has.
+	if sampling.Valid && sampling.String != "" {
+		if err := json.Unmarshal([]byte(sampling.String), &c.Sampling); err != nil {
+			log.Printf("chats: ignoring unparsable sampling for chat %s: %v", c.ID, err)
+			c.Sampling = domain.ChatSampling{}
+		}
+	}
 	c.CreatedAt = parseCrawledAt(createdAt)
 	c.UpdatedAt = parseCrawledAt(updatedAt)
 	return c, nil
+}
+
+// nullBool maps a nil *bool to SQL NULL ("follow the model default").
+func nullBool(v *bool) sql.NullBool {
+	if v == nil {
+		return sql.NullBool{}
+	}
+	return sql.NullBool{Bool: *v, Valid: true}
+}
+
+// encodeChatSampling is the chats.sampling column value: NULL when no
+// override is set, else the JSON of domain.ChatSampling (nil fields omitted).
+func encodeChatSampling(s domain.ChatSampling) (sql.NullString, error) {
+	if s.IsZero() {
+		return sql.NullString{}, nil
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		return sql.NullString{}, fmt.Errorf("encoding sampling: %w", err)
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+// GetChat returns one of ownerUserID's own pinned chats, or
+// ports.ErrChatNotFound.
+func (r *Repository) GetChat(ctx context.Context, ownerUserID, id string) (domain.PersistedChat, error) {
+	query := r.ph(`SELECT `+chatColumns+` FROM chats WHERE id = %s AND user_id = %s`, 1, 2)
+	c, err := scanChat(r.db.QueryRowContext(ctx, query, id, ownerUserID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.PersistedChat{}, ports.ErrChatNotFound
+	}
+	if err != nil {
+		return domain.PersistedChat{}, fmt.Errorf("querying chat (%s): %w", id, err)
+	}
+	return c, nil
+}
+
+// SetChatHistory replaces only the history (and bumps updated_at) --
+// title/agent/thinking/sampling are left alone.
+func (r *Repository) SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error {
+	encoded, err := json.Marshal(history)
+	if err != nil {
+		return fmt.Errorf("encoding history: %w", err)
+	}
+	updateSQL := r.ph(`UPDATE chats SET history = %s, updated_at = %s WHERE id = %s AND user_id = %s`, 1, 2, 3, 4)
+	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), id, ownerUserID)
+	if err != nil {
+		return fmt.Errorf("setting chat history (%s): %w", id, err)
+	}
+	return requireRowsAffected(res, id, ports.ErrChatNotFound)
+}
+
+// AppendChatMessageIfHistoryUnchanged is a compare-and-set append: it reads
+// the stored history text, appends msg only when the decoded history still
+// ends where expected does (same length, same last role+content), and writes
+// back with the exact old text in the WHERE clause so a concurrent writer
+// makes this a no-op (applied=false) instead of a lost update. The exact-text
+// comparison keeps it dialect-neutral (no FOR UPDATE / transaction needed).
+func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+	selectSQL := r.ph(`SELECT history FROM chats WHERE id = %s AND user_id = %s`, 1, 2)
+	var oldText sql.NullString
+	if err := r.db.QueryRowContext(ctx, selectSQL, id, ownerUserID).Scan(&oldText); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, ports.ErrChatNotFound
+		}
+		return false, fmt.Errorf("reading chat history (%s): %w", id, err)
+	}
+	var stored []domain.ChatMessage
+	if oldText.Valid && oldText.String != "" {
+		if err := json.Unmarshal([]byte(oldText.String), &stored); err != nil {
+			return false, fmt.Errorf("decoding history: %w", err)
+		}
+	}
+	if len(expected) == 0 || len(stored) != len(expected) {
+		return false, nil
+	}
+	if last, want := stored[len(stored)-1], expected[len(expected)-1]; last.Role != want.Role || last.Content != want.Content {
+		return false, nil
+	}
+	encoded, err := json.Marshal(append(stored, msg))
+	if err != nil {
+		return false, fmt.Errorf("encoding history: %w", err)
+	}
+	updateSQL := r.ph(`UPDATE chats SET history = %s, updated_at = %s WHERE id = %s AND user_id = %s AND history = %s`, 1, 2, 3, 4, 5)
+	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), id, ownerUserID, oldText.String)
+	if err != nil {
+		return false, fmt.Errorf("appending chat message (%s): %w", id, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("appending chat message (%s): %w", id, err)
+	}
+	return n > 0, nil
 }
 
 // randomChatID returns a 16-byte hex-encoded random token -- unguessable,

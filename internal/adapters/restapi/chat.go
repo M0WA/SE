@@ -2,8 +2,14 @@ package restapi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"strings"
+	"time"
 
 	"searchengine/internal/application"
 	"searchengine/internal/domain"
@@ -48,7 +54,22 @@ type chatRequest struct {
 	// belongs to -- fileAccessTokenFor scopes the turn's file-access token
 	// to it. Ignored unless it's actually one of this user's own pinned chats.
 	ChatID string `json:"chat_id,omitempty"`
+	// Thinking is this chat's thinking-toggle value; nil follows the active
+	// model's default, and a model without the switch ignores it.
+	Thinking *bool `json:"thinking,omitempty"`
+	// Sampling holds this chat's own sampling overrides (unset fields follow
+	// the model; max_tokens is clamped to the model's configured ceiling).
+	Sampling domain.ChatSampling `json:"sampling"`
+	// RequestID is an optional client-generated idempotency key (1..64 chars
+	// of [A-Za-z0-9_-]): a repeated POST with the same key from the same user
+	// returns the original job instead of starting a second turn -- closes
+	// the "request reached the server but the response was lost" gap on a
+	// flaky phone connection.
+	RequestID string `json:"request_id,omitempty"`
 }
+
+// maxChatRequestIDLen bounds chatRequest.RequestID.
+const maxChatRequestIDLen = 64
 
 type chatResponse struct {
 	Answer string `json:"answer"`
@@ -190,11 +211,105 @@ func (h *Handler) chatAvailableForGPUMode(w http.ResponseWriter) bool {
 	return false
 }
 
-// handleChat answers one chat turn against the admin-configured chat
-// endpoint (h.chat). A client-supplied message may only claim
+// validateChatSampling range-checks a per-chat sampling override with
+// domain.ChatSampling.Validate; the message is rewritten to the wire names
+// (max_tokens, not the admin field's max_output_tokens) and prefixed.
+func validateChatSampling(s domain.ChatSampling) error {
+	if err := s.Validate(); err != nil {
+		return fmt.Errorf("sampling: %s", strings.ReplaceAll(err.Error(), "max_output_tokens", "max_tokens"))
+	}
+	return nil
+}
+
+// validateRequestID accepts "" (none) or 1..maxChatRequestIDLen characters of
+// [A-Za-z0-9_-].
+func validateRequestID(id string) error {
+	if len(id) > maxChatRequestIDLen {
+		return errors.New("request_id too long")
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return errors.New("request_id may only contain letters, digits, '_' and '-'")
+		}
+	}
+	return nil
+}
+
+// chatJobOwner is the key chat jobs are scoped by: the session's userID
+// (admin sessions have one too), or a hash of the session cookie for a
+// session without a user. false when there is no valid session cookie.
+func (h *Handler) chatJobOwner(r *http.Request) (owner string, ok bool) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil {
+		return "", false
+	}
+	if _, userID, valid := h.sessionRoleFor(r); !valid {
+		return "", false
+	} else if userID != "" {
+		return userID, true
+	}
+	sum := sha256.Sum256([]byte(c.Value))
+	return "s:" + hex.EncodeToString(sum[:]), true
+}
+
+// writeChatTurnUnavailable maps ErrChatEndpointNotConfigured/
+// ErrChatModelSwitching to the synchronous 503 bodies POST /chat has always
+// used, reporting whether err was one of them.
+func writeChatTurnUnavailable(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+	case errors.Is(err, ports.ErrChatModelSwitching):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": true,
+		})
+	default:
+		return false
+	}
+	return true
+}
+
+// chatJobFailureFor maps a Chat error to a job failure: the same errors.Is
+// mapping POST /chat used to apply synchronously, plus status_code.
+func chatJobFailureFor(err error) *chatJobFailure {
+	switch {
+	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+		return &chatJobFailure{statusCode: http.StatusServiceUnavailable, fields: map[string]any{"error": err.Error()}}
+	case errors.Is(err, ports.ErrChatModelSwitching):
+		return &chatJobFailure{statusCode: http.StatusServiceUnavailable, fields: map[string]any{
+			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": true,
+		}}
+	case errors.Is(err, ports.ErrChatModelSwitchFailed):
+		return &chatJobFailure{statusCode: http.StatusServiceUnavailable, fields: map[string]any{
+			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": false, "detail": err.Error(),
+		}}
+	default:
+		return &chatJobFailure{statusCode: http.StatusBadGateway, fields: map[string]any{"error": err.Error()}}
+	}
+}
+
+// writeChatAdmissionError answers a failed chatJobStore.create.
+func writeChatAdmissionError(w http.ResponseWriter, err error) {
+	var busy *chatBusyError
+	if errors.As(err, &busy) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "chat_busy", "job_id": busy.jobID})
+		return
+	}
+	w.Header().Set("Retry-After", "5")
+	http.Error(w, err.Error(), http.StatusTooManyRequests)
+}
+
+// handleChat starts one chat turn against the admin-configured chat endpoint
+// (h.chat) as a background job and answers 202 {job_id} at once -- the turn
+// itself runs on a detached context, see runChatJob; the page polls GET
+// /chat/jobs/{id}. A client-supplied message may only claim
 // ChatRoleUser/ChatRoleAssistant -- RoleSystem/RoleTool are reserved for
 // server-injected context, never client-settable, and ToolCalls/ToolCallID
 // are populated only by ChatService itself. See validateChatMessages.
+//
+// Failures detectable up front still answer synchronously (400 validation,
+// 503 GPU mode / endpoint unconfigured / model switching, 429 caps, 409
+// busy chat); everything else surfaces through the job.
 func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -210,43 +325,353 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := validateChatSampling(req.Sampling); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := validateRequestID(req.RequestID); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if !h.chatAvailableForGPUMode(w) {
+		return
+	}
+	if err := h.chat.Preflight(r.Context()); err != nil {
+		if !writeChatTurnUnavailable(w, err) {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+		}
+		return
+	}
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
 		return
 	}
 
 	_, userID, _ := h.sessionRoleFor(r)
-	result, err := h.chat.Chat(r.Context(), req.Messages, application.ChatOptions{
-		WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
-		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
-		UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, req.ChatID),
-		AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
-	})
+	// chat_id only counts when it is one of this user's own pinned chats.
+	chatID := ""
+	if req.ChatID != "" && h.userOwnsChat(r.Context(), userID, req.ChatID) {
+		chatID = req.ChatID
+	}
+	job, isNew, err := h.chatJobs.create(owner, chatID, req.RequestID)
+	if err != nil {
+		writeChatAdmissionError(w, err)
+		return
+	}
+	if isNew {
+		// Everything that needs r.Context() is resolved HERE, before the
+		// handler returns and the request context is cancelled: the turn
+		// itself runs detached (runChatJob).
+		req.ChatID = chatID
+		opts := application.ChatOptions{
+			WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
+			UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
+			UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, chatID),
+			AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
+			Thinking:         req.Thinking, Sampling: req.Sampling,
+		}
+		// Persistence precedence (see runChatJob): at job start the server
+		// stores the request's history -- the same full replace the page's
+		// own PATCH does -- so a dropped connection or reload loses nothing.
+		persist := false
+		if chatID != "" && h.chats != nil {
+			if err := h.chats.SetChatHistory(r.Context(), userID, chatID, req.Messages); err != nil {
+				log.Printf("chat job %s: saving pinned chat %s history: %v", job.id, chatID, err)
+			} else {
+				persist = true
+			}
+		}
+		go h.runChatJob(job, req.Messages, opts, userID, chatID, persist)
+	}
+	body := map[string]any{"job_id": job.id, "status": chatJobRunning}
+	if job.chatID != "" {
+		body["chat_id"] = job.chatID
+	}
+	w.Header().Set("Location", "/chat/jobs/"+job.id)
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusAccepted, body)
+}
+
+// chatPersistTimeout bounds the pinned-chat write at the end of a job (a
+// fresh context: the turn's own may already be cancelled or expired).
+const chatPersistTimeout = 10 * time.Second
+
+// runChatJob runs one turn to completion on job.ctx -- detached from the
+// request that created it (CLAUDE.md's fire-and-forget pattern: never
+// r.Context(), which cancels the instant the client disconnects) and bound
+// only by chatJobMaxRuntime and DELETE /chat/jobs/{id}.
+//
+// Pinned-chat persistence precedence (persist is true only when the job-start
+// SetChatHistory succeeded): (1) at start the request's history was
+// full-replaced; (2) on success the assistant answer is appended ONLY if the
+// stored history still ends at the job's user message (compare-and-set), and
+// BEFORE the job is marked done, so "done" implies saved; if another writer
+// changed it meanwhile the append is skipped and the page's own full-history
+// resync is authoritative; (3) on error, cancel or timeout nothing is
+// appended -- the user message stays saved. Persisted history is role/content
+// only, so tool_results/context_trimmed reach the page through the job
+// result alone.
+func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts application.ChatOptions, userID, chatID string, persist bool) {
+	defer job.cancel()
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("chat job %s: panic: %v", job.id, rec)
+			h.chatJobs.finish(job, chatJobOutcome{status: chatJobError, fail: &chatJobFailure{
+				statusCode: http.StatusInternalServerError, fields: map[string]any{"error": "internal error"},
+			}})
+		}
+	}()
+
+	result, err := h.chat.Chat(job.ctx, messages, opts)
+	if h.finishInterruptedChatJob(job) {
+		return
+	}
+	if err != nil {
+		h.chatJobs.finish(job, chatJobOutcome{status: chatJobError, fail: chatJobFailureFor(err)})
+		return
+	}
+	resp := chatResponse{
+		Answer: result.Answer, ContextTrimmed: result.ContextTrimmed,
+		ToolResults: toToolCallResultResponses(result.ToolResults),
+		TokenUsage:  chatTokenUsageResponse(result.TokenUsage),
+	}
+	if persist && h.chatJobs.isRunning(job) {
+		ctx, cancel := context.WithTimeout(context.Background(), chatPersistTimeout)
+		applied, perr := h.chats.AppendChatMessageIfHistoryUnchanged(ctx, userID, chatID, messages,
+			domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: result.Answer})
+		cancel()
+		if perr != nil || !applied {
+			log.Printf("chat job %s: assistant message not appended to pinned chat %s (applied=%v err=%v)", job.id, chatID, applied, perr)
+		}
+	}
+	h.chatJobs.finish(job, chatJobOutcome{status: chatJobDone, result: &resp})
+}
+
+// finishInterruptedChatJob classifies a turn whose context ended -- even when
+// Chat returned a result, since a partial one must not count as success.
+// Cancel (DELETE) wins over the deadline. It reports whether the job was
+// finished here.
+func (h *Handler) finishInterruptedChatJob(job *chatJob) bool {
+	switch ctxErr := job.ctx.Err(); {
+	case h.chatJobs.cancelWasRequested(job) || errors.Is(ctxErr, context.Canceled):
+		h.chatJobs.finish(job, chatJobOutcome{status: chatJobCancelled})
+	case errors.Is(ctxErr, context.DeadlineExceeded):
+		h.chatJobs.finish(job, chatJobOutcome{status: chatJobError, fail: chatJobTimeoutFailure()})
+	default:
+		return false
+	}
+	return true
+}
+
+// chatJobBase is the part of every job body: id, status, optional chat_id
+// and timestamps. Extra, state-specific fields are layered on by the writers
+// below.
+type chatJobBase struct {
+	JobID      string `json:"job_id"`
+	Status     string `json:"status"`
+	ChatID     string `json:"chat_id,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+func chatTime(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
+func (v chatJobView) base() chatJobBase {
+	b := chatJobBase{JobID: v.id, Status: v.status, ChatID: v.chatID, StartedAt: chatTime(v.startedAt)}
+	if v.status != chatJobRunning {
+		b.FinishedAt = chatTime(v.finishedAt)
+	}
+	return b
+}
+
+// chatJobDoneBody flattens chatResponse into the job body.
+type chatJobDoneBody struct {
+	chatJobBase
+	chatResponse
+}
+
+// chatJobRunningBody adds the elapsed time to a running job's body.
+type chatJobRunningBody struct {
+	chatJobBase
+	ElapsedSeconds int `json:"elapsed_seconds"`
+}
+
+// writeNoStoreJSON is writeJSON with Cache-Control: no-store, for job and
+// option bodies that must never be served from a cache.
+func writeNoStoreJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, status, v)
+}
+
+// jobBody renders a snapshot as its poll response body.
+func (v chatJobView) body() any {
+	switch v.status {
+	case chatJobRunning:
+		return chatJobRunningBody{chatJobBase: v.base(), ElapsedSeconds: int(v.now.Sub(v.startedAt).Seconds())}
+	case chatJobDone:
+		return chatJobDoneBody{chatJobBase: v.base(), chatResponse: *v.result}
+	case chatJobError:
+		body := map[string]any{}
+		b := v.base()
+		body["job_id"], body["status"], body["started_at"], body["finished_at"] = b.JobID, b.Status, b.StartedAt, b.FinishedAt
+		if b.ChatID != "" {
+			body["chat_id"] = b.ChatID
+		}
+		for k, val := range v.fail.fields {
+			body[k] = val
+		}
+		body["status_code"] = v.fail.statusCode
+		return body
+	default:
+		return v.base()
+	}
+}
+
+const chatJobNotFound = "chat job not found"
+
+// handleChatJobGet reports one of the caller's own jobs. HTTP 200 for any
+// existing job -- its state is in the body; unknown, foreign and expired ids
+// are all 404, never telling them apart.
+func (h *Handler) handleChatJobGet(w http.ResponseWriter, r *http.Request) {
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	v, found := h.chatJobs.get(owner, r.PathValue("id"))
+	if !found {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, chatJobNotFound, http.StatusNotFound)
+		return
+	}
+	writeNoStoreJSON(w, http.StatusOK, v.body())
+}
+
+// handleChatJobDelete cancels one of the caller's running jobs (idempotent:
+// an already-finished job answers 200 with its unchanged status).
+func (h *Handler) handleChatJobDelete(w http.ResponseWriter, r *http.Request) {
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	v, found := h.chatJobs.requestCancel(owner, r.PathValue("id"))
+	if !found {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, chatJobNotFound, http.StatusNotFound)
+		return
+	}
+	writeNoStoreJSON(w, http.StatusOK, map[string]string{"job_id": v.id, "status": v.status})
+}
+
+// chatJobSummary is one GET /chat/jobs entry: no answers.
+type chatJobSummary struct {
+	JobID      string `json:"job_id"`
+	Status     string `json:"status"`
+	ChatID     string `json:"chat_id,omitempty"`
+	StartedAt  string `json:"started_at"`
+	FinishedAt string `json:"finished_at,omitempty"`
+}
+
+// handleChatJobList lists the caller's own jobs still in the store, newest
+// first, optionally for one ?chat_id= -- the page uses it after a reload to
+// resume polling a running turn.
+func (h *Handler) handleChatJobList(w http.ResponseWriter, r *http.Request) {
+	if !requireGetOrHead(w, r) {
+		return
+	}
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	views := h.chatJobs.list(owner, r.URL.Query().Get("chat_id"))
+	out := make([]chatJobSummary, len(views))
+	for i, v := range views {
+		out[i] = chatJobSummary{JobID: v.id, Status: v.status, ChatID: v.chatID, StartedAt: chatTime(v.startedAt)}
+		if v.status != chatJobRunning {
+			out[i].FinishedAt = chatTime(v.finishedAt)
+		}
+	}
+	writeNoStoreJSON(w, http.StatusOK, out)
+}
+
+// chatOptionsRange is one sampling parameter's valid range; a zero bound is
+// omitted where it does not apply.
+type chatOptionsRange struct {
+	Min          *float64 `json:"min,omitempty"`
+	MinExclusive *float64 `json:"min_exclusive,omitempty"`
+	Max          *float64 `json:"max,omitempty"`
+}
+
+type chatOptionsResponse struct {
+	Thinking struct {
+		Supported bool `json:"supported"`
+		Default   bool `json:"default"`
+	} `json:"thinking"`
+	Sampling chatOptionsSampling `json:"sampling"`
+}
+
+type chatOptionsSampling struct {
+	Temperature *float64 `json:"temperature"`
+	TopP        *float64 `json:"top_p"`
+	TopK        *int     `json:"top_k"`
+	MaxTokens   *int     `json:"max_tokens"`
+	Ranges      struct {
+		Temperature chatOptionsRange `json:"temperature"`
+		TopP        chatOptionsRange `json:"top_p"`
+		TopK        chatOptionsRange `json:"top_k"`
+		MaxTokens   chatOptionsRange `json:"max_tokens"`
+	} `json:"ranges"`
+	// MaxTokensCeiling is the model's configured max_tokens: the most a chat
+	// may request (a larger request is clamped to it); null when unbounded.
+	MaxTokensCeiling *int `json:"max_tokens_ceiling"`
+}
+
+func fptrOf(v float64) *float64 { return &v }
+
+// handleChatOptions describes what a chat may tune on the ACTIVE model:
+// whether it has a thinking switch (and its default) and the model's own
+// sampling defaults with the valid ranges. It never names the model, its
+// upstream id or any endpoint detail -- the active model is the admin's
+// choice, not the user's.
+func (h *Handler) handleChatOptions(w http.ResponseWriter, r *http.Request) {
+	if !requireGetOrHead(w, r) {
+		return
+	}
+	if !requireConfigured(w, h.chat != nil, "chat") {
+		return
+	}
+	settings, err := h.chat.ModelSettings(r.Context())
 	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	if errors.Is(err, ports.ErrChatModelSwitching) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": true,
-		})
-		return
-	}
-	if errors.Is(err, ports.ErrChatModelSwitchFailed) {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error": "gpu_mode_unavailable", "mode": domain.GPUModeChat, "in_progress": false,
-			"detail": err.Error(),
-		})
-		return
-	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, http.StatusOK, chatResponse{
-		Answer: result.Answer, ContextTrimmed: result.ContextTrimmed,
-		ToolResults: toToolCallResultResponses(result.ToolResults),
-		TokenUsage:  chatTokenUsageResponse(result.TokenUsage),
-	})
+	var out chatOptionsResponse
+	out.Thinking.Supported = settings.Thinking.Supported
+	out.Thinking.Default = settings.Thinking.Supported && settings.Thinking.Default
+	s := &out.Sampling
+	s.Temperature, s.TopP, s.TopK, s.MaxTokens = settings.Sampling.Temperature, settings.Sampling.TopP, settings.Sampling.TopK, settings.Sampling.MaxOutputTokens
+	s.MaxTokensCeiling = settings.Sampling.MaxOutputTokens
+	s.Ranges.Temperature = chatOptionsRange{Min: fptrOf(domain.ChatTemperatureMin), Max: fptrOf(domain.ChatTemperatureMax)}
+	s.Ranges.TopP = chatOptionsRange{MinExclusive: fptrOf(0), Max: fptrOf(domain.ChatTopPMax)}
+	s.Ranges.TopK = chatOptionsRange{Min: fptrOf(domain.ChatTopKMin)}
+	s.Ranges.MaxTokens = chatOptionsRange{Min: fptrOf(domain.ChatMaxTokensMin)}
+	if r.Method == http.MethodHead {
+		w.Header().Set("Cache-Control", "no-store")
+		return
+	}
+	writeNoStoreJSON(w, http.StatusOK, out)
 }
 
 // publicAgentResponse is the minimal, browser-facing shape of a

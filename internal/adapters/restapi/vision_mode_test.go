@@ -644,9 +644,9 @@ func TestHandleChat_GPUModeChatAllowsChatThrough(t *testing.T) {
 	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
-	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
+	rec := awaitChatJob(t, h, cookie, doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-	})
+	}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}
@@ -659,9 +659,9 @@ func TestHandleChat_GPUModeDisabledAllowsChatThrough(t *testing.T) {
 	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
-	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
+	rec := awaitChatJob(t, h, cookie, doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-	})
+	}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
 	}

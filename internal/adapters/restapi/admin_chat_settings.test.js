@@ -16,6 +16,10 @@ function baseChatEndpoint(overrides) {
     system_prompt: 'You are a helpful assistant.',
     completion_timeout_seconds: 120,
     max_context_tokens: 6000,
+    temperature: null,
+    top_p: null,
+    top_k: null,
+    max_output_tokens: null,
     web_search_enabled: true,
     web_search_base_url: 'http://127.0.0.1:8888',
     web_search_result_count: 5,
@@ -83,10 +87,8 @@ test('loadChatEndpoint populates every chat field from the GET response', async 
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(document.getElementById('chat-enabled').checked, true);
   assert.equal(document.getElementById('chat-base-url').value, 'http://localhost:8000/v1');
-  assert.equal(document.getElementById('chat-model').value, 'llama-3');
-  assert.equal(document.getElementById('chat-completion-timeout-seconds').value, '120');
+  assert.equal(document.getElementById('chat-default-model').value, 'llama-3');
   assert.equal(document.getElementById('chat-system-prompt').value, 'You are a helpful assistant.');
-  assert.equal(document.getElementById('chat-max-context-tokens').value, '6000');
   assert.equal(document.getElementById('chat-web-search-enabled').checked, true);
   assert.equal(document.getElementById('chat-web-search-base-url').value, 'http://127.0.0.1:8888');
   assert.equal(document.getElementById('chat-web-search-result-count').value, '5');
@@ -164,12 +166,6 @@ test('loadChatEndpoint disables "remove stored key" when nothing is stored', asy
   assert.equal(document.getElementById('chat-clear-api-key').disabled, true);
 });
 
-test('loadChatEndpoint defaults max-context-tokens to 0 when unset', async () => {
-  loadFixture(baseChatEndpoint({ max_context_tokens: 0 }));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(document.getElementById('chat-max-context-tokens').value, '0');
-});
-
 test('loadChatEndpoint defaults system prompt to empty when unset', async () => {
   loadFixture(baseChatEndpoint({ system_prompt: '' }));
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -182,16 +178,14 @@ test('loadChatEndpoint reports an error message on a failed fetch', async () => 
   assert.equal(document.getElementById('chat-settings-status').textContent.includes('chat endpoint down'), true);
 });
 
-test('saveChatEndpoint PATCHes every field, including max_context_tokens', async () => {
-  loadFixture();
+test('saveChatEndpoint PATCHes every field, including the Default entry\'s loaded settings', async () => {
+  const { saveChatEndpoint } = loadFixture();
   await new Promise((resolve) => setTimeout(resolve, 0));
   document.getElementById('chat-enabled').checked = true;
   document.getElementById('chat-base-url').value = 'http://localhost:9000/v1';
-  document.getElementById('chat-model').value = 'gpt-oss';
-  document.getElementById('chat-completion-timeout-seconds').value = '240';
+  document.getElementById('chat-default-model').value = 'gpt-oss';
   document.getElementById('chat-api-key').value = 'sk-new-key';
   document.getElementById('chat-system-prompt').value = 'Answer tersely.';
-  document.getElementById('chat-max-context-tokens').value = '8000';
   document.getElementById('chat-web-search-enabled').checked = true;
   document.getElementById('chat-web-search-base-url').value = 'http://127.0.0.1:8888';
   document.getElementById('chat-web-search-result-count').value = '3';
@@ -206,16 +200,20 @@ test('saveChatEndpoint PATCHes every field, including max_context_tokens', async
     return { ok: true, json: async () => baseChatEndpoint() };
   };
 
-  const { saveChatEndpoint } = requireFresh('./admin_chat_settings.js');
   await saveChatEndpoint();
 
   assert.equal(gotURL, '/admin/api/chat-endpoint');
   assert.equal(gotBody.base_url, 'http://localhost:9000/v1');
   assert.equal(gotBody.model, 'gpt-oss');
-  assert.equal(gotBody.completion_timeout_seconds, 240);
+  // The Default entry's values were never touched in the UI: the loaded state is still sent.
+  assert.equal(gotBody.completion_timeout_seconds, 120);
+  assert.equal(gotBody.max_context_tokens, 6000);
+  assert.equal(gotBody.temperature, null);
+  assert.equal(gotBody.top_p, null);
+  assert.equal(gotBody.top_k, null);
+  assert.equal(gotBody.max_output_tokens, null);
   assert.equal(gotBody.api_key, 'sk-new-key');
   assert.equal(gotBody.system_prompt, 'Answer tersely.');
-  assert.equal(gotBody.max_context_tokens, 8000);
   assert.equal(gotBody.web_search_enabled, true);
   assert.equal(gotBody.web_search_base_url, 'http://127.0.0.1:8888');
   assert.equal(gotBody.web_search_result_count, 3);
@@ -261,42 +259,6 @@ test('saveChatEndpoint sends clear_api_key when the "remove stored key" box is c
   assert.equal(gotBody.clear_api_key, true);
 });
 
-test('saveChatEndpoint defaults max_context_tokens to 0 for an unparseable value', async () => {
-  loadFixture();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  document.getElementById('chat-max-context-tokens').value = 'abc';
-
-  let gotBody;
-  global.fetch = async (url, opts) => {
-    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
-      gotBody = JSON.parse(opts.body);
-      return { ok: true, json: async () => baseChatEndpoint() };
-    }
-    return { ok: true, json: async () => baseChatEndpoint() };
-  };
-  const { saveChatEndpoint } = requireFresh('./admin_chat_settings.js');
-  await saveChatEndpoint();
-  assert.equal(gotBody.max_context_tokens, 0);
-});
-
-test('saveChatEndpoint defaults completion_timeout_seconds to 0 for an unparseable value', async () => {
-  loadFixture();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  document.getElementById('chat-completion-timeout-seconds').value = 'abc';
-
-  let gotBody;
-  global.fetch = async (url, opts) => {
-    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
-      gotBody = JSON.parse(opts.body);
-      return { ok: true, json: async () => baseChatEndpoint() };
-    }
-    return { ok: true, json: async () => baseChatEndpoint() };
-  };
-  const { saveChatEndpoint } = requireFresh('./admin_chat_settings.js');
-  await saveChatEndpoint();
-  assert.equal(gotBody.completion_timeout_seconds, 0);
-});
-
 test('saveChatEndpoint shows an error message and re-enables the button on failure', async () => {
   loadFixture();
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -331,29 +293,23 @@ test('renderTokenUsageDonut renders a chart and a legend row per segment, includ
   assert.equal(container.querySelectorAll('svg.donut-chart').length, 1);
   const rows = container.querySelectorAll('.donut-legend-row');
   // Global prompt, active MCP server prompts (only s1 counts -- s2 is
-  // disabled, s3 has no prompt), and "remaining" since max_context_tokens > 0.
+  // disabled, s3 has no prompt), and "remaining" since the active (Default) model's budget > 0.
   assert.equal(rows.length, 3);
   assert.match(rows[0].textContent, /Global prompt: \d+/);
   assert.match(rows[1].textContent, /Active MCP server prompts: \d+/);
   assert.match(rows[2].textContent, /Remaining for context\/history: \d+/);
 });
 
-test('renderTokenUsageDonut omits the "remaining" segment when no max context tokens is configured', async () => {
+test('renderTokenUsageDonut omits the "remaining" segment when the active model has no budget', async () => {
   loadFixture(baseChatEndpoint({ system_prompt: 'x'.repeat(30), max_context_tokens: 0 }));
   await new Promise((resolve) => setTimeout(resolve, 0));
   const rows = document.getElementById('chat-token-usage').querySelectorAll('.donut-legend-row');
   assert.equal(rows.length, 2);
 });
 
-test('editing the system prompt or max context tokens re-renders the donut live', async () => {
+test('editing the system prompt re-renders the donut live', async () => {
   loadFixture(baseChatEndpoint({ system_prompt: '', max_context_tokens: 0 }));
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.equal(document.getElementById('chat-token-usage').querySelectorAll('.donut-legend-row').length, 2);
-
-  document.getElementById('chat-max-context-tokens').value = '500';
-  document.getElementById('chat-max-context-tokens').dispatchEvent(new window.Event('input'));
-  assert.equal(document.getElementById('chat-token-usage').querySelectorAll('.donut-legend-row').length, 3);
-
   document.getElementById('chat-system-prompt').value = 'hello';
   document.getElementById('chat-system-prompt').dispatchEvent(new window.Event('input'));
   const globalRow = document.getElementById('chat-token-usage').querySelectorAll('.donut-legend-row')[0];
@@ -657,7 +613,7 @@ test('clicking "Save GPU mode settings" invokes saveGPUModeSettings', async () =
   assert.equal(patched, true);
 });
 
-// ---- Selectable models ----
+// ---- Models section ----
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -684,32 +640,338 @@ function modelsFetch(state) {
 }
 
 const sampleModels = () => [
-  { id: 'fast', name: 'Fast <b>', model: 'org/fast-7b', enabled: true, position: 1 },
-  { id: 'big', name: 'Big', model: 'org/big-70b', enabled: false, position: 2 },
+  {
+    id: 'fast', name: 'Fast <b>', model: 'org/fast-7b', enabled: true, position: 1,
+    max_context_tokens: 24576, completion_timeout_seconds: 120, system_prompt_addition: 'Be brief.',
+    temperature: 0, top_p: null, top_k: 0, max_output_tokens: null,
+    thinking_supported: true, thinking_default: true,
+  },
+  {
+    id: 'big', name: 'Big', model: 'org/big-70b', enabled: false, position: 2,
+    max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
+    temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
+    thinking_supported: true, thinking_default: false,
+  },
 ];
 
-test('loadChatModels shows the empty-state message with no models', async () => {
+// Table rows only (the expanded detail row is a sibling <tr class="chat-model-detail">).
+const tableRows = () => Array.from(document.querySelectorAll('#chat-models-table tbody tr:not(.chat-model-detail)'));
+const detailRows = () => Array.from(document.querySelectorAll('#chat-models-table tr.chat-model-detail'));
+const editBtn = (rowIdx) => tableRows()[rowIdx].querySelector('button[aria-label="Edit"]');
+const clickEl = (el) => el.dispatchEvent(new window.Event('click'));
+// field() finds one input of the single open detail form by its id suffix.
+const field = (suffix) => document.querySelector('#chat-models-table tr.chat-model-detail [id$="-' + suffix + '"]');
+const detailSave = () => Array.from(document.querySelectorAll('#chat-models-table tr.chat-model-detail button')).find((b) => b.textContent === 'Save');
+const detailCancel = () => Array.from(document.querySelectorAll('#chat-models-table tr.chat-model-detail button')).find((b) => b.textContent === 'Cancel');
+
+test('loadChatModels with no models shows the empty-state message and just the Default row', async () => {
   const state = { models: [], calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
-  assert.equal(document.getElementById('chat-models-table').children.length, 0);
+  assert.equal(tableRows().length, 1);
   assert.match(document.getElementById('chat-models-status').textContent, /No selectable models yet -- the instance uses the endpoint's own model/);
 });
 
-test('loadChatModels renders one editable row per model and escapes names', async () => {
+test('the table has name/model id/enabled/context/timeout/thinking/position columns, Default first without a delete icon', async () => {
   const state = { models: sampleModels(), calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
-  const rows = document.querySelectorAll('#chat-models-table tbody tr');
-  assert.equal(rows.length, 2);
-  const first = rows[0].querySelectorAll('input');
-  assert.equal(first[0].value, 'Fast <b>');
-  assert.equal(first[1].value, 'org/fast-7b');
-  assert.equal(first[2].checked, true);
-  assert.equal(first[3].value, '1');
-  assert.equal(rows[1].querySelectorAll('input')[2].checked, false);
-  assert.equal(rows[0].querySelector('b'), null, 'name must not be parsed as HTML');
+  const heads = Array.from(document.querySelectorAll('#chat-models-table thead th')).map((th) => th.textContent);
+  assert.deepEqual(heads, ['name', 'model id', 'enabled', 'context', 'timeout', 'thinking', 'position', '']);
+  const rows = tableRows();
+  assert.equal(rows.length, 3);
+  const cells = (r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent);
+  assert.deepEqual(cells(rows[0]).slice(0, 7), ['Default', 'llama-3', 'always', '6000', '120s', 'No', '-']);
+  assert.equal(rows[0].querySelector('button[aria-label="Delete"]'), null);
+  assert.equal(rows[0].querySelector('input'), null, 'Default has no enabled checkbox');
+  assert.notEqual(rows[0].querySelector('button[aria-label="Edit"]'), null);
+  assert.deepEqual(cells(rows[1]).slice(0, 2).concat(cells(rows[1]).slice(3, 7)), ['Fast <b>', 'org/fast-7b', '24576', '120s', 'Supported, on by default', '1']);
+  assert.deepEqual(cells(rows[2]).slice(3, 7), ['0 = no trimming', 'default', 'Supported, off by default', '2']);
+  assert.equal(rows[1].querySelector('input[type="checkbox"]').checked, true);
+  assert.equal(rows[2].querySelector('input[type="checkbox"]').checked, false);
+  assert.equal(rows[1].querySelector('b'), null, 'name must not be parsed as HTML');
+  assert.notEqual(rows[1].querySelector('button[aria-label="Delete"]'), null);
   assert.equal(document.getElementById('chat-models-status').textContent, '');
+});
+
+test('the Default row shows "0 = no trimming" and "default" when its settings are unset', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(baseChatEndpoint({ max_context_tokens: 0, completion_timeout_seconds: 0, model: '' }), modelsFetch(state));
+  // loadFixture's explicit fetch ignores its chatEndpoint arg, so serve the endpoint here.
+  global.fetch = async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ max_context_tokens: 0, completion_timeout_seconds: 0, model: '' }) };
+    return modelsFetch(state)(url, opts);
+  };
+  const mod = requireFresh('./admin_chat_settings.js');
+  await tick(); await tick();
+  assert.ok(mod);
+  const cells = Array.from(tableRows()[0].querySelectorAll('td')).map((td) => td.textContent);
+  assert.deepEqual(cells.slice(1, 5), ['(not set)', 'always', '0 = no trimming', 'default']);
+});
+
+test('the Edit icon expands one detail row under its row; clicking it again or Cancel collapses; only one is open', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  assert.equal(detailRows().length, 0);
+  clickEl(editBtn(1));
+  assert.equal(detailRows().length, 1);
+  assert.equal(tableRows()[1].nextElementSibling, detailRows()[0], 'detail row sits directly under its model row');
+  assert.equal(detailRows()[0].querySelector('td').colSpan, 8);
+  assert.equal(editBtn(1).getAttribute('aria-expanded'), 'true');
+  // Opening another one closes the first.
+  clickEl(editBtn(2));
+  assert.equal(detailRows().length, 1);
+  assert.equal(tableRows()[2].nextElementSibling, detailRows()[0]);
+  assert.equal(editBtn(1).getAttribute('aria-expanded'), 'false');
+  // The same icon toggles it off; Cancel does too.
+  clickEl(editBtn(2));
+  assert.equal(detailRows().length, 0);
+  clickEl(editBtn(0));
+  assert.equal(detailRows().length, 1);
+  clickEl(detailCancel());
+  assert.equal(detailRows().length, 0);
+  assert.equal(editBtn(0).getAttribute('aria-expanded'), 'false');
+});
+
+test('a row detail form is prefilled from the row, null sampling shows as blank inputs', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  assert.equal(field('name').value, 'Fast <b>');
+  assert.equal(field('model').value, 'org/fast-7b');
+  assert.equal(field('position').value, '1');
+  assert.equal(field('max-context').value, '24576');
+  assert.equal(field('timeout').value, '120');
+  assert.equal(field('addition').value, 'Be brief.');
+  assert.equal(field('addition').tagName, 'TEXTAREA');
+  assert.equal(field('temperature').value, '0', 'explicit 0 stays 0');
+  assert.equal(field('top-p').value, '');
+  assert.equal(field('top-k').value, '0');
+  assert.equal(field('max-output').value, '');
+  assert.equal(field('temperature').step, '0.05');
+  assert.equal(field('temperature').max, '2');
+  assert.equal(detailRows()[0].querySelector('fieldset legend').textContent, 'Sampling (blank = backend default)');
+  // Every field has the standard info bubble.
+  assert.equal(detailRows()[0].querySelectorAll('.hint').length, 12);
+  // The model id text input is a real <label for> target.
+  assert.equal(detailRows()[0].querySelector('label[for="' + field('max-context').id + '"]').textContent, 'Max context tokens');
+});
+
+test('the Default detail form has only context, timeout and sampling, plus the save-together note', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(baseChatEndpoint({ temperature: 0.7, top_p: 0.95, top_k: 40, max_output_tokens: 4096 }), modelsFetch(state));
+  global.fetch = async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ temperature: 0.7, top_p: 0.95, top_k: 40, max_output_tokens: 4096 }) };
+    return modelsFetch(state)(url, opts);
+  };
+  requireFresh('./admin_chat_settings.js');
+  await tick(); await tick();
+  clickEl(editBtn(0));
+  assert.equal(field('name'), null);
+  assert.equal(field('model'), null);
+  assert.equal(field('position'), null);
+  assert.equal(field('addition'), null);
+  assert.equal(field('max-context').value, '6000');
+  assert.equal(field('timeout').value, '120');
+  assert.equal(field('temperature').value, '0.7');
+  assert.equal(field('top-p').value, '0.95');
+  assert.equal(field('top-k').value, '40');
+  assert.equal(field('max-output').value, '4096');
+  assert.match(detailRows()[0].textContent, /Saved together with Save chat settings/);
+});
+
+test('saving a row detail sends the full body: numbers, blank sampling as null, explicit 0 as 0', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  field('name').value = 'Faster';
+  field('model').value = 'org/faster-7b';
+  field('position').value = '5';
+  field('max-context').value = '8000';
+  field('timeout').value = '60';
+  field('addition').value = 'Answer in German.';
+  field('temperature').value = '0';
+  field('top-p').value = '';
+  field('top-k').value = '40';
+  field('max-output').value = '';
+  state.models = sampleModels();
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.deepEqual(state.calls[0], {
+    url: '/admin/api/chat-models/fast', method: 'PATCH',
+    body: {
+      name: 'Faster', model: 'org/faster-7b', enabled: true, position: 5,
+      max_context_tokens: 8000, completion_timeout_seconds: 60, system_prompt_addition: 'Answer in German.',
+      temperature: 0, top_p: null, top_k: 40, max_output_tokens: null,
+      thinking_supported: true, thinking_default: true,
+    },
+  });
+  // A successful save reloads the list, collapsing the detail row.
+  assert.equal(detailRows().length, 0);
+});
+
+test('a row save sends decimals and integers as typed, blank context/timeout as 0, unparseable position as 0', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(2));
+  field('position').value = 'abc';
+  field('max-context').value = '';
+  field('timeout').value = 'x';
+  field('top-p').value = '0.5';
+  field('top-k').value = '7';
+  field('max-output').value = '100';
+  field('temperature').value = '1.25';
+  clickEl(detailSave());
+  await tick(); await tick();
+  const b = state.calls[0].body;
+  assert.equal(b.position, 0);
+  assert.equal(b.max_context_tokens, 0);
+  assert.equal(b.completion_timeout_seconds, 0);
+  assert.equal(b.top_p, 0.5);
+  assert.equal(b.top_k, 7);
+  assert.equal(b.max_output_tokens, 100);
+  assert.equal(b.temperature, 1.25);
+  assert.equal(b.enabled, false, 'a disabled row stays disabled');
+});
+
+test('a blank sampling value reads as unset (null), never 0', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  field('temperature').value = '';
+  field('top-k').value = '   ';
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.temperature, null);
+  assert.equal(state.calls[0].body.top_k, null);
+});
+
+test('a row without the newer fields opens a detail form with defaults (position 0, budget 0, blank sampling)', async () => {
+  const state = { models: [{ id: 'old', name: 'Old', model: 'org/old', enabled: true }], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  assert.equal(field('position').value, '0');
+  assert.equal(field('max-context').value, '0');
+  assert.equal(field('addition').value, '');
+  assert.equal(field('temperature').value, '');
+});
+
+test('a failed detail save shows the error inside the form and keeps it open with the typed values', async () => {
+  const state = { models: sampleModels(), calls: [], fail: { PATCH: 'temperature must be between 0 and 2' } };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  field('temperature').value = '2.5';
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(detailRows().length, 1);
+  assert.match(detailRows()[0].querySelector('.chat-model-detail-error').textContent, /Could not save: temperature must be between 0 and 2/);
+  assert.equal(field('temperature').value, '2.5');
+  assert.equal(document.getElementById('chat-models-status').textContent, '');
+});
+
+test('Default Save PATCHes the chat endpoint with the Default detail values (including sampling)', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint({ max_context_tokens: 9000, completion_timeout_seconds: 90, temperature: 0, top_p: null, top_k: 20, max_output_tokens: 512 }) };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) {
+      return { ok: true, json: async () => baseChatEndpoint({ max_context_tokens: patched ? 9000 : 6000, completion_timeout_seconds: patched ? 90 : 120 }) };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  clickEl(editBtn(0));
+  field('max-context').value = '9000';
+  field('timeout').value = '90';
+  field('temperature').value = '0';
+  field('top-k').value = '20';
+  field('max-output').value = '512';
+  clickEl(detailSave());
+  await tick(); await tick(); await tick();
+  assert.equal(patched.max_context_tokens, 9000);
+  assert.equal(patched.completion_timeout_seconds, 90);
+  assert.equal(patched.temperature, 0);
+  assert.equal(patched.top_p, null);
+  assert.equal(patched.top_k, 20);
+  assert.equal(patched.max_output_tokens, 512);
+  // The page's other fields ride along (it is the same full PATCH as "Save chat settings").
+  assert.equal(patched.base_url, 'http://localhost:8000/v1');
+  assert.equal(document.getElementById('chat-settings-status').textContent, 'Saved.');
+  // After saving, the table is redrawn from the refetched values and the detail collapses.
+  assert.equal(detailRows().length, 0);
+  assert.deepEqual(Array.from(tableRows()[0].querySelectorAll('td')).slice(3, 5).map((td) => td.textContent), ['9000', '90s']);
+});
+
+test('a failed Default Save keeps the detail open and shows the error in it', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  const inner = modelsFetch(state);
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      return { ok: false, status: 400, text: async () => 'completion_timeout_seconds must not exceed 1800' };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  clickEl(editBtn(0));
+  field('timeout').value = '1801';
+  clickEl(detailSave());
+  await tick(); await tick(); await tick();
+  assert.equal(detailRows().length, 1);
+  assert.match(detailRows()[0].querySelector('.chat-model-detail-error').textContent, /Could not save: completion_timeout_seconds must not exceed 1800/);
+  assert.equal(field('timeout').value, '1801');
+});
+
+test('Save chat settings sends the open Default detail draft even before the detail Save is clicked', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint() };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  clickEl(editBtn(0));
+  field('top-p').value = '0.8';
+  clickEl(document.getElementById('save-chat-settings-btn'));
+  await tick(); await tick(); await tick();
+  assert.equal(patched.top_p, 0.8);
+});
+
+test('applyChatEndpoint keeps null sampling null and numbers as numbers in the Default state', async () => {
+  const state = { models: [], calls: [] };
+  const mod = loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  mod.applyChatEndpoint(baseChatEndpoint({ temperature: 0, top_p: undefined, top_k: null, max_output_tokens: 7 }));
+  clickEl(editBtn(0));
+  assert.equal(field('temperature').value, '0');
+  assert.equal(field('top-p').value, '');
+  assert.equal(field('top-k').value, '');
+  assert.equal(field('max-output').value, '7');
+});
+
+test('the removed global fields are gone from the page and the script', async () => {
+  const fs2 = require('node:fs');
+  loadFixture();
+  await tick(); await tick();
+  assert.equal(document.getElementById('chat-max-context-tokens'), null);
+  assert.equal(document.getElementById('chat-completion-timeout-seconds'), null);
+  const src = fs2.readFileSync(path.join(__dirname, 'admin_chat_settings.js'), 'utf8');
+  assert.equal(src.includes('chat-max-context-tokens'), false);
+  assert.equal(src.includes('chat-completion-timeout-seconds'), false);
 });
 
 test('loadChatModels tolerates a non-array response and reports a load failure', async () => {
@@ -721,9 +983,13 @@ test('loadChatModels tolerates a non-array response and reports a load failure',
   global.fetch = async () => ({ ok: false, status: 500, text: async () => 'db down' });
   await mod.loadChatModels();
   assert.match(document.getElementById('chat-models-status').textContent, /Could not load models: db down/);
+  assert.equal(document.getElementById('chat-models-table').children.length, 0);
+  // With the list unloaded, a later endpoint refresh must not draw a half-empty table.
+  mod.applyChatEndpoint(baseChatEndpoint());
+  assert.equal(document.getElementById('chat-models-table').children.length, 0);
 });
 
-test('addChatModel POSTs the form, clears it, and reloads', async () => {
+test('addChatModel POSTs the form with defaults for the advanced fields, clears it, and reloads', async () => {
   const state = { models: [], calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
@@ -731,16 +997,56 @@ test('addChatModel POSTs the form, clears it, and reloads', async () => {
   document.getElementById('chat-model-new-model').value = 'org/fast-7b';
   document.getElementById('chat-model-new-position').value = '3';
   state.models = sampleModels();
-  document.getElementById('add-chat-model-btn').dispatchEvent(new window.Event('click'));
+  clickEl(document.getElementById('add-chat-model-btn'));
   await tick(); await tick();
   assert.deepEqual(state.calls[0], {
     url: '/admin/api/chat-models', method: 'POST',
-    body: { name: 'Fast', model: 'org/fast-7b', enabled: true, position: 3 },
+    body: {
+      name: 'Fast', model: 'org/fast-7b', enabled: true, position: 3,
+      max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
+      temperature: null, top_p: null, top_k: null, max_output_tokens: null,
+      thinking_supported: false, thinking_default: false,
+    },
   });
   assert.equal(document.getElementById('chat-model-new-name').value, '');
   assert.equal(document.getElementById('chat-model-new-position').value, '0');
-  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 2);
+  assert.equal(tableRows().length, 3);
   assert.equal(document.getElementById('add-chat-model-btn').disabled, false);
+});
+
+test('the Add model form has a collapsed Advanced section whose fields are sent and reset after adding', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const adv = document.getElementById('chat-model-new-advanced');
+  assert.equal(adv.tagName, 'DETAILS');
+  assert.equal(adv.open, false);
+  assert.equal(adv.querySelector('summary').textContent, 'Advanced (context, timeout, thinking, system prompt, sampling)');
+  const f = (suffix) => adv.querySelector('[id$="-' + suffix + '"]');
+  assert.equal(f('name'), null, 'identity fields stay in the main add form');
+  assert.equal(f('max-context').value, '0');
+  assert.equal(f('addition').value, '');
+  assert.equal(f('temperature').value, '');
+  document.getElementById('chat-model-new-name').value = 'Fast';
+  document.getElementById('chat-model-new-model').value = 'org/fast-7b';
+  f('max-context').value = '4096';
+  f('timeout').value = '30';
+  f('addition').value = 'Be brief.';
+  f('temperature').value = '0';
+  f('top-p').value = '0.9';
+  f('top-k').value = '0';
+  f('max-output').value = '256';
+  clickEl(document.getElementById('add-chat-model-btn'));
+  await tick(); await tick();
+  assert.deepEqual(state.calls[0].body, {
+    name: 'Fast', model: 'org/fast-7b', enabled: true, position: 0,
+    max_context_tokens: 4096, completion_timeout_seconds: 30, system_prompt_addition: 'Be brief.',
+    temperature: 0, top_p: 0.9, top_k: 0, max_output_tokens: 256,
+    thinking_supported: false, thinking_default: false,
+  });
+  assert.equal(f('max-context').value, '0');
+  assert.equal(f('addition').value, '');
+  assert.equal(f('temperature').value, '');
 });
 
 test('addChatModel shows the server error inline and keeps the form', async () => {
@@ -749,7 +1055,7 @@ test('addChatModel shows the server error inline and keeps the form', async () =
   await tick(); await tick();
   document.getElementById('chat-model-new-name').value = 'Fast';
   document.getElementById('chat-model-new-position').value = 'abc';
-  document.getElementById('add-chat-model-btn').dispatchEvent(new window.Event('click'));
+  clickEl(document.getElementById('add-chat-model-btn'));
   await tick(); await tick();
   assert.match(document.getElementById('chat-model-add-status').textContent, /Could not add: duplicate model/);
   assert.equal(document.getElementById('chat-model-new-name').value, 'Fast');
@@ -757,48 +1063,51 @@ test('addChatModel shows the server error inline and keeps the form', async () =
   assert.equal(document.getElementById('add-chat-model-btn').disabled, false);
 });
 
-test('toggling Enabled PATCHes the full row immediately', async () => {
+test('toggling Enabled PATCHes the full row immediately, including every hidden field', async () => {
   const state = { models: sampleModels(), calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
-  const row = document.querySelectorAll('#chat-models-table tbody tr')[1];
-  const cb = row.querySelectorAll('input')[2];
+  const cb = tableRows()[2].querySelector('input[type="checkbox"]');
   cb.checked = true;
   cb.dispatchEvent(new window.Event('change'));
   await tick(); await tick();
   assert.deepEqual(state.calls[0], {
     url: '/admin/api/chat-models/big', method: 'PATCH',
-    body: { name: 'Big', model: 'org/big-70b', enabled: true, position: 2 },
+    body: {
+      name: 'Big', model: 'org/big-70b', enabled: true, position: 2,
+      max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
+      temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
+      thinking_supported: true, thinking_default: false,
+    },
   });
 });
 
-function saveButton(root) {
-  return Array.from(root.querySelectorAll('button')).find((b) => b.textContent === 'Save');
-}
-
-test('the row Save button PATCHes edited fields; a bad position falls back to 0', async () => {
-  const state = { models: sampleModels(), calls: [] };
+test('toggling Enabled on a row that lacks the new fields still sends a complete body', async () => {
+  const state = { models: [{ id: 'old', name: 'Old', model: 'org/old', enabled: true }], calls: [] };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
-  const row = document.querySelectorAll('#chat-models-table tbody tr')[0];
-  const inputs = row.querySelectorAll('input');
-  inputs[0].value = 'Faster';
-  inputs[3].value = '';
-  saveButton(row).dispatchEvent(new window.Event('click'));
+  const cb = tableRows()[1].querySelector('input[type="checkbox"]');
+  cb.checked = false;
+  cb.dispatchEvent(new window.Event('change'));
   await tick(); await tick();
-  assert.equal(state.calls[0].body.name, 'Faster');
-  assert.equal(state.calls[0].body.position, 0);
+  assert.deepEqual(state.calls[0].body, {
+    name: 'Old', model: 'org/old', enabled: false, position: 0,
+    max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
+    temperature: null, top_p: null, top_k: null, max_output_tokens: null,
+    thinking_supported: false, thinking_default: false,
+  });
 });
 
-test('a failed row save shows an inline error', async () => {
-  const state = { models: sampleModels(), calls: [], fail: { PATCH: 'model already listed' } };
+test('a failed Enabled toggle reloads the list and shows the error on the section status line', async () => {
+  const state = { models: sampleModels(), calls: [], fail: { PATCH: 'cannot disable the active model' } };
   loadFixture(null, modelsFetch(state));
   await tick(); await tick();
-  saveButton(document.querySelector('#chat-models-table')).dispatchEvent(new window.Event('click'));
+  const cb = tableRows()[1].querySelector('input[type="checkbox"]');
+  cb.checked = false;
+  cb.dispatchEvent(new window.Event('change'));
   await tick(); await tick();
-  assert.match(document.getElementById('chat-models-status').textContent, /Could not save "Fast <b>": model already listed/);
-  // The table was reloaded (still rendered) after the failure.
-  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 2);
+  assert.match(document.getElementById('chat-models-status').textContent, /Could not save "Fast <b>": cannot disable the active model/);
+  assert.equal(tableRows()[1].querySelector('input[type="checkbox"]').checked, true);
 });
 
 test('deleteChatModel confirms, DELETEs (204 body-less) and reloads', async () => {
@@ -810,7 +1119,7 @@ test('deleteChatModel confirms, DELETEs (204 body-less) and reloads', async () =
   document.querySelector('#chat-models-table button[aria-label="Delete"]').dispatchEvent(new window.Event('click'));
   await tick(); await tick();
   assert.deepEqual(state.calls[0], { url: '/admin/api/chat-models/fast', method: 'DELETE', body: null });
-  assert.equal(document.querySelectorAll('#chat-models-table tbody tr').length, 1);
+  assert.equal(tableRows().length, 2);
 });
 
 test('deleteChatModel does nothing when the confirm is declined', async () => {
@@ -833,7 +1142,7 @@ test('deleteChatModel shows an inline error on failure', async () => {
   assert.match(document.getElementById('chat-models-status').textContent, /Could not delete "Fast <b>": chat model not found/);
 });
 
-// ---- Active model ----
+// ---- Model select (Chat endpoint section) ----
 
 const baseActive = (overrides) => Object.assign({
   active_model_id: '', active_model: 'llama-3', default_model: 'llama-3', serving_model: 'llama-3',
@@ -884,7 +1193,7 @@ function captureTimers() {
   return { polls, restore: () => { global.setTimeout = real; } };
 }
 
-test('the Active model dropdown lists Default plus enabled models only, names as plain text', async () => {
+test('the Model dropdown lists Default plus enabled models only, names as plain text', async () => {
   const state = activeState();
   loadFixture(null, activeFetch(state));
   await tick(); await tick();
@@ -1077,7 +1386,7 @@ test('a failure to load the active model is reported and re-enables the controls
   assert.equal(activeSelect().disabled, false);
 });
 
-test('adding, saving and deleting a model each refresh the Active model dropdown', async () => {
+test('adding, saving and deleting a model each refresh the Model dropdown', async () => {
   const state = activeState({ models: [], calls: [] });
   loadFixture(null, activeFetch(state));
   await tick(); await tick();
@@ -1126,4 +1435,265 @@ test('a running switch shows its target in the dropdown and disables the control
   } finally {
     timers.restore();
   }
+});
+
+// ---- Page structure: one Model select, one Models section ----
+
+test('the page has one Model select in Chat endpoint, a Models section right after it, and no old Active model/Selectable models sections or chat-model field', async () => {
+  loadFixture();
+  await tick(); await tick();
+  const headings = Array.from(document.querySelectorAll('main h2')).map((h) => h.textContent);
+  assert.deepEqual(headings.slice(0, 3), ['Chat endpoint', 'Models', 'System prompt']);
+  assert.equal(headings.includes('Active model'), false);
+  assert.equal(headings.includes('Selectable models'), false);
+  assert.equal(document.getElementById('chat-model'), null);
+  const endpointPanel = document.getElementById('active-model-select').closest('section');
+  assert.equal(endpointPanel.querySelector('h2').textContent, 'Chat endpoint');
+  assert.equal(endpointPanel.contains(document.getElementById('apply-active-model-btn')), true);
+  assert.equal(endpointPanel.contains(document.getElementById('active-model-status')), true);
+  assert.equal(endpointPanel.contains(document.getElementById('active-model-error')), true);
+  const modelsPanel = document.getElementById('chat-models-table').closest('section');
+  assert.equal(modelsPanel.querySelector('h2').textContent, 'Models');
+  assert.equal(modelsPanel.contains(document.getElementById('chat-default-model')), true);
+  assert.equal(modelsPanel.contains(document.getElementById('add-chat-model-btn')), true);
+});
+
+test('the Default model id field loads from the endpoint and saving sends it without touching the active model', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: 'fast', active_model: 'org/fast-7b' }) });
+  const inner = activeFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint({ model: 'new-default' }) };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  const el = document.getElementById('chat-default-model');
+  assert.equal(el.value, 'llama-3');
+  el.value = 'new-default';
+  const getsBefore = state.gets;
+  document.getElementById('save-chat-settings-btn').dispatchEvent(new window.Event('click'));
+  await tick(); await tick(); await tick();
+  assert.equal(patched.model, 'new-default');
+  assert.equal(state.puts.length, 0);
+  // Saving refreshes the active-model status so the "Default (<id>)" label follows the new default.
+  assert.equal(state.gets > getsBefore, true);
+  assert.equal(activeSelect().value, 'fast');
+});
+
+function donutValues() {
+  const out = {};
+  for (const row of document.getElementById('chat-token-usage').querySelectorAll('.donut-legend-row')) {
+    const m = row.textContent.match(/^(.*): ([\d,.]+)$/);
+    out[m[1]] = Number(m[2].replace(/[,.]/g, ''));
+  }
+  return out;
+}
+
+test('the donut uses the active model row\'s budget and system prompt addition, not the Default entry\'s', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: 'fast' }) });
+  loadFixture(baseChatEndpoint({ system_prompt: '', max_context_tokens: 6000 }), activeFetch(state));
+  await tick(); await tick();
+  const v = donutValues();
+  // fast: budget 24576, addition "Be brief." (9 chars) counted into the global prompt.
+  assert.ok(v['Global prompt'] > 0);
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 24576);
+});
+
+test('the donut shows no Remaining segment when the active model\'s budget is 0, even if Default has one', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: 'big' }) });
+  loadFixture(baseChatEndpoint({ max_context_tokens: 6000 }), activeFetch(state));
+  await tick(); await tick();
+  assert.equal('Remaining for context/history' in donutValues(), false);
+});
+
+test('the donut falls back to the Default entry\'s budget for a stale active id', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: 'gone' }) });
+  loadFixture(baseChatEndpoint({ max_context_tokens: 6000 }), activeFetch(state));
+  await tick(); await tick();
+  const v = donutValues();
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 6000);
+});
+
+test('the donut follows an active-model change and an open detail form\'s draft budget', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: '' }) });
+  loadFixture(baseChatEndpoint({ max_context_tokens: 6000 }), activeFetch(state));
+  await tick(); await tick();
+  let v = donutValues();
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 6000);
+  // Apply "fast": the PUT answer is the new active status, the donut switches to its budget.
+  activeSelect().value = 'fast';
+  activeSelect().dispatchEvent(new window.Event('change'));
+  state.afterPut = baseActive({ active_model_id: 'fast' });
+  state.putBody = state.afterPut;
+  applyBtn().dispatchEvent(new window.Event('click'));
+  await tick(); await tick();
+  v = donutValues();
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 24576);
+  // Typing into the active row's open detail form previews the draft immediately.
+  clickEl(editBtn(1));
+  field('max-context').value = '1000';
+  field('max-context').dispatchEvent(new window.Event('input', { bubbles: true }));
+  v = donutValues();
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 1000);
+  field('addition').value = 'x'.repeat(300);
+  field('addition').dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.ok(donutValues()['Global prompt'] >= 75);
+  // Closing it returns to the saved value.
+  clickEl(detailCancel());
+  v = donutValues();
+  assert.equal(v['Global prompt'] + v['Active MCP server prompts'] + v['Remaining for context/history'], 24576);
+});
+
+test('editing the Default detail form\'s budget re-renders the donut while Default is active', async () => {
+  const state = activeState({ active: baseActive({ active_model_id: '' }) });
+  const inner = activeFetch(state);
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ max_context_tokens: 0 }) };
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  assert.equal('Remaining for context/history' in donutValues(), false);
+  clickEl(editBtn(0));
+  field('max-context').value = '500';
+  field('max-context').dispatchEvent(new window.Event('input', { bubbles: true }));
+  assert.equal(donutValues()['Remaining for context/history'] > 0, true);
+});
+
+
+
+// --- thinking switch (per-model + Default entry) ---------------------------------------------
+
+test('a row detail form shows the two thinking checkboxes prefilled; Default is disabled while unsupported', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  assert.equal(field('thinking-supported').checked, true);
+  assert.equal(field('thinking-default').checked, true);
+  assert.equal(field('thinking-default').disabled, false);
+  assert.equal(detailRows()[0].querySelector('label[for="' + field('thinking-supported').id + '"]').textContent.trim(), 'Supports thinking switch');
+  assert.equal(detailRows()[0].querySelector('label[for="' + field('thinking-default').id + '"]').textContent.trim(), 'Thinking on by default');
+  // Unticking Supports clears and disables Default.
+  field('thinking-supported').checked = false;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  assert.equal(field('thinking-default').checked, false);
+  assert.equal(field('thinking-default').disabled, true);
+  // Ticking it again re-enables Default (still unticked).
+  field('thinking-supported').checked = true;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  assert.equal(field('thinking-default').disabled, false);
+  assert.equal(field('thinking-default').checked, false);
+});
+
+test('saving a row sends thinking_supported/thinking_default as ticked, and never default without supported', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  clickEl(editBtn(2));
+  assert.equal(field('thinking-default').checked, false);
+  field('thinking-default').checked = true;
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, true);
+  assert.equal(state.calls[0].body.thinking_default, true);
+
+  state.models = sampleModels();
+  state.calls.length = 0;
+  await tick(); await tick();
+  clickEl(editBtn(1));
+  field('thinking-supported').checked = false;
+  field('thinking-supported').dispatchEvent(new window.Event('change'));
+  clickEl(detailSave());
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, false);
+  assert.equal(state.calls[0].body.thinking_default, false);
+});
+
+test('a stale thinking_default on a model that does not support thinking reads as off', async () => {
+  const state = { models: [{ id: 'm', name: 'M', model: 'org/m', enabled: true, thinking_supported: false, thinking_default: true }], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[1].querySelectorAll('td'))[5].textContent, 'No');
+  clickEl(editBtn(1));
+  assert.equal(field('thinking-default').checked, false);
+  assert.equal(field('thinking-default').disabled, true);
+});
+
+test('the Add model form sends the thinking checkboxes and resets them after adding', async () => {
+  const state = { models: [], calls: [] };
+  loadFixture(null, modelsFetch(state));
+  await tick(); await tick();
+  const adv = document.getElementById('chat-model-new-advanced');
+  const f = (suffix) => adv.querySelector('[id$="-' + suffix + '"]');
+  assert.equal(f('thinking-default').disabled, true);
+  f('thinking-supported').checked = true;
+  f('thinking-supported').dispatchEvent(new window.Event('change'));
+  f('thinking-default').checked = true;
+  document.getElementById('chat-model-new-name').value = 'Think';
+  document.getElementById('chat-model-new-model').value = 'org/think';
+  clickEl(document.getElementById('add-chat-model-btn'));
+  await tick(); await tick();
+  assert.equal(state.calls[0].body.thinking_supported, true);
+  assert.equal(state.calls[0].body.thinking_default, true);
+  assert.equal(f('thinking-supported').checked, false);
+});
+
+test('the Default entry shows its thinking summary, edits it, and saves it with the chat endpoint', async () => {
+  const state = { models: sampleModels(), calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: true, thinking_default: true }) };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) {
+      return { ok: true, json: async () => baseChatEndpoint(patched ? { thinking_supported: true, thinking_default: true } : { thinking_supported: true, thinking_default: false }) };
+    }
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'Supported, off by default');
+  clickEl(editBtn(0));
+  assert.equal(field('thinking-supported').checked, true);
+  assert.equal(field('thinking-default').checked, false);
+  field('thinking-default').checked = true;
+  clickEl(detailSave());
+  await tick(); await tick(); await tick();
+  assert.equal(patched.thinking_supported, true);
+  assert.equal(patched.thinking_default, true);
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'Supported, on by default');
+});
+
+test('Save chat settings sends the Default thinking values loaded from the endpoint even when the detail was never opened', async () => {
+  const state = { models: [], calls: [] };
+  const inner = modelsFetch(state);
+  let patched = null;
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint') && opts && opts.method === 'PATCH') {
+      patched = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatEndpoint() };
+    }
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: true, thinking_default: true }) };
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  clickEl(document.getElementById('save-chat-settings-btn'));
+  await tick(); await tick(); await tick();
+  assert.equal(patched.thinking_supported, true);
+  assert.equal(patched.thinking_default, true);
+});
+
+test('a Default thinking_default without thinking_supported on the endpoint reads as off', async () => {
+  const state = { models: [], calls: [] };
+  const inner = modelsFetch(state);
+  loadFixture(null, async (url, opts) => {
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint({ thinking_supported: false, thinking_default: true }) };
+    return inner(url, opts);
+  });
+  await tick(); await tick();
+  assert.equal(Array.from(tableRows()[0].querySelectorAll('td'))[5].textContent, 'No');
 });

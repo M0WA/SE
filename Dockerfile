@@ -11,7 +11,8 @@ RUN CGO_ENABLED=0 go build -o /out/searchengine-search ./cmd/search && \
     CGO_ENABLED=0 go build -o /out/searchengine-mcp-sandbox ./cmd/mcp-sandbox && \
     CGO_ENABLED=0 go build -o /out/searchengine-mcp-files ./cmd/mcp-files && \
     CGO_ENABLED=0 go build -o /out/searchengine-mcp-vision ./cmd/mcp-vision && \
-    CGO_ENABLED=0 go build -o /out/searchengine-mcp-agent ./cmd/mcp-agent
+    CGO_ENABLED=0 go build -o /out/searchengine-mcp-agent ./cmd/mcp-agent && \
+    CGO_ENABLED=0 go build -o /out/searchengine-mcp-index ./cmd/mcp-index
 
 # The digest alone fully and unambiguously pins this image's exact
 # content (it was the "nonroot" tag's digest at time of pinning, per
@@ -28,6 +29,7 @@ COPY --from=build /out/searchengine-mcp-sandbox /usr/bin/searchengine-mcp-sandbo
 COPY --from=build /out/searchengine-mcp-files /usr/bin/searchengine-mcp-files
 COPY --from=build /out/searchengine-mcp-vision /usr/bin/searchengine-mcp-vision
 COPY --from=build /out/searchengine-mcp-agent /usr/bin/searchengine-mcp-agent
+COPY --from=build /out/searchengine-mcp-index /usr/bin/searchengine-mcp-index
 # This digest already IS the "nonroot" variant's content (uid/gid 65532
 # baked in -- confirmed via `docker inspect --format '{{.Config.User}}'`),
 # but that isn't visible from a bare digest reference alone -- an
@@ -42,12 +44,12 @@ EXPOSE 8080
 # (X11, NSS, fonts, ...), none of which a distroless static base can hold.
 # Rendering-enabled crawls need the .deb/systemd deployment instead (see
 # packaging/), or a non-distroless image built specifically for it.
-# One image, nine binaries -- run the same way as the systemd services
+# One image, ten binaries -- run the same way as the systemd services
 # (packaging/searchengine-*.service): pick the process via --entrypoint,
 # e.g. `docker run --entrypoint /usr/bin/searchengine-admin ...`. Defaults
 # to search-server, the only one meant to be reachable publicly.
 # searchengine-mcp-web/searchengine-mcp-datetime/searchengine-mcp-sandbox/
-# searchengine-mcp-files/searchengine-mcp-vision/searchengine-mcp-agent are never run directly --
+# searchengine-mcp-files/searchengine-mcp-vision/searchengine-mcp-agent/searchengine-mcp-index are never run directly --
 # search-server/admin-server spawn them themselves as a stdio subprocess
 # (see internal/adapters/mcpclient) whenever an admin configures an
 # MCPServer row pointing at one. searchengine-mcp-sandbox specifically

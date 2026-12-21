@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -688,5 +689,174 @@ func TestComplete_SendsToolCallsAndToolCallIDOnFollowUpMessages(t *testing.T) {
 	toolResultMsg := gotMessages[2].(map[string]interface{})
 	if toolResultMsg["tool_call_id"] != "call_1" || toolResultMsg["role"] != "tool" {
 		t.Fatalf("expected the tool-result message to carry role=tool and tool_call_id=call_1, got %v", toolResultMsg)
+	}
+}
+
+func modelsServer(t *testing.T, data []map[string]interface{}) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"data": data})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func completionBodyFor(t *testing.T, sampling domain.ChatSampling) map[string]interface{} {
+	t.Helper()
+	return completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", Sampling: sampling})
+}
+
+// completionBodyForEndpoint sends one completion with endpoint (BaseURL is
+// filled in) and returns the decoded request body the server saw.
+func completionBodyForEndpoint(t *testing.T, endpoint domain.ChatEndpoint) map[string]interface{} {
+	t.Helper()
+	var got map[string]interface{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{{"message": map[string]interface{}{"role": "assistant", "content": "ok"}}},
+		})
+	}))
+	defer srv.Close()
+	endpoint.BaseURL = srv.URL
+	if _, err := httpchat.New().Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return got
+}
+
+func TestComplete_SendsSamplingWhenSet(t *testing.T) {
+	temp, topP, topK, maxOut := 0.7, 0.9, 40, 512
+	body := completionBodyFor(t, domain.ChatSampling{Temperature: &temp, TopP: &topP, TopK: &topK, MaxOutputTokens: &maxOut})
+	if body["temperature"] != 0.7 || body["top_p"] != 0.9 || body["top_k"] != float64(40) || body["max_tokens"] != float64(512) {
+		t.Errorf("unexpected sampling in request: %v", body)
+	}
+}
+
+func TestComplete_SendsExplicitZeroTemperatureAndTopK(t *testing.T) {
+	zeroF, zeroI := 0.0, 0
+	body := completionBodyFor(t, domain.ChatSampling{Temperature: &zeroF, TopK: &zeroI})
+	if v, ok := body["temperature"]; !ok || v != float64(0) {
+		t.Errorf("explicit temperature 0 must be sent, got %v (present=%v)", v, ok)
+	}
+	if v, ok := body["top_k"]; !ok || v != float64(0) {
+		t.Errorf("explicit top_k 0 must be sent, got %v (present=%v)", v, ok)
+	}
+	for _, k := range []string{"top_p", "max_tokens"} {
+		if _, ok := body[k]; ok {
+			t.Errorf("unset %s must be omitted", k)
+		}
+	}
+}
+
+func TestComplete_OmitsSamplingKeysWhenUnset(t *testing.T) {
+	body := completionBodyFor(t, domain.ChatSampling{})
+	for _, k := range []string{"temperature", "top_p", "top_k", "max_tokens"} {
+		if _, ok := body[k]; ok {
+			t.Errorf("unset %s must be omitted from the request, got %v", k, body[k])
+		}
+	}
+}
+
+func TestComplete_SendsChatTemplateKwargsOnlyWhenThinkingSet(t *testing.T) {
+	yes, no := true, false
+	for _, c := range []struct {
+		name string
+		v    *bool
+		want bool
+	}{{"enabled", &yes, true}, {"disabled", &no, false}} {
+		t.Run(c.name, func(t *testing.T) {
+			body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", EnableThinking: c.v})
+			kw, ok := body["chat_template_kwargs"].(map[string]interface{})
+			if !ok || len(kw) != 1 || kw["enable_thinking"] != c.want {
+				t.Errorf("want chat_template_kwargs {enable_thinking:%v}, got %v", c.want, body["chat_template_kwargs"])
+			}
+		})
+	}
+	body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m"})
+	if _, ok := body["chat_template_kwargs"]; ok {
+		t.Errorf("chat_template_kwargs must be omitted when EnableThinking is nil, got %v", body["chat_template_kwargs"])
+	}
+}
+
+func TestModelMaxContextTokens_LlamaCppReadsServedNCtxNotTrainContext(t *testing.T) {
+	srv := modelsServer(t, []map[string]interface{}{
+		{"id": "llama-model", "meta": map[string]interface{}{"n_ctx_train": 262144, "n_ctx": 32768}},
+	})
+	tokens, ok, err := httpchat.New().ModelMaxContextTokens(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "llama-model"})
+	if err != nil || !ok || tokens != 32768 {
+		t.Errorf("got (%d, %v, %v), want (32768, true, nil)", tokens, ok, err)
+	}
+}
+
+func TestModelMaxContextTokens_IgnoresNCtxTrainWhenServedContextAbsent(t *testing.T) {
+	srv := modelsServer(t, []map[string]interface{}{
+		{"id": "llama-model", "meta": map[string]interface{}{"n_ctx_train": 262144}},
+	})
+	for name, call := range map[string]func(*httpchat.Client, context.Context, domain.ChatEndpoint) (int, bool, error){
+		"fallback": (*httpchat.Client).ModelMaxContextTokens,
+		"exact":    (*httpchat.Client).ModelMaxContextTokensExact,
+	} {
+		tokens, ok, err := call(httpchat.New(), context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "llama-model"})
+		if err != nil || ok || tokens != 0 {
+			t.Errorf("%s: n_ctx_train must never be used, got (%d, %v, %v)", name, tokens, ok, err)
+		}
+	}
+}
+
+func TestModelMaxContextTokens_PrefersMaxModelLenOverNCtx(t *testing.T) {
+	srv := modelsServer(t, []map[string]interface{}{
+		{"id": "m", "max_model_len": 8192, "meta": map[string]interface{}{"n_ctx": 4096}},
+	})
+	tokens, ok, err := httpchat.New().ModelMaxContextTokens(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"})
+	if err != nil || !ok || tokens != 8192 {
+		t.Errorf("got (%d, %v, %v), want (8192, true, nil)", tokens, ok, err)
+	}
+}
+
+func TestModelMaxContextTokensExact_MatchesOnlyTheExactID(t *testing.T) {
+	srv := modelsServer(t, []map[string]interface{}{
+		{"id": "other", "max_model_len": 4096},
+		{"id": "wanted", "max_model_len": 32768},
+	})
+	c := httpchat.New()
+	tokens, ok, err := c.ModelMaxContextTokensExact(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "wanted"})
+	if err != nil || !ok || tokens != 32768 {
+		t.Errorf("got (%d, %v, %v), want (32768, true, nil)", tokens, ok, err)
+	}
+}
+
+func TestModelMaxContextTokensExact_NoMatchIsNotOKWhileNonExactFallsBack(t *testing.T) {
+	srv := modelsServer(t, []map[string]interface{}{{"id": "served", "max_model_len": 32768}})
+	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "not-served"}
+	c := httpchat.New()
+	if tokens, ok, err := c.ModelMaxContextTokensExact(context.Background(), endpoint); err != nil || ok || tokens != 0 {
+		t.Errorf("exact: got (%d, %v, %v), want (0, false, nil)", tokens, ok, err)
+	}
+	if tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint); err != nil || !ok || tokens != 32768 {
+		t.Errorf("non-exact must keep the first-entry fallback, got (%d, %v, %v)", tokens, ok, err)
+	}
+}
+
+func TestModelMaxContextTokensExact_ErrorPassesThrough(t *testing.T) {
+	endpoint := domain.ChatEndpoint{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	if _, _, err := httpchat.New().ModelMaxContextTokensExact(context.Background(), endpoint); err == nil {
+		t.Fatal("expected error for unreachable endpoint")
+	}
+}
+
+// A NaN sampling value (impossible through the REST API, whose JSON decoder
+// rejects it) must fail the request cleanly rather than send a broken body.
+func TestComplete_NaNSamplingFailsEncoding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("no request should reach the backend")
+	}))
+	defer srv.Close()
+	nan := math.NaN()
+	_, err := httpchat.New().Complete(context.Background(),
+		domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", Sampling: domain.ChatSampling{Temperature: &nan}},
+		[]domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "encoding request") {
+		t.Errorf("want an encoding error, got %v", err)
 	}
 }

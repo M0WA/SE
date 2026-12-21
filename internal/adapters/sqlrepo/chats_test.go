@@ -3,7 +3,9 @@ package sqlrepo_test
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
+	"time"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
@@ -236,5 +238,216 @@ func TestDeleteChat_CascadesFiles(t *testing.T) {
 	}
 	if len(files) != 1 || files[0].Filename != "unrelated.txt" {
 		t.Errorf("expected only the unattached file to survive, got %+v", files)
+	}
+}
+
+func bptr(v bool) *bool { return &v }
+
+func TestChats_ThinkingAndSamplingRoundTripAndClear(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	temp, topK, maxTok := 0.0, 0, 128
+	c, err := repo.CreateChat(ctx, domain.PersistedChat{
+		OwnerUserID: "alice", Title: "tuned", Thinking: bptr(false),
+		Sampling: domain.ChatSampling{Temperature: &temp, TopK: &topK, MaxOutputTokens: &maxTok},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.ListChats(ctx, "alice")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list: %+v %v", got, err)
+	}
+	byID := map[string]domain.PersistedChat{got[0].ID: got[0], got[1].ID: got[1]}
+	tuned := byID[c.ID]
+	if tuned.Thinking == nil || *tuned.Thinking || tuned.Sampling.Temperature == nil || *tuned.Sampling.Temperature != 0 ||
+		tuned.Sampling.TopK == nil || *tuned.Sampling.TopK != 0 || *tuned.Sampling.MaxOutputTokens != 128 || tuned.Sampling.TopP != nil {
+		t.Errorf("explicit false/zero values must survive: %+v", tuned)
+	}
+	if p := byID[plain.ID]; p.Thinking != nil || !p.Sampling.IsZero() {
+		t.Errorf("unset must stay NULL: %+v", p)
+	}
+
+	// UpdateChat is a full replace including thinking/sampling.
+	topP := 0.5
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "tuned", Thinking: bptr(true), Sampling: domain.ChatSampling{TopP: &topP}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: plain.ID, OwnerUserID: "alice", Title: "plain"}); err != nil {
+		t.Fatal(err)
+	}
+	one, err := repo.GetChat(ctx, "alice", c.ID)
+	if err != nil || one.Thinking == nil || !*one.Thinking || one.Sampling.TopP == nil || *one.Sampling.TopP != 0.5 || one.Sampling.Temperature != nil {
+		t.Errorf("update: %+v %v", one, err)
+	}
+	// ... and an update with nothing set clears both.
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "tuned"}); err != nil {
+		t.Fatal(err)
+	}
+	if one, _ = repo.GetChat(ctx, "alice", c.ID); one.Thinking != nil || !one.Sampling.IsZero() {
+		t.Errorf("cleared: %+v", one)
+	}
+}
+
+func TestGetChat(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	createTestUser(t, repo, "bob")
+	c, _ := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "mine", AgentID: "ag", History: []domain.ChatMessage{{Role: "user", Content: "hi"}}})
+	got, err := repo.GetChat(ctx, "alice", c.ID)
+	if err != nil || got.Title != "mine" || got.AgentID != "ag" || len(got.History) != 1 || got.OwnerUserID != "alice" {
+		t.Errorf("got %+v %v", got, err)
+	}
+	if _, err := repo.GetChat(ctx, "bob", c.ID); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("another user's chat: %v", err)
+	}
+	if _, err := repo.GetChat(ctx, "alice", "missing"); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("missing chat: %v", err)
+	}
+}
+
+func TestSetChatHistory_ReplacesOnlyHistory(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	createTestUser(t, repo, "bob")
+	topP := 0.7
+	c, _ := repo.CreateChat(ctx, domain.PersistedChat{
+		OwnerUserID: "alice", Title: "keep", AgentID: "keep-agent", Thinking: bptr(true),
+		Sampling: domain.ChatSampling{TopP: &topP}, History: []domain.ChatMessage{{Role: "user", Content: "old"}},
+	})
+	before, _ := repo.GetChat(ctx, "alice", c.ID)
+	time.Sleep(1100 * time.Millisecond) // updated_at has second resolution
+	if err := repo.SetChatHistory(ctx, "alice", c.ID, []domain.ChatMessage{{Role: "user", Content: "a"}, {Role: "assistant", Content: "b"}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := repo.GetChat(ctx, "alice", c.ID)
+	if len(got.History) != 2 || got.History[1].Content != "b" {
+		t.Errorf("history: %+v", got.History)
+	}
+	if got.Title != "keep" || got.AgentID != "keep-agent" || got.Thinking == nil || !*got.Thinking || got.Sampling.TopP == nil || *got.Sampling.TopP != 0.7 {
+		t.Errorf("SetChatHistory must touch nothing but history: %+v", got)
+	}
+	if !got.UpdatedAt.After(before.UpdatedAt) {
+		t.Errorf("updated_at must be bumped: %v -> %v", before.UpdatedAt, got.UpdatedAt)
+	}
+	if err := repo.SetChatHistory(ctx, "bob", c.ID, nil); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("wrong owner: %v", err)
+	}
+	if err := repo.SetChatHistory(ctx, "alice", "missing", nil); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestAppendChatMessageIfHistoryUnchanged(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	createTestUser(t, repo, "bob")
+	hist := []domain.ChatMessage{{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "user", Content: "q2"}}
+	c, _ := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "t", History: hist})
+	answer := domain.ChatMessage{Role: "assistant", Content: "a2"}
+
+	// A stale expectation (different last message, different length, empty) is skipped.
+	for name, expected := range map[string][]domain.ChatMessage{
+		"different last content": {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "user", Content: "other"}},
+		"different last role":    {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "assistant", Content: "q2"}},
+		"shorter":                hist[:2],
+		"longer":                 append(append([]domain.ChatMessage(nil), hist...), answer),
+		"empty":                  nil,
+	} {
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, expected, answer)
+		if err != nil || applied {
+			t.Errorf("%s: applied=%v err=%v, want skipped without error", name, applied, err)
+		}
+	}
+	if got, _ := repo.GetChat(ctx, "alice", c.ID); len(got.History) != 3 {
+		t.Fatalf("skipped appends must not modify the history: %+v", got.History)
+	}
+
+	applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, hist, answer)
+	if err != nil || !applied {
+		t.Fatalf("applied=%v err=%v", applied, err)
+	}
+	got, _ := repo.GetChat(ctx, "alice", c.ID)
+	if len(got.History) != 4 || got.History[3].Role != "assistant" || got.History[3].Content != "a2" {
+		t.Errorf("history: %+v", got.History)
+	}
+	// Applying the same expectation again is now stale (idempotent, no duplicate).
+	if applied, _ := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, hist, answer); applied {
+		t.Error("a second append against the old expectation must be skipped")
+	}
+
+	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "bob", c.ID, hist, answer); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("wrong owner: %v", err)
+	}
+	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", "missing", hist, answer); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}
+
+func TestChatModels_ThinkingFlagsPersist(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{ID: "a", Name: "A", Model: "a-up", Enabled: true, ThinkingSupported: true, ThinkingDefault: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{ID: "b", Name: "B", Model: "b-up", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := repo.ListChatModels(ctx)
+	if len(got) != 2 || !got[0].ThinkingSupported || !got[0].ThinkingDefault || got[1].ThinkingSupported || got[1].ThinkingDefault {
+		t.Fatalf("create: %+v", got)
+	}
+	if err := repo.UpdateChatModel(ctx, domain.ChatModel{ID: "a", Name: "A", Model: "a-up", Enabled: true, ThinkingSupported: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.UpdateChatModel(ctx, domain.ChatModel{ID: "b", Name: "B", Model: "b-up", Enabled: true, ThinkingSupported: true, ThinkingDefault: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = repo.ListChatModels(ctx)
+	if !got[0].ThinkingSupported || got[0].ThinkingDefault || !got[1].ThinkingSupported || !got[1].ThinkingDefault {
+		t.Errorf("update: %+v", got)
+	}
+}
+
+func TestChatEndpoint_ThinkingFlagsPersist(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	e := newChatEndpoint()
+	e.ThinkingSupported, e.ThinkingDefault = true, true
+	e.EnableThinking = bptr(true) // runtime-only: must never be persisted
+	if err := repo.SetChatEndpoint(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.GetChatEndpoint(ctx)
+	if err != nil || !got.ThinkingSupported || !got.ThinkingDefault || got.EnableThinking != nil {
+		t.Errorf("got %+v %v", got, err)
+	}
+	e.ThinkingDefault = false
+	_ = repo.SetChatEndpoint(ctx, e)
+	if got, _ = repo.GetChatEndpoint(ctx); !got.ThinkingSupported || got.ThinkingDefault {
+		t.Errorf("upsert update: %+v", got)
+	}
+}
+
+func TestChats_NonFiniteSamplingIsRejectedNotStored(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	nan := math.NaN()
+	bad := domain.ChatSampling{Temperature: &nan}
+	if _, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "x", Sampling: bad}); err == nil {
+		t.Error("CreateChat must reject an unencodable sampling value")
+	}
+	c, _ := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "x"})
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "x", Sampling: bad}); err == nil {
+		t.Error("UpdateChat must reject an unencodable sampling value")
 	}
 }

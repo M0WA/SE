@@ -118,6 +118,44 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /search/api/index:
+    get:
+      tags: [search]
+      summary: Hybrid search over this instance's own index, for chat tools
+      description: >-
+        Internal-only endpoint backing cmd/mcp-web's "index" chat tool. Same
+        search as `GET /search`, but NOT session-gated: it accepts
+        "X-Internal-API-Key: <key>" matching CHAT_VISION_INTERNAL_API_KEY
+        (the key every chat-spawned MCP process already receives) and refuses
+        every call, session or not, when no key is configured. `top_k` is
+        capped at 20.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - name: top_k
+          in: query
+          schema: { type: integer, default: 10, maximum: 20 }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [relevance, recency], default: relevance }
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/SearchResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { description: Search is not configured. }
+
   /search/api/vision-similarity:
     post:
       tags: [search]
@@ -155,33 +193,96 @@ paths:
   /chat:
     post:
       tags: [search]
-      summary: Answer one chat turn against the admin-configured chat endpoint
+      summary: Start one chat turn as a background job
       description: >-
-        Sends the message history to the admin-configured chat endpoint
-        (/admin/api/chat-endpoint). Never performs a web search or fetch
-        itself -- ChatRequest.web_search only decides which GatedByWebSearch
-        MCP servers are active, offering their tools for the model to invoke.
-        A message's role must be "user" or "assistant"; "system" is rejected,
-        reserved for server-injected content the client can't override.
+        Validates the request and starts the turn against the
+        admin-configured chat endpoint (/admin/api/chat-endpoint) as a
+        server-side job, answering 202 {job_id} at once -- the connection is
+        NOT held for the answer. Poll GET /chat/jobs/{id} for it (or stop it
+        with DELETE). The turn runs on a context detached from this request,
+        so a client that disconnects, locks its screen or reloads loses
+        nothing; a turn is capped at 10 minutes.
+
+        Never performs a web search or fetch itself -- ChatRequest.web_search
+        only decides which GatedByWebSearch MCP servers are active, offering
+        their tools for the model to invoke. A message's role must be "user"
+        or "assistant"; "system" is rejected, reserved for server-injected
+        content the client can't override.
+
+        When ChatRequest.chat_id names one of the caller's own pinned chats,
+        the SERVER also keeps that chat up to date: at job start it stores
+        the request's messages (a full replace of the saved history, same as
+        PATCH /account/api/chats/{id}), and when the turn succeeds it appends
+        the assistant message -- only if the saved history still ends at that
+        request's last message (a concurrent PATCH wins). An error, a Stop or
+        a timeout leaves just the user message saved.
+
+        Jobs live in the memory of the search-server process: they are lost
+        when it restarts (GET then answers 404), results are kept for 30
+        minutes after a turn finishes, each user may have at most 3 turns
+        running, and the whole server at most 32.
+
+        Failures detectable up front still answer synchronously (400, the 503
+        shapes below, 429, 409); everything else surfaces through the job
+        (ChatJob status "error").
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ChatRequest" }
       responses:
-        "200":
-          description: OK
+        "202":
+          description: >-
+            Accepted -- the turn is running. A repeated request_id from the
+            same user returns the original job (same body, even once it has
+            finished) instead of starting a second turn.
+          headers:
+            Location:
+              description: The job's URL, /chat/jobs/{id}.
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/ChatResponse" }
+              schema: { $ref: "#/components/schemas/ChatJobAccepted" }
         "400":
-          description: Invalid body or message role.
+          description: >-
+            Invalid body, message role, sampling value (message starts with
+            "sampling: ", field names as in ChatSamplingOverride) or
+            request_id.
           content:
             text/plain:
               schema: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "405": { $ref: "#/components/responses/BadRequest" }
-        "502": { $ref: "#/components/responses/BadGateway" }
+        "409":
+          description: >-
+            This user already has a running turn for the same pinned chat_id;
+            attach to that job instead.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, job_id]
+                properties:
+                  error: { type: string, enum: [chat_busy] }
+                  job_id: { type: string, description: The running job of that chat. }
+        "429":
+          description: >-
+            Too many turns running ("too many chat turns in progress (max 3 per
+            user); wait for one to finish or stop it", or "the server is busy
+            with other chat turns; try again shortly").
+          headers:
+            Retry-After:
+              schema: { type: string, example: "5" }
+          content:
+            text/plain: { schema: { type: string } }
+        "502":
+          description: >-
+            The chat backend could not be reached while checking readiness
+            (a failure of the turn itself is reported by the job).
+          content:
+            text/plain: { schema: { type: string } }
         "503":
           description: >-
             Either the chat endpoint isn't configured (plain-text body), or,
@@ -195,7 +296,8 @@ paths:
             self-heal a backend that serves a different model than the active
             one (answering this same 503 first, without waiting). A failed
             reload is the same shape with in_progress false plus a "detail"
-            text. Models that gpu-control does not know (not GPU-host models)
+            text; that one can also surface later, through the job.
+            Models that gpu-control does not know (not GPU-host models)
             are sent without any reload.
           content:
             text/plain: { schema: { type: string } }
@@ -208,6 +310,114 @@ paths:
                   mode: { type: string, enum: [chat, vision, unknown] }
                   in_progress: { type: boolean }
                   detail: { type: string }
+
+  /chat/jobs:
+    get:
+      tags: [search]
+      summary: List the caller's own chat jobs still held by the server
+      description: >-
+        Newest first, summaries only (no answers). The chat page uses it
+        after a reload to find a pinned chat's still-running turn and resume
+        polling. Only the caller's own jobs are ever listed.
+      parameters:
+        - name: chat_id
+          in: query
+          required: false
+          description: Only the jobs of this pinned chat.
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK (an empty array when there are none)
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatJobSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/BadRequest" }
+
+  /chat/jobs/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The job_id returned by POST /chat.
+        schema: { type: string }
+    get:
+      tags: [search]
+      summary: Poll one chat job
+      description: >-
+        HTTP 200 for any of the caller's own jobs -- its state is in the body
+        (status running, done, error or cancelled). An id that is unknown,
+        belongs to another user, or has expired (30 minutes after the turn
+        finished, or the server restarted) is a 404; the cases are
+        deliberately indistinguishable. Never cached.
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatJob" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [search]
+      summary: Cancel one chat job (Stop)
+      description: >-
+        A running job is marked cancelled at once and its turn context is
+        cancelled, which aborts the upstream completion; the user's message
+        stays saved in a pinned chat. Idempotent: an already-finished job
+        answers 200 with its unchanged status and is not removed (it expires
+        on its own).
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, status]
+                properties:
+                  job_id: { type: string }
+                  status: { type: string, enum: [running, done, error, cancelled] }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /chat/options:
+    get:
+      tags: [search]
+      summary: What a chat may tune on the active chat model
+      description: >-
+        Whether the ACTIVE model has a thinking switch (and its default) and
+        the model's sampling defaults, with the valid ranges and the
+        max_tokens ceiling -- everything the chat page's Thinking toggle and
+        Sampling panel need. Same authentication as POST /chat. Never names
+        the model, its upstream id, its endpoint or any key: which model is
+        active is the administrator's choice, not the user's. The page
+        re-reads it after every turn, since an administrator may switch the
+        model meanwhile. HEAD is accepted too.
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatOptions" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "500":
+          description: The model settings could not be read.
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
 
   /agents:
     get:
@@ -695,7 +905,7 @@ paths:
         Internal endpoint backing cmd/mcp-agent's "ask_agent"/"ask_agents"
         chat tools -- never called by a browser. Authenticated ONLY by
         "Authorization: Bearer <token>", the short-lived (15 minute)
-        per-chat-turn token POST /chat mints for a signed-in user and
+        per-chat-turn token a POST /chat job mints for a signed-in user and
         exports to every stdio MCP server as SE_AGENT_API_TOKEN; a session
         cookie is not accepted (401), and the route is deliberately not
         wrapped in the session-cookie gate, like /account/api/files. The
@@ -785,8 +995,8 @@ paths:
       summary: Pin a new chat
       description: >-
         Creates a PersistedChat row from a chat tab's current in-memory
-        state (title/agent/history), from which point on it survives a
-        reload and may attach files.
+        state (title/agent/history/thinking/sampling), from which point on
+        it survives a reload and may attach files.
       requestBody:
         required: true
         content:
@@ -807,9 +1017,14 @@ paths:
       tags: [account]
       summary: Replace one of the current session's own pinned chat's editable fields
       description: >-
-        Full replace of title/agent_id/history -- used both for a plain
-        rename (title changed, history unchanged) and for resyncing
-        history after every turn of a pinned conversation.
+        Full replace of title/agent_id/history/thinking/sampling -- used both
+        for a plain rename (title changed, history unchanged) and for
+        resyncing history after every turn of a pinned conversation. While a
+        POST /chat turn for this chat runs, the server also writes the
+        history itself (the request's messages at job start, the assistant
+        message on success -- skipped if this PATCH changed the history in
+        between); the page's own PATCH stays an idempotent full replace, the
+        last write wins.
       parameters:
         - name: id
           in: path
@@ -1498,7 +1713,17 @@ paths:
         GET/PATCH response never echoes the real key back (see
         has_api_key), leaving api_key blank here preserves whatever's
         already stored rather than clearing it -- clear_api_key is the
-        explicit way to actually remove it.
+        explicit way to actually remove it. The Default model entry's own
+        context budget, completion timeout and sampling (max_context_tokens,
+        completion_timeout_seconds, temperature, top_p, top_k,
+        max_output_tokens) live on this row, so an omitted sampling field
+        resets to null (the backend's own default), not to its previous
+        value -- send the whole body. 400 (text/plain) with
+        "max_context_tokens must not be negative", "completion_timeout_seconds
+        must not be negative", "completion_timeout_seconds must not exceed
+        1800", "temperature must be between 0 and 2", "top_p must be greater
+        than 0 and at most 1", "top_k must not be negative" or
+        "max_output_tokens must be greater than 0".
       requestBody:
         required: true
         content:
@@ -1743,7 +1968,10 @@ paths:
         The allow-list an administrator picks the instance's ONE active chat
         model from (PUT /admin/api/chat-active-model); users never choose a
         model. All rows share the single chat endpoint's base URL and API key;
-        only the model id sent upstream differs. Ordered by position, then name.
+        only the model id sent upstream differs -- plus each row's own
+        context budget, completion timeout, system prompt addition and
+        sampling (see ChatModelRequest). Unset sampling values are returned
+        as explicit null. Ordered by position, then name.
       responses:
         "200":
           description: OK
@@ -1760,7 +1988,18 @@ paths:
       description: >-
         The id is minted server-side from name (deduped). 400 on an empty
         or oversize name (max 100) or model (max 200), or a model value
-        already present in another row (case-sensitive).
+        already present in another row (case-sensitive), or an out-of-range
+        per-model setting (plain-text message: "max_context_tokens must not
+        be negative", "completion_timeout_seconds must not be negative",
+        "completion_timeout_seconds must not exceed 1800", "temperature must
+        be between 0 and 2", "top_p must be greater than 0 and at most 1",
+        "top_k must not be negative", "max_output_tokens must be greater than
+        0", "system_prompt_addition too long"). When max_context_tokens is 0
+        the server makes a best-effort probe of the saved chat endpoint
+        (GET {base_url}/models, exact match on this row's model id, 25%
+        reserved for the completion) and stores the detected budget; any
+        failure (endpoint unset/unreachable, model not served right now)
+        stores 0 -- never a failed save.
       requestBody:
         required: true
         content:
@@ -1781,10 +2020,15 @@ paths:
       tags: [admin]
       summary: Replace a selectable chat model's editable fields
       description: >-
-        Full replace, same validation as POST (the duplicate-model check
-        excludes this row). 409 when the row is the active chat model (or the
-        target of a running switch) and the update would disable it or change
-        its upstream model; renames and position edits stay allowed.
+        Full replace, same validation (and the same max_context_tokens: 0
+        auto-detect) as POST -- the duplicate-model check excludes this row,
+        and an omitted new field resets to 0 / "" / null, so send the whole
+        body. 409 when the row is the active chat model (or the target of a
+        running switch) and the update would disable it or change its
+        upstream model; renames, position edits and the per-model settings
+        (context budget, timeout, system prompt addition, sampling) stay
+        allowed on the active row and take effect on the next chat turn
+        without reloading the GPU backend.
       parameters:
         - name: id
           in: path
@@ -2832,8 +3076,8 @@ components:
       type: http
       scheme: bearer
       description: >-
-        Per-chat-turn, in-memory token (15 minute TTL) minted by POST /chat
-        for a signed-in user and exported to stdio MCP servers as
+        Per-chat-turn, in-memory token (15 minute TTL) minted when a POST /chat
+        job starts, for a signed-in user and exported to stdio MCP servers as
         SE_AGENT_API_TOKEN. Only POST /account/api/agent/run accepts it.
     internalToken:
       type: apiKey
@@ -3444,7 +3688,176 @@ components:
             file-access token so cmd/mcp-files' tools only ever see that
             chat's own attached files; ignored (treated as unscoped)
             unless it actually names one of this session's own pinned
-            chats.
+            chats. For an owned pinned chat the server also saves the
+            conversation while the turn runs (see POST /chat), and a second
+            turn for the same chat while one is running is a 409.
+        thinking:
+          type: boolean
+          nullable: true
+          description: >-
+            This chat's Thinking switch. Omit or null follows the active
+            model's default (GET /chat/options thinking.default). Silently
+            ignored when the active model has no thinking switch
+            (thinking.supported false); otherwise it is sent upstream as
+            chat_template_kwargs {"enable_thinking": <bool>}.
+        sampling: { $ref: "#/components/schemas/ChatSamplingOverride" }
+        request_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]+$"
+          description: >-
+            Client-generated idempotency key. Repeating a request with the
+            same request_id (same user, within the job retention time)
+            returns the original job instead of starting a second turn --
+            lets a client safely retry a POST whose response was lost.
+
+    ChatSamplingOverride:
+      type: object
+      description: >-
+        A chat's own sampling overrides; every unset key follows the active
+        model's configured value (GET /chat/options). Values are range
+        checked like the admin model settings (400 otherwise), and
+        max_tokens is silently clamped to the model's configured
+        max_output_tokens when it sets one. 0 is a real value for
+        temperature and top_k, not "unset".
+      properties:
+        temperature: { type: number, minimum: 0, maximum: 2 }
+        top_p: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 1 }
+        top_k: { type: integer, minimum: 0 }
+        max_tokens: { type: integer, minimum: 1 }
+
+    ChatJobAccepted:
+      type: object
+      required: [job_id, status]
+      properties:
+        job_id: { type: string, description: "Unguessable (43 characters, base64url); only the user that started the job can see it." }
+        status: { type: string, enum: [running], description: "Always \"running\", even when a request_id repeat returns an already finished job -- poll for the real state." }
+        chat_id: { type: string, description: "Present only when the request's chat_id is one of the caller's own pinned chats." }
+
+    ChatJobSummary:
+      type: object
+      required: [job_id, status, started_at]
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [running, done, error, cancelled] }
+        chat_id: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, description: Absent while running. }
+
+    ChatJobRunning:
+      type: object
+      required: [job_id, status, started_at, elapsed_seconds]
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [running] }
+        chat_id: { type: string }
+        started_at: { type: string, format: date-time }
+        elapsed_seconds: { type: integer }
+
+    ChatJobDone:
+      description: >-
+        A finished turn: ChatResponse's fields, flattened next to the job
+        fields.
+      allOf:
+        - $ref: "#/components/schemas/ChatResponse"
+        - type: object
+          required: [job_id, status, started_at, finished_at]
+          properties:
+            job_id: { type: string }
+            status: { type: string, enum: [done] }
+            chat_id: { type: string }
+            started_at: { type: string, format: date-time }
+            finished_at: { type: string, format: date-time }
+
+    ChatJobError:
+      type: object
+      required: [job_id, status, started_at, finished_at, status_code, error]
+      description: >-
+        A failed turn. status_code mirrors what a synchronous reply would
+        have been: 502 (the upstream error text), 503 (the GPU shapes below,
+        or the chat endpoint is not configured), 504 ("chat turn exceeded the
+        maximum run time"), 500 ("internal error", an unexpected server
+        fault). For the gpu_mode_unavailable shapes error is
+        "gpu_mode_unavailable" and mode/in_progress/detail are as in POST
+        /chat's 503.
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [error] }
+        chat_id: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+        status_code: { type: integer, enum: [500, 502, 503, 504] }
+        error: { type: string }
+        mode: { type: string, enum: [chat, vision, unknown] }
+        in_progress: { type: boolean }
+        detail: { type: string }
+
+    ChatJobCancelled:
+      type: object
+      required: [job_id, status, started_at, finished_at]
+      properties:
+        job_id: { type: string }
+        status: { type: string, enum: [cancelled] }
+        chat_id: { type: string }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time }
+
+    ChatJob:
+      description: One chat job's state, discriminated by status.
+      oneOf:
+        - $ref: "#/components/schemas/ChatJobRunning"
+        - $ref: "#/components/schemas/ChatJobDone"
+        - $ref: "#/components/schemas/ChatJobError"
+        - $ref: "#/components/schemas/ChatJobCancelled"
+      discriminator:
+        propertyName: status
+        mapping:
+          running: "#/components/schemas/ChatJobRunning"
+          done: "#/components/schemas/ChatJobDone"
+          error: "#/components/schemas/ChatJobError"
+          cancelled: "#/components/schemas/ChatJobCancelled"
+
+    ChatOptionsRange:
+      type: object
+      description: One bound pair; a bound that does not apply is absent.
+      properties:
+        min: { type: number, description: Inclusive lower bound. }
+        min_exclusive: { type: number, description: Exclusive lower bound. }
+        max: { type: number, description: Inclusive upper bound. }
+
+    ChatOptions:
+      type: object
+      required: [thinking, sampling]
+      properties:
+        thinking:
+          type: object
+          required: [supported, default]
+          properties:
+            supported: { type: boolean, description: Whether the active model has a thinking switch; the Thinking toggle is shown only then. }
+            default: { type: boolean, description: The switch's initial state for a chat that has not chosen (false when not supported). }
+        sampling:
+          type: object
+          required: [temperature, top_p, top_k, max_tokens, ranges, max_tokens_ceiling]
+          properties:
+            temperature: { type: number, nullable: true, description: The model's value; null = the backend's own default. }
+            top_p: { type: number, nullable: true }
+            top_k: { type: integer, nullable: true }
+            max_tokens: { type: integer, nullable: true }
+            ranges:
+              type: object
+              properties:
+                temperature: { $ref: "#/components/schemas/ChatOptionsRange" }
+                top_p: { $ref: "#/components/schemas/ChatOptionsRange" }
+                top_k: { $ref: "#/components/schemas/ChatOptionsRange" }
+                max_tokens: { $ref: "#/components/schemas/ChatOptionsRange" }
+            max_tokens_ceiling:
+              type: integer
+              nullable: true
+              description: >-
+                The model's configured max_output_tokens, the most a chat may
+                request (a larger max_tokens is clamped to it); null when the
+                model sets none. Equal to max_tokens when set.
 
     AgentRunRequest:
       type: object
@@ -3483,7 +3896,7 @@ components:
           type: boolean
           description: >-
             True when one or more of the conversation's older messages were
-            dropped server-side to fit ChatEndpointOptions.max_context_tokens
+            dropped server-side to fit the active model's context budget
             before this answer was generated -- omitted (reads as false) when
             nothing was trimmed. The client resends its whole message history
             on every call (the backend keeps no session state), so this is
@@ -3542,9 +3955,11 @@ components:
         max_context_tokens:
           type: integer
           description: >-
-            Echoes ChatEndpointOptions.max_context_tokens. Omitted (reads
-            as 0) when no budget is configured, meaning trimming never
-            happens.
+            The active model's context budget: its chat-models row's
+            max_context_tokens, or ChatEndpointOptions.max_context_tokens
+            while "Default" is active. Omitted (reads as 0) when no budget
+            is configured, meaning trimming never happens. The only
+            per-model number a public response carries.
 
     ToolCallResult:
       type: object
@@ -3559,8 +3974,41 @@ components:
         output: { type: string, description: "The tool's raw result content, as text, capped in size. Empty when err is set." }
         err: { type: string, description: "Non-empty if the tool call failed or timed out, or couldn't be resolved (unknown tool, no reachable server); output is empty then." }
 
+    ChatSampling:
+      type: object
+      description: >-
+        Optional sampling parameters sent with every completion request. An
+        unset (null) value is omitted from the request so the backend's own
+        default applies -- which is not the same as 0: temperature 0 and
+        top_k 0 are valid, explicit values and are sent as such. Responses
+        always include all four keys, null when unset.
+      properties:
+        temperature: { type: number, nullable: true, minimum: 0, maximum: 2, description: "Sent as temperature. null = backend default." }
+        top_p: { type: number, nullable: true, exclusiveMinimum: true, minimum: 0, maximum: 1, description: "Sent as top_p; greater than 0 and at most 1. null = backend default." }
+        top_k: { type: integer, nullable: true, minimum: 0, description: "Sent as top_k (not part of the base OpenAI schema; the backend must accept it). null = backend default." }
+        max_output_tokens: { type: integer, nullable: true, minimum: 1, description: "Sent as max_tokens. Reasoning models spend thinking tokens against this limit, so too low a value can cut the answer off. null = backend default." }
+
+    ChatThinkingSettings:
+      type: object
+      description: >-
+        A model's thinking switch. When supported, requests to the model carry
+        chat_template_kwargs {"enable_thinking": <bool>} (vLLM and llama.cpp
+        --jinja both read it) and the chat page shows a per-chat Thinking
+        toggle starting at thinking_default; a model without it is sent
+        nothing and the toggle stays hidden.
+      properties:
+        thinking_supported:
+          type: boolean
+          description: The model's chat template understands enable_thinking.
+        thinking_default:
+          type: boolean
+          description: The toggle's initial state. Requires thinking_supported (400 "thinking_default requires thinking_supported" otherwise).
+
     ChatEndpointOptions:
       type: object
+      allOf:
+        - $ref: "#/components/schemas/ChatSampling"
+        - $ref: "#/components/schemas/ChatThinkingSettings"
       properties:
         base_url: { type: string }
         model: { type: string }
@@ -3570,7 +4018,10 @@ components:
         max_context_tokens:
           type: integer
           description: >-
-            Bounds how many tokens' worth of conversation (leading system
+            The Default model entry's context budget (applies while "Default"
+            is the active model; every ChatModel row has its own, see
+            ChatModelRequest.max_context_tokens). Bounds how many tokens'
+            worth of conversation (leading system
             messages + history) is sent to the model, approximated by
             character count. Older messages are dropped first, always
             keeping the most recent. On PATCH, 0 (or omitted) is
@@ -3635,8 +4086,10 @@ components:
             plus retries recovering from a model that emits a tool call as
             literal text instead of a real one), each bounded
             independently by this value -- not a shared budget for the
-            whole turn. 0 (or omitted) uses the built-in default (300s). A
-            negative value is rejected with 400.
+            whole turn. 0 (or omitted) uses the built-in default (300s). The
+            Default model entry's timeout (every ChatModel row has its own).
+            Persisted (older versions silently dropped it). A negative value
+            or one over 1800 is rejected with 400.
 
     ChatEndpointRequest:
       description: >-
@@ -3944,11 +4397,36 @@ components:
     ChatModelRequest:
       type: object
       required: [name, model]
+      allOf:
+        - $ref: "#/components/schemas/ChatSampling"
+        - $ref: "#/components/schemas/ChatThinkingSettings"
       properties:
         name: { type: string, maxLength: 100, description: Display label. }
         model: { type: string, maxLength: 200, description: Upstream model id sent to the chat backend; unique among rows. }
         enabled: { type: boolean }
         position: { type: integer, description: Ascending sort order. }
+        max_context_tokens:
+          type: integer
+          minimum: 0
+          description: >-
+            This model's context budget (estimated tokens of leading prompts
+            plus history sent per turn; older messages are dropped first).
+            0 on POST/PATCH is auto-detected from the model's advertised max
+            context length (see POST /admin/api/chat-models); a stored 0
+            means no trimming.
+        completion_timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 1800
+          description: Bounds each completion call to this model; 0 (or omitted) uses the built-in default (300s).
+        system_prompt_addition:
+          type: string
+          maxLength: 20000
+          description: >-
+            Appended as a second system message right after the chat
+            endpoint's global system_prompt, whenever this model is the
+            active one. Empty (the default) adds nothing. Counts into the
+            global-prompt share of the token usage and is never trimmed.
 
     ChatActiveModelRequest:
       type: object
@@ -3997,6 +4475,20 @@ components:
             Reuses ChatMessage's own JSON shape directly -- the exact
             array a chat tab already holds in memory, sent back verbatim
             on every pin/rename/resync.
+        thinking:
+          type: boolean
+          nullable: true
+          description: >-
+            The chat's own Thinking switch; null/absent follows the active
+            model's default. PATCH is a full replace, so absent clears it.
+        sampling:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/ChatSamplingOverride"
+          description: >-
+            The chat's own sampling overrides; null/absent (or an empty
+            object) clears them. Range checked like POST /chat (400).
 
     PersistedChat:
       type: object
@@ -4013,6 +4505,13 @@ components:
         history:
           type: array
           items: { $ref: "#/components/schemas/ChatMessage" }
+        thinking: { type: boolean, nullable: true, description: "null = follow the model default." }
+        sampling:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/ChatSamplingOverride"
+          description: null = follow the model.
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 

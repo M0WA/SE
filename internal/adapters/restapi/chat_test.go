@@ -344,7 +344,70 @@ func chatAuthedHandlerWithUser(t *testing.T, chat *application.ChatService, stor
 	return h, cookies[0]
 }
 
+// postChat POSTs /chat and, when the turn was accepted as a job (202),
+// waits for it and returns a recorder shaped like the old synchronous
+// response (200 + the chat response on success, the job's status_code on
+// error) so the many per-turn assertions stay about the turn itself. Use
+// postChatRaw to see the 202.
 func postChat(t *testing.T, h *restapi.Handler, cookie *http.Cookie, body interface{}) *httptest.ResponseRecorder {
+	t.Helper()
+	return awaitChatJob(t, h, cookie, postChatRaw(t, h, cookie, body))
+}
+
+// awaitChatJob resolves a 202 rec by polling GET /chat/jobs/{id} until the
+// job leaves "running"; any other rec is returned untouched.
+func awaitChatJob(t *testing.T, h *restapi.Handler, cookie *http.Cookie, rec *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	if rec.Code != http.StatusAccepted {
+		return rec
+	}
+	var accepted struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil || accepted.JobID == "" {
+		t.Fatalf("bad 202 body %q: %v", rec.Body.String(), err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		poll := httptest.NewRequest(http.MethodGet, "/chat/jobs/"+accepted.JobID, nil)
+		poll.AddCookie(cookie)
+		pr := httptest.NewRecorder()
+		h.RoutesSearch().ServeHTTP(pr, poll)
+		if pr.Code != http.StatusOK {
+			t.Fatalf("polling job: %d %s", pr.Code, pr.Body.String())
+		}
+		var job map[string]any
+		if err := json.Unmarshal(pr.Body.Bytes(), &job); err != nil {
+			t.Fatalf("bad job body: %v", err)
+		}
+		switch job["status"] {
+		case "running":
+			if time.Now().After(deadline) {
+				t.Fatal("chat job still running after 10s")
+			}
+			time.Sleep(2 * time.Millisecond)
+		case "done":
+			out := httptest.NewRecorder()
+			out.Code = http.StatusOK
+			out.Body.Write(pr.Body.Bytes())
+			return out
+		case "error":
+			out := httptest.NewRecorder()
+			out.Code = int(job["status_code"].(float64))
+			if job["error"] == "gpu_mode_unavailable" {
+				out.Body.Write(pr.Body.Bytes())
+			} else {
+				out.Body.WriteString(job["error"].(string))
+			}
+			return out
+		default:
+			t.Fatalf("unexpected job status %v", job["status"])
+		}
+	}
+}
+
+// postChatRaw POSTs /chat and returns the response as-is.
+func postChatRaw(t *testing.T, h *restapi.Handler, cookie *http.Cookie, body interface{}) *httptest.ResponseRecorder {
 	t.Helper()
 	var data []byte
 	switch v := body.(type) {

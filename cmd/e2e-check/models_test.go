@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,9 +24,10 @@ type fakeAdmin struct {
 	inProgress  int // remaining polls that still report in_progress
 	target      string
 	lastError   string
-	failIDs     map[string]bool // PUT of these ids is a 502 and leaves the old id
-	chatCode    int             // POST /chat status (0 = 200)
-	puts        []string        // every PUT model_id, in order
+	failIDs     map[string]bool  // PUT of these ids is a 502 and leaves the old id
+	chatCode    int              // POST /chat status (0 = 200)
+	puts        []string         // every PUT model_id, in order
+	patchBodies []map[string]any // every PATCH body sent to a chat-models row
 	loginFails  bool
 }
 
@@ -108,14 +110,29 @@ func (f *fakeAdmin) handler() http.Handler {
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(f.statusBody())
 	})
+	// POST /chat answers 202 + a job, and GET /chat/jobs/{id} the finished
+	// reply -- the same protocol chatRaw follows against the real server.
+	// f.chatCode != 0 is a synchronous refusal (e.g. 503), which chatRaw
+	// passes through untouched.
 	mux.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
 		if f.chatCode != 0 {
 			http.Error(w, "x", f.chatCode)
 			return
 		}
-		_, _ = w.Write([]byte(`{"answer":"PONG"}`))
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"job_id":"job1","status":"running"}`))
+	})
+	mux.HandleFunc("/chat/jobs/job1", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"job_id":"job1","status":"done","answer":"PONG"}`))
 	})
 	mux.HandleFunc(pathAdminChatModels+"/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.mu.Lock()
+			f.patchBodies = append(f.patchBodies, body)
+			f.mu.Unlock()
+		}
 		http.Error(w, "guarded", http.StatusConflict)
 	})
 	return mux
@@ -396,8 +413,238 @@ func TestActivateModelVerifications(t *testing.T) {
 
 func TestCheckActiveRowGuarded(t *testing.T) {
 	c := newFake(t, standardFake())
+	f := standardFake()
+	f.rows[2].MaxContextTokens, f.rows[2].Temperature = 24576, pf(0)
+	c = newFake(t, f)
 	if err := c.checkActiveRowGuarded("a")(); err != nil {
 		t.Fatal(err)
+	}
+	// PATCH is a full replace: the disable attempt must carry the row's own settings, null sampling as null.
+	if len(f.patchBodies) != 1 {
+		t.Fatalf("patch bodies = %v", f.patchBodies)
+	}
+	b := f.patchBodies[0]
+	if b["enabled"] != false || b["max_context_tokens"] != float64(24576) || b["temperature"] != float64(0) {
+		t.Fatalf("body = %v", b)
+	}
+	if v, ok := b["top_p"]; !ok || v != nil {
+		t.Fatalf("top_p must be sent as null, got %v (present %v)", v, ok)
+	}
+}
+
+func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
+	a := adminChatModel{Name: "n", Model: "m", MaxContextTokens: 5, Temperature: pf(0), TopK: pi(0)}
+	b := a
+	if !sameChatModelSettings(a, b) {
+		t.Fatal("identical settings must compare equal")
+	}
+	b.Temperature = nil
+	if sameChatModelSettings(a, b) {
+		t.Fatal("0 temperature and null temperature are different")
+	}
+	b = a
+	b.TopK = pi(1)
+	if sameChatModelSettings(a, b) {
+		t.Fatal("different top_k")
+	}
+	b = a
+	b.SystemPromptAddition = "x"
+	if sameChatModelSettings(a, b) {
+		t.Fatal("different addition")
+	}
+	body := a.requestBody()
+	if len(body) != 13 {
+		t.Fatalf("body has %d keys: %v", len(body), body)
+	}
+	raw, _ := json.Marshal(body)
+	if !strings.Contains(string(raw), `"top_p":null`) || !strings.Contains(string(raw), `"temperature":0`) {
+		t.Fatalf("body json = %s", raw)
+	}
+}
+
+func jsonServer(t *testing.T, path string, status int, body string) *client {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return &client{base: srv.URL, host: "fake", http: srv.Client()}
+}
+
+func TestCheckAdminChatEndpointSettings(t *testing.T) {
+	ok := `{"max_context_tokens":24576,"completion_timeout_seconds":240,"temperature":null,"top_p":0.9,"top_k":0,"max_output_tokens":null,"thinking_supported":true,"thinking_default":false}`
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       string
+	}{
+		{"ok", ok, 200, ""},
+		{"status", ok, 500, "expected 200"},
+		{"missing timeout", `{"max_context_tokens":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"completion_timeout_seconds\""},
+		{"null timeout", `{"max_context_tokens":1,"completion_timeout_seconds":null,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "must be a number, got null"},
+		{"string sampling", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":"hot","top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "number or null"},
+		{"missing thinking key", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"thinking_supported\""},
+		{"non-boolean thinking", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null,"thinking_supported":"yes","thinking_default":false}`, 200, "must be a boolean"},
+		{"not json", `x`, 200, "invalid character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := jsonServer(t, pathAdminChatEndpoint, tc.status, tc.body).checkAdminChatEndpointSettings()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckPublicChatNoModelSettings(t *testing.T) {
+	usage := `"token_usage":{"global_prompt_tokens":1,"user_prompt_tokens":0,"agent_prompt_tokens":0,"tool_prompt_tokens":0,"history_tokens":2,"max_context_tokens":24576}`
+	for _, tc := range []struct {
+		name, body string
+		want       string
+	}{
+		{"ok", `{"answer":"PONG",` + usage + `}`, ""},
+		{"top-level leak", `{"answer":"PONG","temperature":0.5,` + usage + `}`, "must not carry \"temperature\""},
+		{"no usage", `{"answer":"PONG"}`, "token_usage missing"},
+		{"usage leak", `{"answer":"PONG","token_usage":{"global_prompt_tokens":1,"system_prompt_addition":"x"}}`, "unexpected key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := jsonServer(t, "/chat", 200, tc.body).checkPublicChatNoModelSettings()
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// settingsFake is an admin API stand-in for the chat-model CRUD/validation checks: it validates like the
+// real server (the same 400 messages) and stores rows in memory.
+func settingsFake(t *testing.T, leakInvalid bool) *client {
+	t.Helper()
+	var mu sync.Mutex
+	rows := map[string]adminChatModel{}
+	n := 0
+	endpoint := map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil, "thinking_supported": false, "thinking_default": false}
+	invalid := func(b map[string]any) string {
+		num := func(k string) (float64, bool) { v, ok := b[k].(float64); return v, ok }
+		if v, ok := num("max_context_tokens"); ok && v < 0 {
+			return "max_context_tokens must not be negative"
+		}
+		if v, ok := num("completion_timeout_seconds"); ok && v < 0 {
+			return "completion_timeout_seconds must not be negative"
+		}
+		if v, ok := num("completion_timeout_seconds"); ok && v > 1800 {
+			return "completion_timeout_seconds must not exceed 1800"
+		}
+		if v, ok := num("temperature"); ok && (v < 0 || v > 2) {
+			return "temperature must be between 0 and 2"
+		}
+		if v, ok := num("top_p"); ok && (v <= 0 || v > 1) {
+			return "top_p must be greater than 0 and at most 1"
+		}
+		if v, ok := num("top_k"); ok && v < 0 {
+			return "top_k must not be negative"
+		}
+		if v, ok := num("max_output_tokens"); ok && v <= 0 {
+			return "max_output_tokens must be greater than 0"
+		}
+		if s, _ := b["system_prompt_addition"].(string); len(s) > 20000 {
+			return "system_prompt_addition too long"
+		}
+		if d, _ := b["thinking_default"].(bool); d {
+			if sup, _ := b["thinking_supported"].(bool); !sup {
+				return "thinking_default requires thinking_supported"
+			}
+		}
+		return ""
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc(pathAdminChatEndpoint, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(endpoint)
+			return
+		}
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		if msg := invalid(b); msg != "" {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(endpoint)
+	})
+	mux.HandleFunc(pathAdminChatModels, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			list := []adminChatModel{}
+			for _, m := range rows {
+				list = append(list, m)
+			}
+			_ = json.NewEncoder(w).Encode(list)
+			return
+		}
+		var b map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		raw, _ := json.Marshal(b)
+		var m adminChatModel
+		_ = json.Unmarshal(raw, &m)
+		for _, o := range rows {
+			if o.Model == m.Model {
+				http.Error(w, "duplicate", http.StatusBadRequest)
+				return
+			}
+		}
+		if msg := invalid(b); msg != "" && !leakInvalid {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
+		}
+		n++
+		m.ID = fmt.Sprintf("row%d", n)
+		rows[m.ID] = m
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(m)
+	})
+	mux.HandleFunc(pathAdminChatModels+"/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		id := strings.TrimPrefix(r.URL.Path, pathAdminChatModels+"/")
+		if _, ok := rows[id]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			delete(rows, id)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		var m adminChatModel
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		m.ID = id
+		rows[id] = m
+		_ = json.NewEncoder(w).Encode(m)
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	return &client{base: srv.URL, host: "fake", http: srv.Client()}
+}
+
+func TestCheckAdminChatModelCRUDRoundTripsSettings(t *testing.T) {
+	if err := settingsFake(t, false).checkAdminChatModelCRUD(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckAdminChatModelSettingsValidation(t *testing.T) {
+	if err := settingsFake(t, false).checkAdminChatModelSettingsValidation(); err != nil {
+		t.Fatal(err)
+	}
+	// A server that accepts an out-of-range row is a failure, and the stray row is cleaned up.
+	if err := settingsFake(t, true).checkAdminChatModelSettingsValidation(); err == nil || !strings.Contains(err.Error(), "expected 400") {
+		t.Fatalf("err = %v", err)
 	}
 }
 

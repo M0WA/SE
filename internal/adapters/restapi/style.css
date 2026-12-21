@@ -1430,6 +1430,73 @@ button:focus-visible {
   justify-content: center;
 }
 
+/* #chat-stop sits beside #chat-send in the compose row and takes over the
+   same square footprint -- shown only while the active tab has a running
+   turn (see index.js's updateJobControls). Same flex centering as
+   #chat-send, and an inline SVG square (currentColor) rather than a "■"
+   glyph, which some fonts render as a colored emoji-style box. */
+#chat-stop {
+  flex: none;
+  width: 2.6rem;
+  height: 2.6rem;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+#chat-stop[hidden] { display: none; }
+
+/* .chat-option-group keeps a toggle and its own hint bubble together on the
+   .chat-options row, and hides both at once (index.js shows it only for a
+   model whose Thinking switch the admin enabled). display: flex is an author
+   rule and would beat [hidden], same fix as .chat-options[hidden] above. */
+.chat-option-group {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.chat-option-group[hidden] { display: none; }
+
+/* Per-chat sampling overrides below the compose row: collapsed by default
+   (most people never touch them), a label / input / range-hint grid when
+   open. Inputs are compact, the hint text sits under each so the allowed
+   range is visible without hovering. */
+.chat-sampling {
+  margin-top: 0.6rem;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+}
+.chat-sampling[hidden] { display: none; }
+.chat-sampling summary { cursor: pointer; }
+.chat-sampling summary:hover { color: var(--accent); }
+.chat-sampling-grid {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 0.75rem;
+  row-gap: 0.15rem;
+  align-items: center;
+  margin-top: 0.6rem;
+}
+.chat-sampling-grid label { margin: 0; }
+.chat-sampling-grid .field { width: 100%; max-width: 10rem; padding: 0.25rem 0.4rem; font-size: 0.85rem; }
+.chat-sampling-hint {
+  grid-column: 2 / -1;
+  font-size: 0.78rem;
+  margin: 0 0 0.3rem 0.5rem;
+}
+.chat-sampling-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-top: 0.25rem;
+}
+.chat-sampling-reset {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.82rem;
+}
+.chat-sampling-actions .error-text { font-size: 0.82rem; min-height: 0; }
+
 .lede {
   color: var(--ink-muted);
   font-size: 0.95rem;
@@ -2354,6 +2421,64 @@ textarea.field {
   color: var(--ink-muted);
   font-size: 0.85rem;
   margin: -0.5rem 0 1rem;
+}
+
+/* Chat settings page, Models table: each model is one line; the edit icon expands a sibling
+   .chat-model-detail row directly beneath it (one open at a time) holding that model's own
+   context budget / timeout / system prompt addition / sampling fields in a 2-column grid. The
+   Sampling fieldset and the textarea span both columns. */
+.chat-model-detail td {
+  padding: 1rem 0 1.25rem;
+  background: transparent;
+}
+
+.chat-model-detail-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem 2rem;
+  align-items: start;
+}
+
+.chat-model-detail-grid .form-row { margin-top: 0; }
+.chat-model-detail-grid .form-row-wide,
+.chat-model-detail-grid .chat-model-sampling { grid-column: 1 / -1; }
+
+.chat-model-sampling {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem 2rem;
+  margin: 0;
+  padding: 0.75rem 1rem 1rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 4px;
+  min-width: 0;
+}
+
+.chat-model-sampling legend {
+  padding: 0 0.4rem;
+  color: var(--ink-muted);
+  font-size: 0.85rem;
+}
+
+.chat-model-sampling .form-row { margin-top: 0; }
+
+.chat-model-detail-note { margin: 0.75rem 0 0; }
+
+.chat-model-detail-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.chat-model-new-advanced { margin: 1rem 0; }
+.chat-model-new-advanced summary { cursor: pointer; color: var(--ink-muted); }
+.chat-model-new-advanced summary:hover { color: var(--accent); }
+.chat-model-new-advanced[open] summary { margin-bottom: 0.75rem; }
+
+@media (max-width: 720px) {
+  .chat-model-detail-grid,
+  .chat-model-sampling { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: no-preference) {

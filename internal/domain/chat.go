@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -98,12 +99,204 @@ type ChatEndpoint struct {
 	// <= 0 falls back to httpchat's own default. One turn can chain
 	// several completions (the tool-calling follow-up loop, plus the
 	// leaked-tool-call recovery retries), so this bounds each individual
-	// call, not the whole turn -- keep it comfortably under nginx's own
-	// proxy_read_timeout (packaging/nginx/searchengine.conf) for the
-	// FIRST call at least, since that one has no earlier partial response
-	// to fall back on if it times out.
+	// call, not the whole turn -- keep it comfortably under restapi's
+	// whole-turn cap (chatJobMaxRuntime, 10 minutes) for the FIRST call at
+	// least, since that one has no earlier partial response to fall back
+	// on if it times out. A turn no longer holds one HTTP request open, so
+	// nginx's proxy_read_timeout does not bound it.
 	CompletionTimeoutSeconds int
-	UpdatedAt                time.Time
+	// Sampling holds the Default entry's own optional sampling parameters
+	// (see ChatSampling). Like MaxContextTokens and CompletionTimeoutSeconds
+	// above, this is a model-dependent property: it belongs to the built-in
+	// "Default" model entry here, and to each ChatModel row for the others.
+	// Use ResolveEffectiveChatModel/WithEffective to get the values that
+	// apply to the model actually serving a turn.
+	Sampling ChatSampling
+	// ThinkingSupported/ThinkingDefault are the Default entry's own
+	// per-chat "thinking" switch configuration (see ChatThinking).
+	ThinkingSupported bool
+	ThinkingDefault   bool
+	// EnableThinking is RUNTIME-ONLY and never persisted (no column, no
+	// REST field): ChatService sets it on its per-turn endpoint copy to the
+	// effective thinking value, and only for a model that supports the
+	// switch. httpchat sends chat_template_kwargs.enable_thinking only when
+	// it is non-nil.
+	EnableThinking *bool
+	UpdatedAt      time.Time
+}
+
+// MaxChatCompletionTimeoutSeconds is the largest CompletionTimeoutSeconds an
+// admin may configure (30 minutes, matching httpchat's own client ceiling).
+const MaxChatCompletionTimeoutSeconds = 1800
+
+// MaxChatSystemPromptAdditionRunes bounds ChatModel.SystemPromptAddition.
+const MaxChatSystemPromptAdditionRunes = 20000
+
+// Sampling parameter ranges, shared by ChatSampling.Validate and the
+// chat page's GET /chat/options so the two never drift apart.
+const (
+	ChatTemperatureMin = 0.0
+	ChatTemperatureMax = 2.0
+	// ChatTopPMax is the inclusive upper bound; the lower bound 0 is exclusive.
+	ChatTopPMax = 1.0
+	ChatTopKMin = 0
+	// ChatMaxTokensMin is the smallest allowed max_tokens.
+	ChatMaxTokensMin = 1
+)
+
+// ChatSampling holds optional sampling parameters, either a model's defaults
+// (ChatModel/ChatEndpoint) or one chat's own overrides (POST /chat, pinned
+// chats). A nil field is "unset": it is omitted from the completion request
+// so the backend applies its own default -- NOT zero, which is a valid
+// explicit value for Temperature and TopK. The JSON tags are the wire shape
+// of a per-chat override: pointer+omitempty omits only nil, so 0 survives.
+type ChatSampling struct {
+	Temperature     *float64 `json:"temperature,omitempty"` // 0..2
+	TopP            *float64 `json:"top_p,omitempty"`       // (0, 1]
+	TopK            *int     `json:"top_k,omitempty"`       // >= 0
+	MaxOutputTokens *int     `json:"max_tokens,omitempty"`  // > 0, sent as max_tokens
+}
+
+// IsZero reports whether no field is set.
+func (s ChatSampling) IsZero() bool {
+	return s.Temperature == nil && s.TopP == nil && s.TopK == nil && s.MaxOutputTokens == nil
+}
+
+// Validate checks every set field's range. The returned messages are shown
+// to admins verbatim (restapi uses them as the 400 body).
+func (s ChatSampling) Validate() error {
+	// Written as "not (in range)" so NaN, which fails every comparison, is
+	// rejected too (JSON cannot carry NaN/Inf, but a non-REST caller can).
+	if s.Temperature != nil && !(*s.Temperature >= ChatTemperatureMin && *s.Temperature <= ChatTemperatureMax) {
+		return errors.New("temperature must be between 0 and 2")
+	}
+	if s.TopP != nil && !(*s.TopP > 0 && *s.TopP <= ChatTopPMax) {
+		return errors.New("top_p must be greater than 0 and at most 1")
+	}
+	if s.TopK != nil && *s.TopK < ChatTopKMin {
+		return errors.New("top_k must not be negative")
+	}
+	if s.MaxOutputTokens != nil && *s.MaxOutputTokens < ChatMaxTokensMin {
+		return errors.New("max_output_tokens must be greater than 0")
+	}
+	return nil
+}
+
+// Override returns s (a model's defaults) with every non-nil field of o (one
+// chat's request overrides) applied: per field, o wins, else s, else nil.
+// o's MaxOutputTokens is then clamped to s's own MaxOutputTokens when s sets
+// one -- the model's configured value is the user's ceiling. The clamp is
+// silent by design (not an error). Pointers are copied, never shared.
+func (s ChatSampling) Override(o ChatSampling) ChatSampling {
+	out := ChatSampling{
+		Temperature:     pickFloat(o.Temperature, s.Temperature),
+		TopP:            pickFloat(o.TopP, s.TopP),
+		TopK:            pickInt(o.TopK, s.TopK),
+		MaxOutputTokens: pickInt(o.MaxOutputTokens, s.MaxOutputTokens),
+	}
+	if o.MaxOutputTokens != nil && s.MaxOutputTokens != nil && *o.MaxOutputTokens > *s.MaxOutputTokens {
+		v := *s.MaxOutputTokens
+		out.MaxOutputTokens = &v
+	}
+	return out
+}
+
+func pickFloat(first, second *float64) *float64 {
+	src := first
+	if src == nil {
+		src = second
+	}
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
+}
+
+func pickInt(first, second *int) *int {
+	src := first
+	if src == nil {
+		src = second
+	}
+	if src == nil {
+		return nil
+	}
+	v := *src
+	return &v
+}
+
+// ChatThinking is a model's per-chat "thinking" switch configuration. A
+// model that does not support the switch never gets the template kwarg sent.
+type ChatThinking struct {
+	// Supported: the model's chat template honours enable_thinking, so the
+	// chat page may offer a Thinking toggle.
+	Supported bool
+	// Default is the toggle's initial state; only meaningful when Supported.
+	Default bool
+}
+
+// Validate rejects a Default without Supported.
+func (t ChatThinking) Validate() error {
+	if t.Default && !t.Supported {
+		return errors.New("thinking_default requires thinking_supported")
+	}
+	return nil
+}
+
+// Effective resolves the value to send upstream for one turn: nil (omit the
+// field) when the model does not support the switch -- a request value is
+// then silently ignored -- else the request's value if set, else Default.
+func (t ChatThinking) Effective(req *bool) *bool {
+	if !t.Supported {
+		return nil
+	}
+	v := t.Default
+	if req != nil {
+		v = *req
+	}
+	return &v
+}
+
+// ChatModelSettings is the set of properties that depend on which chat model
+// serves a turn: the context budget, the per-call completion timeout, an
+// optional extra system prompt, and the sampling parameters. Each ChatModel
+// row carries its own; the built-in Default entry keeps them on ChatEndpoint
+// (see DefaultModelSettings).
+type ChatModelSettings struct {
+	// MaxContextTokens: see ChatEndpoint.MaxContextTokens (0 = no trimming).
+	MaxContextTokens int
+	// CompletionTimeoutSeconds: see ChatEndpoint.CompletionTimeoutSeconds
+	// (0 = httpchat's built-in default).
+	CompletionTimeoutSeconds int
+	// SystemPromptAddition, when non-blank, is injected as an extra leading
+	// system message right after ChatEndpoint.SystemPrompt.
+	SystemPromptAddition string
+	Sampling             ChatSampling
+	Thinking             ChatThinking
+}
+
+// DefaultModelSettings returns the settings of the built-in "Default" model
+// entry, which live on the endpoint itself. The Default entry has no
+// SystemPromptAddition: it just uses the global SystemPrompt.
+func (e ChatEndpoint) DefaultModelSettings() ChatModelSettings {
+	return ChatModelSettings{
+		MaxContextTokens:         e.MaxContextTokens,
+		CompletionTimeoutSeconds: e.CompletionTimeoutSeconds,
+		Sampling:                 e.Sampling,
+		Thinking:                 ChatThinking{Supported: e.ThinkingSupported, Default: e.ThinkingDefault},
+	}
+}
+
+// WithEffective returns a copy of e that talks to eff's upstream model with
+// eff's settings; every other field (BaseURL, APIKey, prompts, ...) is kept.
+func (e ChatEndpoint) WithEffective(eff EffectiveChatModel) ChatEndpoint {
+	e.Model = eff.Upstream
+	e.MaxContextTokens = eff.Settings.MaxContextTokens
+	e.CompletionTimeoutSeconds = eff.Settings.CompletionTimeoutSeconds
+	e.Sampling = eff.Settings.Sampling
+	e.ThinkingSupported = eff.Settings.Thinking.Supported
+	e.ThinkingDefault = eff.Settings.Thinking.Default
+	return e
 }
 
 // ChatCompletionReserveFraction is the fraction of a model's advertised max

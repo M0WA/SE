@@ -126,6 +126,52 @@ func TestAllDialects_UpsertChatEndpointSQLNonEmpty(t *testing.T) {
 	}
 }
 
+// TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns guards
+// the hand-maintained column list / placeholder list / update list against
+// drifting apart when a column is added.
+func TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		q := sqlrepo.NewDialect(driver).UpsertChatEndpointSQL()
+		open, close := strings.Index(q, "("), strings.Index(q, ")")
+		cols := strings.Split(q[open+1:close], ",")
+		valuesStart := strings.Index(q, "VALUES (")
+		valuesEnd := valuesStart + strings.Index(q[valuesStart:], ")")
+		placeholders := strings.Split(q[valuesStart+len("VALUES ("):valuesEnd], ",")
+		if len(cols) != 21 || len(placeholders) != len(cols) {
+			t.Errorf("%s: %d columns vs %d placeholders (want 21 each)", driver, len(cols), len(placeholders))
+		}
+		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+			if !strings.Contains(q, c+"=") {
+				t.Errorf("%s: upsert does not update %s on conflict", driver, c)
+			}
+		}
+	}
+}
+
+func TestAllDialects_CreateSchemaSQLIncludesChatModelSettingsColumns(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		var endpoint, models string
+		for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {
+			switch {
+			case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_endpoint"):
+				endpoint = stmt
+			case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_models"):
+				models = stmt
+			}
+		}
+		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+			if !strings.Contains(endpoint, c) {
+				t.Errorf("%s: chat_endpoint lacks %s", driver, c)
+			}
+		}
+		for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+			if !strings.Contains(models, c) {
+				t.Errorf("%s: chat_models lacks %s", driver, c)
+			}
+		}
+	}
+}
+
 func TestAllDialects_SeedContentDedupLockSQLNonEmpty(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
 		if sqlrepo.NewDialect(driver).SeedContentDedupLockSQL() == "" {

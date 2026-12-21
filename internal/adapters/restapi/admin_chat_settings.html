@@ -37,17 +37,13 @@
     </div>
     <div class="form-row">
       <div class="label-row">
-        <label for="chat-model">Model</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as the chat request's model field.</span></button>
+        <label for="active-model-select">Model</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The one chat model every user talks to. "Default" is the endpoint's own default model id (set in Models below); the other entries are the enabled rows of that list. Apply reloads the GPU host's chat backend (about a minute; longer for large models) and chat answers "being switched" (503) for everyone until it finishes. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
       </div>
-      <span class="field-wrap" data-default="(none)"><input id="chat-model" class="field" type="text"></span>
-    </div>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-completion-timeout-seconds">Completion timeout (seconds)</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">How long a single completion call to this endpoint may take before it's given up on. One chat turn can make several completion calls in a row (the tool-calling follow-up loop, plus retries recovering from a model that emits a tool call as literal text instead of a real one), each bounded independently by this value -- not a shared budget for the whole turn. Leave at 0 to use the built-in default (300s). Keep this at or below nginx's own proxy_read_timeout for the deployment, since a call that runs longer than that gets disconnected by the proxy regardless of this setting.</span></button>
-      </div>
-      <span class="field-wrap" data-default="300 (built-in default)"><input id="chat-completion-timeout-seconds" class="field" type="number" step="1" min="0"></span>
+      <select id="active-model-select" class="field"><option value="">Default</option></select>
+      <button id="apply-active-model-btn" type="button" style="margin-top: 0.5rem;">Apply</button>
+      <p id="active-model-status" class="lede" role="status" aria-live="polite" style="margin: 0.5rem 0 0;"></p>
+      <p id="active-model-error" class="error-text"></p>
     </div>
     <div class="form-row">
       <div class="label-row">
@@ -65,41 +61,22 @@
   </section>
 
   <section class="panel">
-    <h2>System prompt</h2>
+    <h2>Models</h2>
+    <p class="lede" style="margin: 0 0 1rem;">The chat models an administrator can activate for the whole instance (with Model and Apply in Chat endpoint above), all served by that endpoint (same base URL and API key). Each model carries its own context budget, timeout, thinking switch, extra system prompt and sampling -- edit them with the edit icon on its row. The Default entry is the endpoint's own model id; the rows below are an allow-list of further upstream model ids. The active model's row can't be deleted, disabled or re-pointed until another model is activated; its other settings can be edited at any time and apply on the next chat turn.</p>
     <div class="form-row">
       <div class="label-row">
-        <label for="chat-system-prompt">System prompt</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Injected as a system message before every turn, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.</span></button>
+        <label for="chat-default-model">Default model id</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The endpoint's own model, sent as the request's model field whenever "Default" is the active model; it must be a name the backend actually serves. Saved with the "Save chat settings" button at the bottom of the page, not here. If "Default" is the active model, changing this makes the GPU host reload its chat backend on the next chat turn (chat answers "being switched" 503 meanwhile) -- switch to another model first if that is unwanted.</span></button>
       </div>
-      <span class="field-wrap" data-default="(none)"><textarea id="chat-system-prompt" class="field" rows="24"></textarea></span>
+      <span class="field-wrap" data-default="(none)"><input id="chat-default-model" class="field" type="text"></span>
     </div>
-  </section>
-
-  <section class="panel">
-    <h2>Active model</h2>
-    <p class="lede" style="margin: 0 0 1rem;">The one chat model every user talks to. Changing it reloads the GPU host's chat backend (about a minute; longer for large models), and chat answers "being switched" (503) for everyone until it finishes.</p>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="active-model-select">Model</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"Default" is the endpoint's own Model above. The other entries are the enabled rows of the list below. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
-      </div>
-      <select id="active-model-select" class="field"><option value="">Default</option></select>
-    </div>
-    <button id="apply-active-model-btn" type="button">Apply</button>
-    <p id="active-model-status" class="lede" role="status" aria-live="polite" style="margin: 0.75rem 0 0;"></p>
-    <p id="active-model-error" class="error-text"></p>
-  </section>
-
-  <section class="panel">
-    <h2>Selectable models</h2>
-    <p class="lede" style="margin: 0 0 1rem;">An allow-list of upstream model ids an administrator can activate for the whole instance, served by the endpoint above (same base URL and API key). The endpoint's own Model stays the default. The active model's row can't be deleted, disabled or re-pointed until another model is activated.</p>
     <p id="chat-models-status" class="error-text"></p>
     <div id="chat-models-table"></div>
     <h3>Add model</h3>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-name">Display name</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Active model dropdown above (up to 100 characters).</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Model dropdown in Chat endpoint above (up to 100 characters).</span></button>
       </div>
       <input id="chat-model-new-name" class="field" type="text" maxlength="100">
     </div>
@@ -113,12 +90,27 @@
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-position">Position</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the Active model dropdown; ties sort by name.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Ascending sort order in the Model dropdown; ties sort by name.</span></button>
       </div>
       <input id="chat-model-new-position" class="field" type="number" step="1" value="0">
     </div>
+    <details id="chat-model-new-advanced" class="chat-model-new-advanced">
+      <summary>Advanced (context, timeout, thinking, system prompt, sampling)</summary>
+      <div class="chat-model-new-advanced-body"></div>
+    </details>
     <button id="add-chat-model-btn" type="button">Add model</button>
     <span id="chat-model-add-status" class="error-text"></span>
+  </section>
+
+  <section class="panel">
+    <h2>System prompt</h2>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="chat-system-prompt">System prompt</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Injected as a system message before every turn, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.</span></button>
+      </div>
+      <span class="field-wrap" data-default="(none)"><textarea id="chat-system-prompt" class="field" rows="24"></textarea></span>
+    </div>
   </section>
 
   <section class="panel">
@@ -159,14 +151,7 @@
 
   <section class="panel">
     <h2>Context budget</h2>
-    <p class="lede" style="margin: 0 0 1rem;">Roughly how the system prompt, active MCP servers' own prompts, and the max conversation length below break down -- estimated by character count, the same rough method the backend itself uses for trimming, not real model tokenization.</p>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-max-context-tokens">Max conversation length (tokens)</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Bounds how much conversation (leading system/MCP server prompts plus message history, estimated by character count) is sent to the model per turn. Older messages are dropped first, oldest to newest -- the most recent message is always kept. Leave at 0 to auto-detect this from the model itself (75% of its own advertised max context length, reserving the rest for its reply) every time this form is saved -- type a smaller number here only to set a tighter budget than that.</span></button>
-      </div>
-      <span class="field-wrap" data-default="Auto-detected from the model"><input id="chat-max-context-tokens" class="field" type="number" step="1" min="0"></span>
-    </div>
+    <p class="lede" style="margin: 0 0 1rem;">Budget is set per model in Models; the chart shows the active model's budget. It breaks down roughly how the system prompt (plus the active model's own system prompt addition), active MCP servers' own prompts, and the remaining conversation length split up -- estimated by character count, the same rough method the backend itself uses for trimming, not real model tokenization.</p>
     <div id="chat-token-usage" class="donut-row"></div>
   </section>
 

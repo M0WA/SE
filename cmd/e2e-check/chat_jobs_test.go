@@ -1,0 +1,810 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// fastJobTimings shortens every wait the job checks have, restoring them
+// when the test ends.
+func fastJobTimings(t *testing.T) {
+	t.Helper()
+	p, d, w, cp, co := chatJobPollInterval, chatJobDeadline, chatJobDisconnectWait, chatJobCancelPoll, chatJobCancelObserve
+	chatJobPollInterval, chatJobDeadline, chatJobDisconnectWait = time.Millisecond, 2*time.Second, 5*time.Millisecond
+	chatJobCancelPoll, chatJobCancelObserve = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() {
+		chatJobPollInterval, chatJobDeadline, chatJobDisconnectWait, chatJobCancelPoll, chatJobCancelObserve = p, d, w, cp, co
+	})
+}
+
+func newClientFor(t *testing.T, srv *httptest.Server) *client {
+	t.Helper()
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &client{base: srv.URL, host: "fake", http: &http.Client{Jar: jar, Timeout: 5 * time.Second}}
+}
+
+// jobFake is a small in-memory chat server: sessions by cookie, jobs owned
+// by the user that started them, pinned chats with the server-side save, and
+// /chat/options. Knobs let a test force each failure the checks look for.
+type jobFake struct {
+	mu   sync.Mutex
+	jobs map[string]*fakeJob
+	next int
+	// chats: id -> saved chat (owner = "u")
+	chats map[string]map[string]any
+
+	postStatus   int  // override POST /chat's status (503 -> skip)
+	jobError     bool // finished jobs are errors
+	jobGPU       bool // ... with the gpu_mode_unavailable shape
+	runningPolls int  // GET polls that answer running first
+	noLocation   bool
+	leakKey      bool // /chat/options carries an extra key
+	noSave       bool // never persist the assistant message
+	noBusy       bool // never answer 409
+	foreignOK    bool // foreign users can poll jobs
+	ceiling      *int
+	cancelStays  bool // a cancelled job turns done again
+	noAnswer     bool
+	keepSampling bool // PATCH does not clear thinking/sampling
+	noClamp      bool // above-ceiling max_tokens is a 400
+}
+
+type fakeJob struct {
+	owner, chatID, reqID, status string
+	polls                        int
+	answer                       string
+	history                      []map[string]string
+}
+
+func newJobFake() *jobFake {
+	return &jobFake{jobs: map[string]*fakeJob{}, chats: map[string]map[string]any{}}
+}
+
+func userOf(r *http.Request) string {
+	c, err := r.Cookie("who")
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+func (f *jobFake) handler() http.Handler {
+	mux := http.NewServeMux()
+	writeJSONBody := func(w http.ResponseWriter, code int, v any) {
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ Username string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		http.SetCookie(w, &http.Cookie{Name: "who", Value: in.Username, Path: "/"})
+		_, _ = w.Write([]byte(`{}`))
+	})
+	mux.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
+		who := userOf(r)
+		if who == "" {
+			http.Error(w, "auth", http.StatusUnauthorized)
+			return
+		}
+		var in struct {
+			Messages  []map[string]string `json:"messages"`
+			ChatID    string              `json:"chat_id"`
+			RequestID string              `json:"request_id"`
+			Sampling  map[string]float64  `json:"sampling"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if t, ok := in.Sampling["temperature"]; ok && t > 2 {
+			http.Error(w, "sampling: temperature must be between 0 and 2", http.StatusBadRequest)
+			return
+		}
+		if p, ok := in.Sampling["top_p"]; ok && p <= 0 {
+			http.Error(w, "sampling: top_p must be greater than 0 and at most 1", http.StatusBadRequest)
+			return
+		}
+		if strings.ContainsAny(in.RequestID, " !") {
+			http.Error(w, "request_id may only contain letters", http.StatusBadRequest)
+			return
+		}
+		if m, ok := in.Sampling["max_tokens"]; ok && f.noClamp && f.ceiling != nil && int(m) > *f.ceiling {
+			http.Error(w, "too big", http.StatusBadRequest)
+			return
+		}
+		if len(in.Messages) > 0 && len(in.Messages[0]["content"]) > 32000 {
+			http.Error(w, "too long", http.StatusBadRequest)
+			return
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.postStatus != 0 {
+			http.Error(w, "x", f.postStatus)
+			return
+		}
+		if in.RequestID != "" {
+			for id, j := range f.jobs {
+				if j.owner == who && j.reqID == in.RequestID {
+					w.Header().Set("Location", "/chat/jobs/"+id)
+					writeJSONBody(w, http.StatusAccepted, map[string]any{"job_id": id, "status": "running", "chat_id": j.chatID})
+					return
+				}
+			}
+		}
+		if in.ChatID != "" && !f.noBusy {
+			for id, j := range f.jobs {
+				if j.owner == who && j.chatID == in.ChatID && j.status == "running" {
+					writeJSONBody(w, http.StatusConflict, map[string]any{"error": "chat_busy", "job_id": id})
+					return
+				}
+			}
+		}
+		f.next++
+		id := "j" + string(rune('a'+f.next))
+		j := &fakeJob{owner: who, chatID: in.ChatID, reqID: in.RequestID, status: "running", answer: "PONG", history: nil}
+		if f.noAnswer {
+			j.answer = ""
+		}
+		f.jobs[id] = j
+		if in.ChatID != "" {
+			if c, ok := f.chats[in.ChatID]; ok {
+				c["history"] = anyHistory(in.Messages)
+			}
+		}
+		if !f.noLocation {
+			w.Header().Set("Location", "/chat/jobs/"+id)
+		}
+		resp := map[string]any{"job_id": id, "status": "running"}
+		if in.ChatID != "" {
+			resp["chat_id"] = in.ChatID
+		}
+		writeJSONBody(w, http.StatusAccepted, resp)
+	})
+	mux.HandleFunc("/chat/jobs", func(w http.ResponseWriter, r *http.Request) {
+		who := userOf(r)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		list := []map[string]any{}
+		for id, j := range f.jobs {
+			if j.owner == who || f.foreignOK {
+				list = append(list, map[string]any{"job_id": id, "status": j.status})
+			}
+		}
+		writeJSONBody(w, http.StatusOK, list)
+	})
+	mux.HandleFunc("/chat/jobs/", func(w http.ResponseWriter, r *http.Request) {
+		who := userOf(r)
+		if who == "" {
+			http.Error(w, "auth", http.StatusUnauthorized)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/chat/jobs/")
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		j, ok := f.jobs[id]
+		if !ok || (j.owner != who && !f.foreignOK) {
+			http.Error(w, "chat job not found", http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodDelete {
+			if j.status == "running" {
+				j.status = "cancelled"
+			}
+			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": j.status})
+			return
+		}
+		j.polls++
+		if j.status == "running" && j.polls > f.runningPolls {
+			if f.jobError {
+				j.status = "error"
+			} else {
+				j.status = "done"
+				if j.chatID != "" && !f.noSave {
+					if c, ok := f.chats[j.chatID]; ok {
+						h, _ := c["history"].([]map[string]any)
+						c["history"] = append(h, map[string]any{"role": "assistant", "content": j.answer})
+					}
+				}
+			}
+		}
+		if j.status == "cancelled" && f.cancelStays && j.polls > 1 {
+			j.status = "done"
+		}
+		switch j.status {
+		case "running":
+			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": "running", "elapsed_seconds": 1})
+		case "done":
+			writeJSONBody(w, http.StatusOK, map[string]any{
+				"job_id": id, "status": "done", "started_at": "t", "finished_at": "t",
+				"answer": j.answer, "token_usage": map[string]any{"history_tokens": 1},
+			})
+		case "error":
+			if f.jobGPU {
+				writeJSONBody(w, http.StatusOK, map[string]any{
+					"job_id": id, "status": "error", "status_code": 503, "error": "gpu_mode_unavailable", "mode": "chat", "in_progress": true,
+				})
+				return
+			}
+			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": "error", "status_code": 502, "error": "upstream exploded"})
+		default:
+			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": j.status})
+		}
+	})
+	mux.HandleFunc(pathChatOptions, func(w http.ResponseWriter, r *http.Request) {
+		if userOf(r) == "" {
+			http.Error(w, "auth", http.StatusUnauthorized)
+			return
+		}
+		body := map[string]any{
+			"thinking": map[string]any{"supported": true, "default": false},
+			"sampling": map[string]any{
+				"temperature": nil, "top_p": nil, "top_k": nil, "max_tokens": f.ceiling, "max_tokens_ceiling": f.ceiling,
+				"ranges": map[string]any{"temperature": map[string]any{}, "top_p": map[string]any{}, "top_k": map[string]any{}, "max_tokens": map[string]any{}},
+			},
+		}
+		if f.leakKey {
+			body["model"] = "secret-model"
+		}
+		writeJSONBody(w, http.StatusOK, body)
+	})
+	mux.HandleFunc(pathAccountChats, func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if r.Method == http.MethodGet {
+			list := []map[string]any{}
+			for id, c := range f.chats {
+				cc := map[string]any{"id": id}
+				for k, v := range c {
+					cc[k] = v
+				}
+				list = append(list, cc)
+			}
+			writeJSONBody(w, http.StatusOK, list)
+			return
+		}
+		var in map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if s, ok := in["sampling"].(map[string]any); ok {
+			if t, ok := s["temperature"].(float64); ok && t > 2 {
+				http.Error(w, "sampling: bad", http.StatusBadRequest)
+				return
+			}
+		}
+		id := "c" + string(rune('a'+len(f.chats)))
+		f.chats[id] = storeChat(in)
+		writeJSONBody(w, http.StatusCreated, map[string]any{"id": id})
+	})
+	mux.HandleFunc(pathAccountChats+"/", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		id := strings.TrimPrefix(r.URL.Path, pathAccountChats+"/")
+		switch r.Method {
+		case http.MethodDelete:
+			delete(f.chats, id)
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case http.MethodPatch:
+			var in map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			if s, ok := in["sampling"].(map[string]any); ok {
+				if t, ok := s["temperature"].(float64); ok && t > 2 {
+					http.Error(w, "sampling: bad", http.StatusBadRequest)
+					return
+				}
+			}
+			old := f.chats[id]
+			f.chats[id] = storeChat(in)
+			if f.keepSampling {
+				f.chats[id]["thinking"], f.chats[id]["sampling"] = old["thinking"], old["sampling"]
+			}
+			writeJSONBody(w, http.StatusOK, map[string]any{"id": id})
+		default:
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+		}
+	})
+	return mux
+}
+
+func storeChat(in map[string]any) map[string]any {
+	c := map[string]any{"title": in["title"], "thinking": in["thinking"], "sampling": in["sampling"]}
+	hist, _ := in["history"].([]any)
+	out := []map[string]any{}
+	for _, h := range hist {
+		if m, ok := h.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	c["history"] = out
+	return c
+}
+
+func anyHistory(msgs []map[string]string) []map[string]any {
+	out := []map[string]any{}
+	for _, m := range msgs {
+		e := map[string]any{}
+		for k, v := range m {
+			e[k] = v
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func newJobClient(t *testing.T, f *jobFake) *client {
+	t.Helper()
+	fastJobTimings(t)
+	srv := httptest.NewServer(f.handler())
+	t.Cleanup(srv.Close)
+	c := newClientFor(t, srv)
+	if err := c.checkLogin("admin", "x")(); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func TestChatRawMapsDoneToTheOldSynchronousReply(t *testing.T) {
+	c := newJobClient(t, newJobFake())
+	status, body, err := c.chatRaw(map[string]any{"messages": pingMessages()})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("status %d err %v", status, err)
+	}
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range jobEnvelopeKeys {
+		if _, ok := m[k]; ok {
+			t.Fatalf("job envelope key %q leaked into the legacy body %s", k, body)
+		}
+	}
+	if string(m["answer"]) != `"PONG"` {
+		t.Fatalf("body = %s", body)
+	}
+}
+
+func TestChatRawPollsUntilDone(t *testing.T) {
+	f := newJobFake()
+	f.runningPolls = 3
+	c := newJobClient(t, f)
+	status, _, err := c.chatRaw(map[string]any{"messages": pingMessages()})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("status %d err %v", status, err)
+	}
+	for _, j := range f.jobs {
+		if j.polls != 4 {
+			t.Fatalf("polls = %d, want 4", j.polls)
+		}
+	}
+}
+
+func TestChatRawMapsJobErrors(t *testing.T) {
+	t.Run("upstream error", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError = true
+		status, body, err := newJobClient(t, f).chatRaw(map[string]any{"messages": pingMessages()})
+		if err != nil || status != http.StatusBadGateway || string(body) != "upstream exploded" {
+			t.Fatalf("status %d body %q err %v", status, body, err)
+		}
+	})
+	t.Run("gpu_mode_unavailable keeps its JSON shape", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError, f.jobGPU = true, true
+		status, body, err := newJobClient(t, f).chatRaw(map[string]any{"messages": pingMessages()})
+		if err != nil || status != http.StatusServiceUnavailable || !strings.Contains(string(body), `"gpu_mode_unavailable"`) || !strings.Contains(string(body), `"in_progress":true`) {
+			t.Fatalf("status %d body %q err %v", status, body, err)
+		}
+		if strings.Contains(string(body), "job_id") || strings.Contains(string(body), "status_code") {
+			t.Fatalf("envelope leaked: %s", body)
+		}
+	})
+}
+
+func TestChatRawPassesThroughNon202Replies(t *testing.T) {
+	for _, code := range []int{http.StatusServiceUnavailable, http.StatusBadRequest, http.StatusTooManyRequests} {
+		f := newJobFake()
+		f.postStatus = code
+		status, _, err := newJobClient(t, f).chatRaw(map[string]any{"messages": pingMessages()})
+		if err != nil || status != code {
+			t.Fatalf("code %d: got %d err %v", code, status, err)
+		}
+	}
+}
+
+func TestChatRawCancelled(t *testing.T) {
+	f := newJobFake()
+	f.runningPolls = 1000
+	c := newJobClient(t, f)
+	go func() {
+		for i := 0; i < 1000; i++ {
+			f.mu.Lock()
+			for _, j := range f.jobs {
+				j.status = "cancelled"
+			}
+			f.mu.Unlock()
+			time.Sleep(time.Millisecond)
+		}
+	}()
+	_, _, err := c.chatRaw(map[string]any{"messages": pingMessages()})
+	if !errors.Is(err, errChatJobCancelled) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestChatRawNotFoundAndDeadline(t *testing.T) {
+	t.Run("job vanishes (404)", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1000
+		c := newJobClient(t, f)
+		go func() {
+			time.Sleep(5 * time.Millisecond)
+			f.mu.Lock()
+			f.jobs = map[string]*fakeJob{}
+			f.mu.Unlock()
+		}()
+		_, _, err := c.chatRaw(map[string]any{"messages": pingMessages()})
+		if err == nil || !strings.Contains(err.Error(), "404") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("deadline", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		c := newJobClient(t, f)
+		chatJobDeadline = 20 * time.Millisecond
+		_, _, err := c.chatRaw(map[string]any{"messages": pingMessages()})
+		if err == nil || !strings.Contains(err.Error(), "still running") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("202 without a job id", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{}`))
+		}))
+		defer srv.Close()
+		_, _, err := newClientFor(t, srv).chatRaw(map[string]any{})
+		if err == nil || !strings.Contains(err.Error(), "without a job_id") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("network error", func(t *testing.T) {
+		c := &client{base: "http://127.0.0.1:1", http: &http.Client{}}
+		if _, _, err := c.chatRaw(map[string]any{}); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
+func TestParseChatJobAndLegacyReply(t *testing.T) {
+	if _, err := parseChatJob([]byte(`x`)); err == nil {
+		t.Fatal("bad JSON must fail")
+	}
+	if _, err := parseChatJob([]byte(`{}`)); err == nil {
+		t.Fatal("a body with no status must fail")
+	}
+	st, err := parseChatJob([]byte(`{"status":"error","status_code":0,"error":"boom"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, body, err := st.legacyReply(); err != nil || code != http.StatusBadGateway || string(body) != "boom" {
+		t.Fatalf("got %d %q %v (a missing status_code defaults to 502)", code, body, err)
+	}
+	running, _ := parseChatJob([]byte(`{"status":"running"}`))
+	if _, _, err := running.legacyReply(); err == nil {
+		t.Fatal("a running job has no legacy reply")
+	}
+}
+
+func TestStartChatJobAndCancelHelpers(t *testing.T) {
+	t.Run("503 is a skip", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = http.StatusServiceUnavailable
+		_, err := newJobClient(t, f).startChatJob(map[string]any{"messages": pingMessages()})
+		if !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("other status is an error", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = http.StatusBadRequest
+		_, err := newJobClient(t, f).startChatJob(map[string]any{"messages": pingMessages()})
+		if err == nil || errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("cancel of an unknown job is an error", func(t *testing.T) {
+		if _, err := newJobClient(t, newJobFake()).cancelChatJob("nope"); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
+func TestCheckChatJobAccepted(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		if err := newJobClient(t, newJobFake()).checkChatJobAccepted(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, tc := range map[string]struct {
+		set  func(*jobFake)
+		want string
+		skip bool
+	}{
+		"503 skips":         {func(f *jobFake) { f.postStatus = 503 }, "", true},
+		"other status":      {func(f *jobFake) { f.postStatus = 500 }, "expected 202", false},
+		"missing Location":  {func(f *jobFake) { f.noLocation = true }, "Location", false},
+		"gpu job error":     {func(f *jobFake) { f.jobError, f.jobGPU = true, true }, "", true},
+		"upstream error":    {func(f *jobFake) { f.jobError = true }, "expected the job to end done", false},
+		"empty answer":      {func(f *jobFake) { f.noAnswer = true }, "empty answer", false},
+		"foreign poll leak": {func(f *jobFake) {}, "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newJobFake()
+			tc.set(f)
+			err := newJobClient(t, f).checkChatJobAccepted()
+			switch {
+			case tc.skip:
+				if !errors.Is(err, errSkip) {
+					t.Fatalf("err = %v, want a skip", err)
+				}
+			case tc.want == "":
+				if err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("err = %v, want %q", err, tc.want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckChatJobForeignUser404(t *testing.T) {
+	t.Run("skips without a test user", func(t *testing.T) {
+		if err := newJobClient(t, newJobFake()).checkChatJobForeignUser404("", "")(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("passes", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		if err := newJobClient(t, f).checkChatJobForeignUser404("tester", "pw")(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a leaky server fails", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		f.foreignOK = true
+		err := newJobClient(t, f).checkChatJobForeignUser404("tester", "pw")()
+		if err == nil || !strings.Contains(err.Error(), "expected 404") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatJobForeignUser404("tester", "pw")(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestCheckChatJobCancel(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		if err := newJobClient(t, f).checkChatJobCancel(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a cancelled job that comes back fails", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		f.cancelStays = true
+		err := newJobClient(t, f).checkChatJobCancel()
+		if err == nil || !strings.Contains(err.Error(), "must stay cancelled") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatJobCancel(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestCheckChatJobSurvivesDisconnect(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		if err := newJobClient(t, newJobFake()).checkChatJobSurvivesDisconnect(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatJobSurvivesDisconnect(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("other status fails", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 500
+		err := newJobClient(t, f).checkChatJobSurvivesDisconnect()
+		if err == nil || errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("empty answer fails", func(t *testing.T) {
+		f := newJobFake()
+		f.noAnswer = true
+		if err := newJobClient(t, f).checkChatJobSurvivesDisconnect(); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+	t.Run("gpu skips", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError, f.jobGPU = true, true
+		if err := newJobClient(t, f).checkChatJobSurvivesDisconnect(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("connection refused", func(t *testing.T) {
+		c := &client{base: "http://127.0.0.1:1", http: &http.Client{}}
+		if err := c.checkChatJobSurvivesDisconnect(); err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+}
+
+func TestCheckChatJobPinnedPersistence(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		f := newJobFake()
+		if err := newJobClient(t, f).checkChatJobPinnedPersistence(); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.chats) != 0 {
+			t.Fatal("the scratch pinned chat must be deleted afterwards")
+		}
+	})
+	t.Run("a server that does not save fails", func(t *testing.T) {
+		f := newJobFake()
+		f.noSave = true
+		err := newJobClient(t, f).checkChatJobPinnedPersistence()
+		if err == nil || !strings.Contains(err.Error(), "assistant's answer") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("no 409 fails", func(t *testing.T) {
+		f := newJobFake()
+		f.noBusy = true
+		f.runningPolls = 1 << 30
+		err := newJobClient(t, f).checkChatJobPinnedPersistence()
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatJobPinnedPersistence(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("gpu job error skips", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError, f.jobGPU = true, true
+		if err := newJobClient(t, f).checkChatJobPinnedPersistence(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a failed job fails", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError = true
+		err := newJobClient(t, f).checkChatJobPinnedPersistence()
+		if err == nil || !strings.Contains(err.Error(), "end done") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestCheckChatOptionsContract(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		if err := newJobClient(t, newJobFake()).checkChatOptionsContract(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("with a ceiling, clamps", func(t *testing.T) {
+		f := newJobFake()
+		n := 4096
+		f.ceiling = &n
+		if err := newJobClient(t, f).checkChatOptionsContract(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("a ceiling rejected instead of clamped fails", func(t *testing.T) {
+		f := newJobFake()
+		n := 4096
+		f.ceiling, f.noClamp = &n, true
+		err := newJobClient(t, f).checkChatOptionsContract()
+		if err == nil || !strings.Contains(err.Error(), "must be clamped") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a leaked key fails", func(t *testing.T) {
+		f := newJobFake()
+		f.leakKey = true
+		err := newJobClient(t, f).checkChatOptionsContract()
+		if err == nil || !strings.Contains(err.Error(), "unexpected key") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatOptionsContract(); err == nil {
+			t.Fatal("the 400 validation request is answered before the 503, but the thinking turn is a skip")
+		} else if !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("options not available skips", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 503) }))
+		defer srv.Close()
+		if err := newClientFor(t, srv).checkChatOptionsContract(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("other status fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", 500) }))
+		defer srv.Close()
+		if err := newClientFor(t, srv).checkChatOptionsContract(); err == nil || errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestExactKeysAndLastHistoryEntry(t *testing.T) {
+	m := map[string]json.RawMessage{"a": nil, "b": nil}
+	if err := exactKeys("x", m, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := exactKeys("x", m, []string{"a"}); err == nil || !strings.Contains(err.Error(), "unexpected") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := exactKeys("x", m, []string{"a", "b", "c"}); err == nil || !strings.Contains(err.Error(), "no \"c\"") {
+		t.Fatalf("err = %v", err)
+	}
+	if r, c := lastHistoryEntry(&pinnedChatResponse{}); r != "" || c != "" {
+		t.Fatalf("empty history -> %q %q", r, c)
+	}
+}
+
+func TestCheckAccountChatSettingsRoundTrip(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		f := newJobFake()
+		if err := newJobClient(t, f).checkAccountChatSettingsRoundTrip(); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.chats) != 0 {
+			t.Fatal("scratch chat must be deleted")
+		}
+	})
+	t.Run("PATCH that does not clear fails", func(t *testing.T) {
+		f := newJobFake()
+		f.keepSampling = true
+		err := newJobClient(t, f).checkAccountChatSettingsRoundTrip()
+		if err == nil || !strings.Contains(err.Error(), "must clear both") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}

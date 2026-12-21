@@ -40,6 +40,19 @@
   const chatAttachBtn = document.getElementById('chat-attach');
   const chatAttachInput = document.getElementById('chat-attach-input');
   const chatWebSearch = document.getElementById('chat-web-search');
+  const chatThinkingGroup = document.getElementById('chat-thinking-group');
+  const chatThinking = document.getElementById('chat-thinking');
+  const chatStop = document.getElementById('chat-stop');
+  const chatSamplingPanel = document.getElementById('chat-sampling-panel');
+  const chatSamplingReset = document.getElementById('chat-sampling-reset');
+  const chatSamplingError = document.getElementById('chat-sampling-error');
+  const chatMaxTokensHint = document.getElementById('chat-max-tokens-hint');
+  const chatSamplingInputs = {
+    temperature: document.getElementById('chat-temperature'),
+    top_p: document.getElementById('chat-top-p'),
+    top_k: document.getElementById('chat-top-k'),
+    max_tokens: document.getElementById('chat-max-tokens'),
+  };
   const chatAgentSelect = document.getElementById('chat-agent-select');
   const chatTokenUsage = document.getElementById('chat-token-usage');
   const chatTokenUsageMini = document.getElementById('chat-token-usage-mini');
@@ -67,6 +80,10 @@
       // persisted/chatId: whether this tab is pinned to a server-side PersistedChat row -- only
       // a persisted tab may attach files or survive a page reload.
       persisted: false, chatId: null,
+      // thinking: null follows the model's default, a boolean is this chat's explicit choice.
+      // sampling holds only the keys this chat overrides (temperature/top_p/top_k/max_tokens);
+      // an unset key follows the model. job is the in-flight /chat turn (see the job section).
+      thinking: null, sampling: {}, job: null,
       ...overrides,
     };
   }
@@ -799,6 +816,11 @@
     // Reflect this tab's chosen agent in the picker -- falls back to "Default agent" if none was
     // selected, or it names an agent with no matching option (e.g. imported, or since deleted).
     chatAgentSelect.value = tab.agentId || '';
+    // This tab's own thinking choice, sampling overrides and in-flight turn (if any).
+    renderThinkingControl();
+    renderSamplingInputs();
+    if (tab.job) renderJobStatus(tab);
+    updateJobControls();
   }
 
   // renderTabs rebuilds the tab strip from `tabs` -- called after any change to the list or
@@ -883,6 +905,8 @@
       history: source.history.map((m) => ({ ...m })),
       tokenUsage: source.tokenUsage,
       agentId: source.agentId,
+      thinking: source.thinking,
+      sampling: { ...source.sampling },
     });
     tabs.push(tab);
     activeTabId = tab.id;
@@ -907,16 +931,27 @@
     void resyncPersistedChat(tab);
   }
 
-  // resyncPersistedChat pushes tab's title/agent/history to its server-side row -- called after
+  // pinnedChatBody is the PATCH/POST body for a tab's server-side row. thinking is null (follow
+  // the model) or a boolean; sampling is null (follow the model) or only the overridden keys.
+  // PATCH is a full replace, so what is absent here is cleared on the server.
+  function pinnedChatBody(tab) {
+    return {
+      title: tab.title, agent_id: tab.agentId || '', history: tab.history,
+      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+    };
+  }
+
+  // resyncPersistedChat pushes tab's title/agent/history/settings to its server-side row -- called after
   // every turn/rename of a persisted tab. Best-effort: a failed resync leaves the in-memory tab
   // correct; the next successful one catches the server up.
-  async function resyncPersistedChat(tab) {
+  async function resyncPersistedChat(tab, fetchOpts) {
     if (!tab.persisted || !tab.chatId) return;
     try {
       await fetch('/account/api/chats/' + encodeURIComponent(tab.chatId), {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', history: tab.history }),
+        body: JSON.stringify(pinnedChatBody(tab)),
+        ...fetchOpts,
       });
     } catch (err) {
       // Non-critical: see doc comment above.
@@ -930,7 +965,7 @@
       const resp = await fetch('/account/api/chats', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: tab.title, agent_id: tab.agentId || '', history: tab.history }),
+        body: JSON.stringify(pinnedChatBody(tab)),
       });
       if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
       const data = await resp.json();
@@ -988,6 +1023,7 @@
     }
     const idx = tabs.findIndex((t) => t.id === id);
     if (idx === -1) return;
+    abandonChatJob(tab);
     tabs.splice(idx, 1);
     if (activeTabId === id) {
       activeTabId = tabs[Math.max(0, idx - 1)].id;
@@ -997,11 +1033,26 @@
     renderTabs();
   }
 
+  // abandonChatJob stops following tab's running turn (the tab is going away) and asks the server
+  // to cancel it, best-effort -- nobody is left to read the answer.
+  function abandonChatJob(tab) {
+    const job = tab.job;
+    if (!job) return;
+    if (job.id) {
+      forgetChatJob(job.id);
+      void fetch('/chat/jobs/' + encodeURIComponent(job.id), { method: 'DELETE' }).catch(() => {});
+    }
+    endChatJob(tab, job);
+  }
+
   // serializeTab/deserializeTab are the pure JSON shape Export/Import trade in -- kept separate
   // from the DOM-triggering functions below so the format is testable without a real file round
   // trip.
   function serializeTab(tab) {
-    return JSON.stringify({ title: tab.title, history: tab.history, agent_id: tab.agentId || '' }, null, 2);
+    return JSON.stringify({
+      title: tab.title, history: tab.history, agent_id: tab.agentId || '',
+      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+    }, null, 2);
   }
 
   // deserializeTab validates/normalizes an imported chat export -- tolerant of a hand-edited/
@@ -1022,7 +1073,8 @@
       }));
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
     const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id : '';
-    return { title: title, history: history, agentId: agentId };
+    const thinking = typeof parsed.thinking === 'boolean' ? parsed.thinking : null;
+    return { title: title, history: history, agentId: agentId, thinking: thinking, sampling: sanitizeSampling(parsed.sampling) };
   }
 
   // exportActiveTab downloads the active tab as JSON via a throwaway <a download> link -- the
@@ -1042,7 +1094,10 @@
 
   function importTabFromJSON(jsonText) {
     const parsedTab = deserializeTab(jsonText);
-    const tab = makeTab({ title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId });
+    const tab = makeTab({
+      title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId,
+      thinking: parsedTab.thinking, sampling: parsedTab.sampling,
+    });
     tabs.push(tab);
     activeTabId = tab.id;
     renderTabs();
@@ -1261,6 +1316,8 @@
           agentId: c.agent_id || '',
           persisted: true,
           chatId: c.id,
+          thinking: typeof c.thinking === 'boolean' ? c.thinking : null,
+          sampling: sanitizeSampling(c.sampling),
         }));
       }
       activeTabId = tabs[0].id;
@@ -1313,55 +1370,698 @@
     return friendly || 'Chat failed: ' + body.trim();
   }
 
-  // sendChatMessage appends the user's turn, renders it, then POSTs full history to /chat --
-  // mirrors runSearch's ok/non-ok/network-failure pattern. web_search is read fresh each call,
-  // so toggling it mid-conversation only affects the current question. tab is captured once up
-  // front (not re-read after the await), so a late reply updates the RIGHT tab's history, but
-  // only touches the visible DOM if that tab is still on screen -- a slow background answer can
-  // never clobber whatever's currently shown.
-  async function sendChatMessage(content) {
+  // --- Per-chat options: thinking switch + sampling overrides --------------------------------
+  // chatModelOptions mirrors GET /chat/options for the ACTIVE model (never named): whether it has
+  // a thinking switch (and its default) and the sampling defaults/ranges/ceiling. null means "not
+  // loaded or not available" -- the Thinking toggle and Sampling panel stay hidden then, but a
+  // tab's own stored choices are NOT dropped (only a successful answer that says the model does
+  // not support something drops it, see applyChatOptions).
+  let chatModelOptions = null;
+  const SAMPLING_KEYS = ['temperature', 'top_p', 'top_k', 'max_tokens'];
+  // Mirrors domain.ChatTemperatureMax/ChatTopPMax/... -- only used until /chat/options supplies
+  // the authoritative ranges (and when importing a file with no options loaded yet).
+  const SAMPLING_FALLBACK_RANGES = {
+    temperature: { min: 0, max: 2 },
+    top_p: { min_exclusive: 0, max: 1 },
+    top_k: { min: 0 },
+    max_tokens: { min: 1 },
+  };
+  const SAMPLING_INTEGER_KEYS = { top_k: true, max_tokens: true };
+  const SAMPLING_LABELS = { temperature: 'Temperature', top_p: 'Top P', top_k: 'Top K', max_tokens: 'Max tokens' };
+
+  function samplingRange(key) {
+    const r = chatModelOptions?.sampling?.ranges?.[key];
+    return r && typeof r === 'object' ? r : SAMPLING_FALLBACK_RANGES[key];
+  }
+
+  // samplingFieldError returns '' for an acceptable value of one sampling key, else a message --
+  // the same rules as domain.ChatSampling.Validate (the server re-checks and answers 400).
+  // withCeiling additionally enforces the model's max_tokens ceiling from /chat/options.
+  function samplingFieldError(key, value, withCeiling) {
+    const label = SAMPLING_LABELS[key];
+    const r = samplingRange(key);
+    if (typeof value !== 'number' || !Number.isFinite(value)) return label + ' must be a number.';
+    if (SAMPLING_INTEGER_KEYS[key] && !Number.isInteger(value)) return label + ' must be a whole number.';
+    if (typeof r.min === 'number' && value < r.min) return label + ' must be at least ' + r.min + '.';
+    if (typeof r.min_exclusive === 'number' && value <= r.min_exclusive) return label + ' must be above ' + r.min_exclusive + '.';
+    if (typeof r.max === 'number' && value > r.max) return label + ' must be at most ' + r.max + '.';
+    const ceiling = chatModelOptions?.sampling?.ceiling;
+    if (withCeiling && key === 'max_tokens' && typeof ceiling === 'number' && value > ceiling) {
+      return label + ' must be at most ' + ceiling + ' (the model\u2019s limit).';
+    }
+    return '';
+  }
+
+  // sanitizeSampling keeps only well-typed, in-range values of the four known keys -- used for
+  // data from outside this page (an imported file, a stored chat).
+  function sanitizeSampling(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const key of SAMPLING_KEYS) {
+      if (typeof raw[key] === 'number' && samplingFieldError(key, raw[key], false) === '') out[key] = raw[key];
+    }
+    return out;
+  }
+
+  function hasSampling(sampling) {
+    return Object.keys(sampling || {}).length > 0;
+  }
+
+  // normalizeChatOptions turns a /chat/options body into the shape this file uses; null when the
+  // body is not an object at all. Anything missing/mistyped counts as "not supported / no default".
+  function normalizeChatOptions(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const t = raw.thinking && typeof raw.thinking === 'object' ? raw.thinking : {};
+    const s = raw.sampling && typeof raw.sampling === 'object' ? raw.sampling : {};
+    const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    return {
+      thinking: { supported: t.supported === true, default: t.supported === true && t.default === true },
+      sampling: {
+        temperature: num(s.temperature), top_p: num(s.top_p), top_k: num(s.top_k), max_tokens: num(s.max_tokens),
+        ceiling: num(s.max_tokens_ceiling),
+        ranges: s.ranges && typeof s.ranges === 'object' ? s.ranges : {},
+      },
+    };
+  }
+
+  // loadChatOptions fetches /chat/options (called once signed in and after every finished turn --
+  // an admin may have switched the active model meanwhile). A failure just hides the controls.
+  async function loadChatOptions() {
+    try {
+      const resp = await fetch('/chat/options', { cache: 'no-store' });
+      chatModelOptions = resp.ok ? normalizeChatOptions(await resp.json()) : null;
+    } catch (err) {
+      chatModelOptions = null;
+    }
+    applyChatOptions();
+  }
+
+  // settingsSyncTimers debounces the pinned-chat resync after a thinking/sampling edit -- keyed
+  // by tab id rather than stored on the tab, so a tab stays plain JSON-able data.
+  const settingsSyncTimers = new Map();
+  function scheduleSettingsSync(tab) {
+    if (!tab.persisted || !tab.chatId) return;
+    clearTimeout(settingsSyncTimers.get(tab.id));
+    settingsSyncTimers.set(tab.id, setTimeout(() => {
+      settingsSyncTimers.delete(tab.id);
+      void resyncPersistedChat(tab);
+    }, chatJobConfig.settingsSyncMs));
+  }
+
+  function renderThinkingControl() {
     const tab = activeTab();
-    tab.history.push({ role: 'user', content });
-    if (tab.history.length === 1) tab.title = deriveTabTitle(content);
-    renderChatMessage('user', content);
-    renderTabs();
-    chatStatus.textContent = 'Thinking…';
+    if (!tab) return;
+    chatThinking.checked = tab.thinking !== null ? tab.thinking : !!chatModelOptions?.thinking.default;
+  }
+
+  function renderSamplingInputs() {
+    const tab = activeTab();
+    if (!tab) return;
+    for (const key of SAMPLING_KEYS) {
+      chatSamplingInputs[key].value = tab.sampling[key] === undefined ? '' : String(tab.sampling[key]);
+    }
+    chatSamplingError.textContent = '';
+  }
+
+  // applyChatOptions reflects chatModelOptions in the UI and reconciles every tab with it: a
+  // model without the thinking switch drops each tab's explicit choice, and a max_tokens above the
+  // model's ceiling is clamped down (pinned tabs are resynced so the stored copy follows).
+  function applyChatOptions() {
+    const o = chatModelOptions;
+    chatThinkingGroup.hidden = !o?.thinking.supported;
+    chatSamplingPanel.hidden = !o;
+    if (o) {
+      for (const tab of tabs) {
+        let changed = false;
+        if (!o.thinking.supported && tab.thinking !== null) {
+          tab.thinking = null;
+          changed = true;
+        }
+        if (o.sampling.ceiling !== null && tab.sampling.max_tokens > o.sampling.ceiling) {
+          tab.sampling = { ...tab.sampling, max_tokens: o.sampling.ceiling };
+          if (tab.id === activeTabId) chatSamplingInputs.max_tokens.value = String(o.sampling.ceiling);
+          changed = true;
+        }
+        if (changed) scheduleSettingsSync(tab);
+      }
+    }
+    for (const key of SAMPLING_KEYS) {
+      const def = o?.sampling[key];
+      chatSamplingInputs[key].placeholder = typeof def === 'number' ? String(def) : 'model default';
+    }
+    const ceiling = o?.sampling.ceiling;
+    chatMaxTokensHint.textContent = '1 or more (whole number). Longest answer the model may write' +
+      (typeof ceiling === 'number' ? '; at most ' + ceiling + ' for this model.' : '.');
+    renderThinkingControl();
+  }
+
+  // validateSamplingInputs reads the four inputs: empty means "follow the model", anything else
+  // must pass samplingFieldError. Returns {sampling, error} -- the first error wins and blocks Send.
+  function validateSamplingInputs() {
+    const sampling = {};
+    for (const key of SAMPLING_KEYS) {
+      const raw = chatSamplingInputs[key].value.trim();
+      if (raw === '') continue;
+      const value = Number(raw);
+      const error = samplingFieldError(key, value, true);
+      if (error) return { sampling: {}, error };
+      sampling[key] = value;
+    }
+    return { sampling, error: '' };
+  }
+
+  function onSamplingInput() {
+    const tab = activeTab();
+    const result = validateSamplingInputs();
+    chatSamplingError.textContent = result.error;
+    if (result.error) return;
+    tab.sampling = result.sampling;
+    scheduleSettingsSync(tab);
+  }
+
+  for (const key of SAMPLING_KEYS) chatSamplingInputs[key].addEventListener('input', onSamplingInput);
+  chatSamplingReset.addEventListener('click', () => {
+    const tab = activeTab();
+    tab.sampling = {};
+    renderSamplingInputs();
+    scheduleSettingsSync(tab);
+  });
+  chatThinking.addEventListener('change', () => {
+    const tab = activeTab();
+    tab.thinking = chatThinking.checked;
+    scheduleSettingsSync(tab);
+  });
+
+  // buildChatRequestBody is the POST /chat body for tab's current state. thinking goes out only
+  // as an explicit choice for a model that has the switch; sampling only with the keys set.
+  function buildChatRequestBody(tab, requestId) {
+    const body = {
+      messages: toWireHistory(tab.history), web_search: chatWebSearch.checked, agent_id: tab.agentId || '',
+      // chat_id, only for a pinned tab -- scopes this turn's file-access token to this chat, so the
+      // file-operations MCP server only sees this chat's files, and tells the server which saved
+      // chat to keep up to date while the turn runs.
+      chat_id: tab.persisted ? (tab.chatId || '') : '',
+    };
+    if (requestId) body.request_id = requestId;
+    if (tab.thinking !== null && chatModelOptions?.thinking.supported) body.thinking = tab.thinking;
+    if (hasSampling(tab.sampling)) body.sampling = { ...tab.sampling };
+    return body;
+  }
+
+  // --- Chat turns as server-side jobs ---------------------------------------------------------
+  // POST /chat only validates and starts a job (202 {job_id}); the answer is fetched by polling
+  // GET /chat/jobs/{id}. The turn itself runs server-side regardless of this page, so a phone that
+  // drops the connection, locks its screen or reloads loses nothing: polling resumes and renders
+  // the answer. Jobs live in the cmd/search process's memory (lost on a restart -> 404).
+  //
+  // Per tab: tab.job = {id, startedAt, base, phase, failures, firstFailureAt, wake, ticker,
+  // stopped}. phase: 'posting' (POST in flight / retrying) -> 'polling' -> job cleared (finished,
+  // stopped, or given up -- a given-up job stays in localStorage so a reload or `online` resumes).
+  // base is tab.history.length once the user's message is in: the answer belongs at that index.
+  // Tunables live in one mutable object so tests can zero the delays.
+  const chatJobConfig = {
+    firstPollMs: 500, pollMs: 1500, backoffMaxMs: 15000, giveUpAfterMs: 120000,
+    postRetries: 3, postRetryBaseMs: 1000, postTimeoutMs: 20000, preSendResyncMs: 5000,
+    elapsedTickMs: 1000, settingsSyncMs: 600,
+    // A stored job older than this is dropped unseen: the server keeps a job for at most
+    // chatJobMaxRuntime (10 min) + chatJobTTL (30 min) after it started.
+    storedJobMaxAgeMs: 45 * 60 * 1000,
+  };
+  const CHAT_JOBS_STORAGE_KEY = 'se-chat-jobs';
+  const CHAT_JOB_SNAPSHOT_MAX_CHARS = 200000;
+  const SIGN_IN_MESSAGE = 'Your session has expired. Sign in again to continue.';
+  const JOB_LOST_MESSAGE = 'The server no longer has this request (it may have restarted). ' +
+    'If this chat is pinned your message is saved; resend it if no answer appears after a reload.';
+  const GAVE_UP_MESSAGE = 'Lost contact with the server. Your answer may still arrive: reload this page to check.';
+
+  function readStoredChatJobs() {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(CHAT_JOBS_STORAGE_KEY) || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (err) {
+      return {};
+    }
+  }
+
+  function writeStoredChatJobs(map) {
+    try {
+      if (Object.keys(map).length === 0) {
+        window.localStorage.removeItem(CHAT_JOBS_STORAGE_KEY);
+      } else {
+        window.localStorage.setItem(CHAT_JOBS_STORAGE_KEY, JSON.stringify(map));
+      }
+    } catch (err) {
+      // Best-effort -- a reload just won't resume the job in that case.
+    }
+  }
+
+  // rememberChatJob records a running job so a reload can resume it. An unpinned tab has no
+  // server-side copy of its history, so (size permitting) a snapshot is kept to rebuild the tab.
+  function rememberChatJob(tab, job) {
+    const entry = { chatId: tab.persisted ? tab.chatId : null, title: tab.title, startedAt: job.startedAt, base: job.base };
+    if (!entry.chatId) {
+      const snapshot = toWireHistory(tab.history);
+      if (JSON.stringify(snapshot).length <= CHAT_JOB_SNAPSHOT_MAX_CHARS) entry.snapshot = snapshot;
+    }
+    const map = readStoredChatJobs();
+    map[job.id] = entry;
+    writeStoredChatJobs(map);
+  }
+
+  function forgetChatJob(id) {
+    const map = readStoredChatJobs();
+    if (!(id in map)) return;
+    delete map[id];
+    writeStoredChatJobs(map);
+  }
+
+  // newRequestId mints the idempotency key sent as request_id: reused across POST retries so a
+  // request that reached the server but whose answer was lost never starts a second turn.
+  function newRequestId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    // No Web Crypto at all: the key only has to be unique per request from this page, not secret.
+    requestIdCounter += 1;
+    return 'r' + Date.now().toString(36) + '-' + requestIdCounter.toString(36);
+  }
+  let requestIdCounter = 0;
+
+  function newChatJob(fields) {
+    return {
+      id: null, phase: 'posting', startedAt: Date.now(), base: 0,
+      failures: 0, firstFailureAt: 0, wake: null, ticker: null, stopped: false,
+      ...fields,
+    };
+  }
+
+  // chatJobSleep waits ms, or less: job.wake() (a page that became visible again, a network that
+  // came back) ends the wait early so the next request goes out immediately.
+  function chatJobSleep(job, ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(done, ms);
+      function done() {
+        clearTimeout(timer);
+        job.wake = null;
+        resolve();
+      }
+      job.wake = done;
+    });
+  }
+
+  function formatElapsed(ms) {
+    const total = Math.max(0, Math.floor(ms / 1000));
+    return total < 60 ? total + 's' : Math.floor(total / 60) + 'm ' + (total % 60) + 's';
+  }
+
+  function jobStatusText(job) {
+    if (job.failures > 0) return 'Connection lost, retrying…';
+    return 'Thinking… ' + formatElapsed(Date.now() - job.startedAt);
+  }
+
+  // renderJobStatus shows tab's running-turn status -- only when it is the visible tab.
+  function renderJobStatus(tab) {
+    if (tab.id === activeTabId && tab.job) chatStatus.textContent = jobStatusText(tab.job);
+  }
+
+  // updateJobControls reflects the active tab's job in the compose row: Stop appears once the
+  // server has accepted the turn, and Send is blocked until the turn ends.
+  function updateJobControls() {
+    const job = activeTab()?.job;
+    chatStop.hidden = !(job?.id && job.phase === 'polling');
+    updateChatAvailability();
+  }
+
+  function startJobTicker(tab, job) {
+    if (chatJobConfig.elapsedTickMs > 0) {
+      job.ticker = setInterval(() => renderJobStatus(tab), chatJobConfig.elapsedTickMs);
+    }
+  }
+
+  // endChatJob detaches job from tab: stops its ticker and any pending wait, optionally replacing
+  // the status line (only touching the DOM when tab is the visible one).
+  function endChatJob(tab, job, message) {
+    if (job.ticker) clearInterval(job.ticker);
+    job.ticker = null;
+    job.stopped = true;
+    if (job.wake) job.wake();
+    if (tab.job === job) tab.job = null;
+    if (tab.id === activeTabId) {
+      if (message !== undefined) chatStatus.textContent = message;
+      updateJobControls();
+    }
+  }
+
+  // chatJobErrorMessage renders a finished-with-error job body: the gpu_mode_unavailable shapes
+  // get the same friendly text POST /chat's own 503 does, anything else is shown verbatim.
+  function chatJobErrorMessage(data) {
+    const friendly = data.status_code === 503 ? gpuUnavailableMessage(JSON.stringify(data)) : null;
+    return friendly || 'Chat failed: ' + String(data.error || 'unknown error').trim();
+  }
+
+  // finishChatJobDone adds a finished job's answer to its tab. base says where it belongs: at
+  // history.length === base the answer is simply appended; at base+1 with the same assistant text
+  // the server already saved it into this pinned chat (and the page reloaded since), so only the
+  // UI-only fields are filled in; any other length means the history moved on, so it is left alone.
+  function finishChatJobDone(tab, job, data) {
+    const message = {
+      role: 'assistant', content: typeof data.answer === 'string' ? data.answer : '',
+      context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
+    };
+    const h = tab.history;
+    let appended = false;
+    let patched = false;
+    if (h.length === job.base) {
+      h.push(message);
+      appended = true;
+    } else if (h.length === job.base + 1 && h[h.length - 1].role === 'assistant' && h[h.length - 1].content === message.content) {
+      h[h.length - 1].context_trimmed = message.context_trimmed;
+      h[h.length - 1].tool_results = message.tool_results;
+      patched = true;
+    }
+    tab.tokenUsage = data.token_usage;
+    forgetChatJob(job.id);
+    endChatJob(tab, job);
+    if (appended || patched) void resyncPersistedChat(tab);
+    if (tab.id === activeTabId) {
+      if (appended) {
+        renderChatMessage('assistant', message.content, message.context_trimmed, message.tool_results);
+        renderTokenUsage(tab.tokenUsage);
+      } else {
+        renderActiveTab();
+      }
+      chatStatus.textContent = '';
+    }
+    void loadChatOptions();
+  }
+
+  // notePollFailure records one failed poll (network error, 5xx, unreadable body) and returns the
+  // delay before the next try -- exponential with jitter, capped. A single failure never gives up;
+  // only contact lost for more than giveUpAfterMs does, keeping the job in localStorage.
+  function notePollFailure(tab, job) {
+    const now = Date.now();
+    job.failures++;
+    if (job.failures === 1) job.firstFailureAt = now;
+    if (now - job.firstFailureAt > chatJobConfig.giveUpAfterMs) {
+      endChatJob(tab, job, GAVE_UP_MESSAGE);
+      return null;
+    }
+    renderJobStatus(tab);
+    const delay = chatJobConfig.pollMs * Math.pow(2, job.failures - 1) + Math.random() * chatJobConfig.pollMs * 0.25;
+    return Math.min(delay, chatJobConfig.backoffMaxMs);
+  }
+
+  // pollChatJobOnce makes one GET /chat/jobs/{id}. Returns the delay until the next poll, or null
+  // once the job is over (finished, failed, cancelled, lost) or this page stopped caring.
+  async function pollChatJobOnce(tab, job) {
+    let resp;
+    try {
+      resp = await fetch('/chat/jobs/' + encodeURIComponent(job.id), { cache: 'no-store' });
+    } catch (err) {
+      return job.stopped ? null : notePollFailure(tab, job);
+    }
+    if (job.stopped || tab.job !== job) return null;
+    if (resp.status === 401) {
+      endChatJob(tab, job, SIGN_IN_MESSAGE);
+      return null;
+    }
+    if (resp.status === 404) {
+      forgetChatJob(job.id);
+      endChatJob(tab, job, JOB_LOST_MESSAGE);
+      return null;
+    }
+    let data = null;
+    if (resp.ok) {
+      try {
+        data = await resp.json();
+      } catch (err) {
+        data = null;
+      }
+    }
+    if (job.stopped || tab.job !== job) return null;
+    if (!data || !['running', 'done', 'error', 'cancelled'].includes(data.status)) return notePollFailure(tab, job);
+    job.failures = 0;
+    job.firstFailureAt = 0;
+    if (data.status === 'running') {
+      renderJobStatus(tab);
+      return chatJobConfig.pollMs;
+    }
+    if (data.status === 'done') {
+      finishChatJobDone(tab, job, data);
+      return null;
+    }
+    forgetChatJob(job.id);
+    endChatJob(tab, job, data.status === 'error' ? chatJobErrorMessage(data) : 'Stopped.');
+    return null;
+  }
+
+  // pollChatJob polls tab.job until it ends -- one sequential loop per job, so a slow response
+  // never overlaps the next poll. It resolves when the job is over.
+  async function pollChatJob(tab) {
+    const job = tab.job;
+    if (!job?.id) return;
+    job.phase = 'polling';
+    updateJobControls();
+    let delay = chatJobConfig.firstPollMs;
+    while (tab.job === job && !job.stopped) {
+      await chatJobSleep(job, delay);
+      if (tab.job !== job || job.stopped) return;
+      delay = await pollChatJobOnce(tab, job);
+      if (delay === null) return;
+    }
+  }
+
+  // stopChatJob cancels tab's running turn (DELETE /chat/jobs/{id}). The user's message stays. A
+  // job that had already finished answers with its own status instead of "cancelled" -- then the
+  // poll loop is woken to fetch the real result.
+  async function stopChatJob(tab) {
+    const job = tab?.job;
+    if (!job?.id || job.phase !== 'polling') return;
+    let status = '';
+    try {
+      const resp = await fetch('/chat/jobs/' + encodeURIComponent(job.id), { method: 'DELETE' });
+      if (!resp.ok) {
+        const text = await resp.text();
+        if (tab.id === activeTabId) chatStatus.textContent = 'Could not stop: ' + text.trim();
+        return;
+      }
+      status = (await resp.json()).status;
+    } catch (err) {
+      if (tab.id === activeTabId) chatStatus.textContent = 'Could not stop: could not reach the server.';
+      return;
+    }
+    if (status !== 'cancelled') {
+      if (job.wake) job.wake();
+      return;
+    }
+    forgetChatJob(job.id);
+    endChatJob(tab, job, 'Stopped.');
+  }
+
+  // resyncBeforeSend pushes a pinned tab (user message included) to its saved copy BEFORE the
+  // turn starts, as belt and braces next to the server's own save at job start. Bounded, so a
+  // hung request cannot hold the turn back.
+  async function resyncBeforeSend(tab) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), chatJobConfig.preSendResyncMs) : null;
+    try {
+      await resyncPersistedChat(tab, controller ? { signal: controller.signal } : undefined);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // postChatOnce makes one POST /chat. 202/409 answer JSON bodies; any other status is returned
+  // with its text. Throws on a network error, a timeout or an unreadable body -- the caller retries
+  // with the same request_id, which the server de-duplicates.
+  async function postChatOnce(payload) {
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), chatJobConfig.postTimeoutMs) : null;
     try {
       const resp = await fetch('/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: toWireHistory(tab.history), web_search: chatWebSearch.checked, agent_id: tab.agentId || '',
-          // chat_id, only for a pinned tab -- scopes this turn's file-access token to this chat,
-          // so the file-operations MCP server only sees this chat's files.
-          chat_id: tab.persisted ? (tab.chatId || '') : '',
-        }),
+        body: payload,
+        signal: controller ? controller.signal : undefined,
       });
-      if (!resp.ok) {
-        const msg = await resp.text();
-        if (tab.id === activeTabId) chatStatus.textContent = chatFailureMessage(resp.status, msg);
-        return;
-      }
-      const data = await resp.json();
-      tab.history.push({
-        role: 'assistant', content: data.answer,
-        context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
-      });
-      tab.tokenUsage = data.token_usage;
-      void resyncPersistedChat(tab);
-      if (tab.id === activeTabId) {
-        renderChatMessage('assistant', data.answer, data.context_trimmed, data.tool_results || []);
-        renderTokenUsage(tab.tokenUsage);
-        chatStatus.textContent = '';
-      }
-    } catch (err) {
-      // A network-level failure has no server response text to include, unlike the !resp.ok
-      // branch -- a generic message is all there is for the user, but log the real error for
-      // anyone debugging from the console.
-      console.error('chat request failed:', err);
-      if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: could not reach the server.';
+      if (resp.ok || resp.status === 409) return { status: resp.status, ok: resp.ok, data: await resp.json() };
+      return { status: resp.status, ok: false, text: await resp.text() };
+    } finally {
+      clearTimeout(timer);
     }
   }
+
+  // postChatTurn POSTs the turn, retrying network failures (same request_id) with backoff. Returns
+  // the accepted job id, or null after having reported why there is none.
+  async function postChatTurn(tab, job, body, content) {
+    const payload = JSON.stringify(body);
+    for (let attempt = 0; ; attempt++) {
+      let result;
+      try {
+        result = await postChatOnce(payload);
+      } catch (err) {
+        if (job.stopped || tab.job !== job) return null;
+        if (attempt >= chatJobConfig.postRetries) {
+          // Nothing was created, or the retries could not tell -- a network-level failure has no
+          // server text, so a generic message is all there is; log the real error for debugging.
+          console.error('chat request failed:', err);
+          endChatJob(tab, job, 'Chat failed: could not reach the server.');
+          return null;
+        }
+        job.failures++;
+        renderJobStatus(tab);
+        await chatJobSleep(job, Math.min(chatJobConfig.postRetryBaseMs * Math.pow(2, attempt), chatJobConfig.backoffMaxMs));
+        if (job.stopped || tab.job !== job) return null;
+        continue;
+      }
+      job.failures = 0;
+      if (result.status === 401) {
+        endChatJob(tab, job, SIGN_IN_MESSAGE);
+        return null;
+      }
+      if (result.status === 409 && result.data?.error === 'chat_busy' && typeof result.data.job_id === 'string') {
+        // This chat already has a running turn (another tab/device, or one resumed after a reload):
+        // this attempt was not accepted, so its message goes back to the input and the page just
+        // waits for the turn that is running.
+        const h = tab.history;
+        if (h.length === job.base && h[h.length - 1]?.role === 'user' && h[h.length - 1].content === content) {
+          h.pop();
+          job.base = h.length;
+          if (tab.id === activeTabId) {
+            renderActiveTab();
+            if (!chatInput.value) chatInput.value = content;
+          }
+        }
+        return result.data.job_id;
+      }
+      if (!result.ok) {
+        endChatJob(tab, job, chatFailureMessage(result.status, result.text));
+        return null;
+      }
+      if (typeof result.data?.job_id !== 'string' || !result.data.job_id) {
+        endChatJob(tab, job, 'Chat failed: unexpected response from the server.');
+        return null;
+      }
+      return result.data.job_id;
+    }
+  }
+
+  // sendChatMessage appends the user's turn, renders it, then starts it server-side with the full
+  // history and polls until it finishes (the returned promise resolves when the turn is over).
+  // web_search is read fresh each call, so toggling it mid-conversation only affects the current
+  // question. tab is captured once up front, so a late reply updates the RIGHT tab's history, but
+  // only touches the visible DOM if that tab is still on screen -- a slow background answer can
+  // never clobber whatever's currently shown.
+  async function sendChatMessage(content) {
+    const tab = activeTab();
+    if (tab.job) return;
+    tab.history.push({ role: 'user', content });
+    if (tab.history.length === 1) tab.title = deriveTabTitle(content);
+    renderChatMessage('user', content);
+    renderTabs();
+    const job = newChatJob({ base: tab.history.length });
+    tab.job = job;
+    startJobTicker(tab, job);
+    renderJobStatus(tab);
+    updateJobControls();
+    if (tab.persisted && tab.chatId) await resyncBeforeSend(tab);
+    if (job.stopped || tab.job !== job) return;
+    const jobID = await postChatTurn(tab, job, buildChatRequestBody(tab, newRequestId()), content);
+    if (!jobID || job.stopped || tab.job !== job) return;
+    job.id = jobID;
+    job.phase = 'polling';
+    rememberChatJob(tab, job);
+    await pollChatJob(tab);
+  }
+
+  // attachChatJob starts polling an already-running job (found after a reload) for tab.
+  function attachChatJob(tab, id, startedAt, base) {
+    const job = newChatJob({ id, startedAt, base, phase: 'polling' });
+    tab.job = job;
+    startJobTicker(tab, job);
+    renderJobStatus(tab);
+    return pollChatJob(tab);
+  }
+
+  // resumeChatJobs re-attaches to turns still running (or finished) server-side after a page
+  // reload or a given-up poll: first the server's own list of this user's running jobs, matched to
+  // pinned tabs by chat_id; then whatever localStorage remembers that is not covered -- a pinned
+  // tab's job by id, an unpinned tab's job by rebuilding a "(recovered)" tab from the stored
+  // snapshot. Entries the server no longer lists, or older than the server keeps jobs, are dropped.
+  // Resolves when every resumed job is over.
+  let resumingChatJobs = false;
+  async function resumeChatJobs() {
+    if (resumingChatJobs) return;
+    resumingChatJobs = true;
+    const polls = [];
+    try {
+      let serverJobs = null;
+      try {
+        const resp = await fetch('/chat/jobs', { cache: 'no-store' });
+        if (resp.ok) {
+          const list = await resp.json();
+          if (Array.isArray(list)) serverJobs = list;
+        }
+      } catch (err) {
+        serverJobs = null;
+      }
+      const attached = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));
+      for (const j of serverJobs || []) {
+        if (j?.status !== 'running' || !j.chat_id || attached.has(j.job_id)) continue;
+        const tab = tabs.find((t) => t.persisted && t.chatId === j.chat_id && !t.job);
+        if (!tab) continue;
+        attached.add(j.job_id);
+        const started = Date.parse(j.started_at);
+        polls.push(attachChatJob(tab, j.job_id, Number.isNaN(started) ? Date.now() : started, tab.history.length));
+      }
+      for (const [id, entry] of Object.entries(readStoredChatJobs())) {
+        if (attached.has(id)) continue;
+        const fresh = entry && typeof entry === 'object' && Date.now() - entry.startedAt <= chatJobConfig.storedJobMaxAgeMs;
+        if (!fresh || (serverJobs && !serverJobs.some((j) => j?.job_id === id))) {
+          forgetChatJob(id);
+          continue;
+        }
+        let tab = entry.chatId ? tabs.find((t) => t.persisted && t.chatId === entry.chatId) : null;
+        if (tab?.job) continue;
+        if (!tab) {
+          const snapshot = Array.isArray(entry.snapshot) ? entry.snapshot.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') : [];
+          if (entry.chatId || snapshot.length === 0) {
+            forgetChatJob(id);
+            continue;
+          }
+          tab = makeTab({
+            title: (typeof entry.title === 'string' && entry.title ? entry.title : 'Chat') + ' (recovered)',
+            history: snapshot.map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [] })),
+          });
+          tabs.push(tab);
+          renderTabs();
+        }
+        attached.add(id);
+        polls.push(attachChatJob(tab, id, entry.startedAt, Number.isInteger(entry.base) ? entry.base : tab.history.length));
+      }
+    } finally {
+      resumingChatJobs = false;
+    }
+    await Promise.all(polls);
+  }
+
+  // wakeChatJobs makes every waiting poll go out now (phone timers freeze in the background and
+  // the network may just have come back), and re-attaches jobs a poll gave up on.
+  function wakeChatJobs() {
+    for (const tab of tabs) {
+      if (tab.job?.wake) tab.job.wake();
+    }
+    const live = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));
+    if (signedIn && Object.keys(readStoredChatJobs()).some((id) => !live.has(id))) void resumeChatJobs();
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') wakeChatJobs();
+  });
+  window.addEventListener('online', wakeChatJobs);
+  chatStop.addEventListener('click', () => { void stopChatJob(activeTab()); });
 
   // --- GPU mode (Vision) --------------------------------------------------
   // visionEnabled is set once loadVisionMode()'s first GET /vision/api/mode
@@ -1393,7 +2093,7 @@
   // sees why before wasting a submit.
   function updateChatAvailability() {
     const blocked = visionEnabled && visionStatus && visionStatus.mode !== 'chat';
-    chatSend.disabled = !!blocked;
+    chatSend.disabled = !!blocked || !!activeTab()?.job;
     chatInput.disabled = !!blocked;
     if (blocked) {
       chatStatus.textContent = visionStatus.in_progress
@@ -1792,6 +2492,17 @@
       chatStatus.textContent = 'Type something to ask.';
       return;
     }
+    if (activeTab().job) {
+      chatStatus.textContent = 'Wait for the current answer, or stop it first.';
+      return;
+    }
+    const sampling = validateSamplingInputs();
+    if (sampling.error) {
+      chatSamplingError.textContent = sampling.error;
+      chatSamplingPanel.open = true;
+      chatStatus.textContent = 'Fix the sampling settings first.';
+      return;
+    }
     chatInput.value = '';
     void sendChatMessage(content);
   });
@@ -1839,7 +2550,11 @@
         accountLink.hidden = false;
         visionComfyLink.hidden = false;
         signedIn = true;
-        void loadPersistedChats();
+        void (async () => {
+          await loadPersistedChats();
+          await resumeChatJobs();
+        })();
+        void loadChatOptions();
         void loadVisionMode();
       }
     } catch (err) {
@@ -1880,5 +2595,8 @@
       stopVisionPolling,
       updateVisionGenerateAvailability, requestGenerate, pollVisionResult, stopVisionGeneratePolling,
       storeVisionGenerateJobID, resumeVisionGenerateJob,
+      loadChatOptions, applyChatOptions, pollChatJob, stopChatJob, resumeChatJobs, chatJobConfig,
+      validateSamplingInputs, buildChatRequestBody, normalizeChatOptions, sanitizeSampling,
+      samplingFieldError, wakeChatJobs, formatElapsed,
     };
   }

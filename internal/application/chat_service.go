@@ -141,6 +141,16 @@ type ChatOptions struct {
 	// resolved and used). Sub-runs set it: the parent turn already passed
 	// both, and re-running them per sub-run would only add GPU-host reads.
 	SkipModelEnsure bool
+	// Thinking is this chat's own thinking-toggle request. It only matters
+	// when the active model supports the switch (see domain.ChatThinking):
+	// nil then follows the model's default, and for an unsupported model
+	// the value is silently ignored.
+	Thinking *bool
+	// Sampling holds this chat's own sampling overrides; unset fields follow
+	// the active model's values, and MaxOutputTokens is clamped to the
+	// model's configured value when it sets one (see ChatSampling.Override).
+	// Sub-agent runs leave it zero: they use the model's defaults.
+	Sampling domain.ChatSampling
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -164,7 +174,9 @@ type ChatResult struct {
 // GlobalPromptTokens/UserPromptTokens/ToolPromptTokens come directly from
 // the pieces assembled into `leading`. HistoryTokens is measured after
 // trimToBudget, so it reflects what was actually sent. MaxContextTokens
-// echoes endpoint.MaxContextTokens (0 = unbounded).
+// echoes the active model's own budget (ChatModel.MaxContextTokens, or the
+// endpoint's for the Default entry; 0 = unbounded). GlobalPromptTokens
+// includes the active model's SystemPromptAddition.
 type TokenUsage struct {
 	GlobalPromptTokens int
 	// UserPromptTokens is this turn's UserCustomPrompt contribution --
@@ -195,10 +207,15 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		return ChatResult{}, ports.ErrChatEndpointNotConfigured
 	}
 
-	rec, err := s.applyActiveModel(ctx, &endpoint)
+	rec, eff, err := s.applyActiveModel(ctx, &endpoint)
 	if err != nil {
 		return ChatResult{}, err
 	}
+	// Per-turn thinking/sampling are set on the endpoint copy, so they apply
+	// to every Complete call of the turn: tool rounds, forced final and the
+	// leaked-tool-call retry.
+	endpoint.EnableThinking = eff.Settings.Thinking.Effective(opts.Thinking)
+	endpoint.Sampling = eff.Settings.Sampling.Override(opts.Sampling)
 	// Self-heal: if the GPU host's backend serves something other than the
 	// active model, EnsureChatModel starts a reload and reports it as
 	// ErrChatModelSwitching. A fresh switch marker means an admin-owned
@@ -303,17 +320,25 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	messages := history
 
 	// Leading system messages, in order: (1) the endpoint's persistent
-	// system prompt; (2) opts.UserCustomPrompt; (3) the active agent's own
-	// SystemPrompt (its Description is never sent); (4) each active
-	// server's own Prompt, as its own separate message, so it reaches the
-	// model before the first completion call. Built as one ordered slice
-	// so trimToBudget has a single well-defined leading run to keep intact.
-	tokenUsage := TokenUsage{MaxContextTokens: endpoint.MaxContextTokens}
+	// system prompt; (2) the active model's SystemPromptAddition (when not
+	// blank); (3) the sub-agent prompt; (4) opts.UserCustomPrompt; (5) the
+	// active agent's own SystemPrompt (its Description is never sent); (6)
+	// each active server's own Prompt, as its own separate message, so it
+	// reaches the model before the first completion call. Built as one
+	// ordered slice so trimToBudget has a single well-defined leading run
+	// to keep intact. endpoint already carries the active model's own
+	// MaxContextTokens (see applyActiveModel).
+	tokenUsage := TokenUsage{MaxContextTokens: eff.Settings.MaxContextTokens}
 	var leading []domain.ChatMessage
 	if endpoint.SystemPrompt != "" {
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: endpoint.SystemPrompt}
 		leading = append(leading, msg)
 		tokenUsage.GlobalPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	if strings.TrimSpace(eff.Settings.SystemPromptAddition) != "" {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: eff.Settings.SystemPromptAddition}
+		leading = append(leading, msg)
+		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
 	}
 	if opts.SubAgent {
 		leading = append(leading, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: subAgentSystemPrompt})
@@ -343,9 +368,9 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	}
 
 	contextTrimmed := false
-	if endpoint.MaxContextTokens > 0 {
+	if eff.Settings.MaxContextTokens > 0 {
 		before := len(messages)
-		messages = trimToBudget(messages, endpoint.MaxContextTokens)
+		messages = trimToBudget(messages, eff.Settings.MaxContextTokens)
 		contextTrimmed = len(messages) < before
 	}
 	// messages[len(leading):] is the post-trim history sent this turn --
@@ -386,6 +411,12 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		assistantMsg = nextMsg
 		currentMessages = updatedFollowUp
 	}
+	// A cancelled/expired turn must not return a partial "success": the
+	// follow-up error above is best-effort (break), and would otherwise let
+	// a cancel look like a finished answer.
+	if err := ctx.Err(); err != nil {
+		return ChatResult{}, err
+	}
 
 	answer := trimAnswer(assistantMsg.Content)
 
@@ -418,10 +449,55 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		})
 		if finalMsg, err := s.completer.Complete(ctx, endpoint, forceFinal, nil); err == nil {
 			answer = trimAnswer(finalMsg.Content)
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			return ChatResult{}, ctxErr
 		}
 	}
 
 	return ChatResult{Answer: answer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, TokenUsage: tokenUsage}, nil
+}
+
+// Preflight reports, without any network call to the GPU host or the chat
+// backend, whether a turn could start right now: ErrChatEndpointNotConfigured
+// when the endpoint is missing or disabled, ErrChatModelSwitching while an
+// admin-owned model switch is in progress. Same error identities as Chat, so
+// restapi's mapping is shared. It deliberately does NOT call
+// EnsureChatModel: that may reload the backend and belongs in the turn itself.
+func (s *ChatService) Preflight(ctx context.Context) error {
+	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
+	if err != nil {
+		return err
+	}
+	if !endpoint.Enabled {
+		return ports.ErrChatEndpointNotConfigured
+	}
+	rec, _, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return err
+	}
+	if s.ensurer != nil && rec.Switching(s.clock()) {
+		return ports.ErrChatModelSwitching
+	}
+	return nil
+}
+
+// ModelSettings returns the settings of the model that would serve a turn
+// right now (the Default entry or the active row, resolved exactly as Chat
+// does) -- backs GET /chat/options. ErrChatEndpointNotConfigured when the
+// endpoint is missing or disabled.
+func (s *ChatService) ModelSettings(ctx context.Context) (domain.ChatModelSettings, error) {
+	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
+	if err != nil {
+		return domain.ChatModelSettings{}, err
+	}
+	if !endpoint.Enabled {
+		return domain.ChatModelSettings{}, ports.ErrChatEndpointNotConfigured
+	}
+	_, eff, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return domain.ChatModelSettings{}, err
+	}
+	return eff.Settings, nil
 }
 
 // trimAnswer drops the blank lines reasoning-parsed models (vLLM
@@ -503,37 +579,38 @@ func (s *ChatService) clock() time.Time {
 	return time.Now()
 }
 
-// applyActiveModel reads the admin-activated chat model and, when it is not
-// the endpoint default, sets endpoint.Model to its upstream id (endpoint is a
-// struct copy, so this covers every Complete call in the turn: tool rounds,
-// forced final, leaked-tool-call retry). A stale, disabled or deleted id
-// falls back to the endpoint's own model. MaxContextTokens is deliberately
-// left as-is: it was detected for the default model, and 0 would mean "no
-// trimming", the less safe choice. A store error is returned, never swallowed
-// into the default, so a DB blip can't make the self-heal reload the backend.
-func (s *ChatService) applyActiveModel(ctx context.Context, endpoint *domain.ChatEndpoint) (domain.ActiveChatModel, error) {
-	if s.activeModel == nil {
-		return domain.ActiveChatModel{}, nil
-	}
-	rec, err := s.activeModel.GetActiveChatModel(ctx)
-	if err != nil {
-		return domain.ActiveChatModel{}, fmt.Errorf("reading active chat model: %w", err)
-	}
-	if rec.ModelID == "" {
-		return rec, nil
-	}
-	var models []domain.ChatModel
-	if s.chatModels != nil {
-		if models, err = s.chatModels.ListChatModels(ctx); err != nil {
-			return domain.ActiveChatModel{}, fmt.Errorf("listing chat models: %w", err)
+// applyActiveModel reads the admin-activated chat model, resolves it through
+// domain.ResolveEffectiveChatModel and replaces the model-dependent fields of
+// endpoint (upstream model id, context budget, completion timeout, sampling)
+// with the effective model's own values -- endpoint is a struct copy, so this
+// covers every Complete call in the turn: tool rounds, forced final,
+// leaked-tool-call retry. The Default entry (active id "" or no active-model
+// store) keeps the endpoint's own values; a stale, disabled or deleted id
+// falls back to ALL of them. The returned eff also carries the model's
+// SystemPromptAddition for Chat to inject. A store error is returned, never
+// swallowed into the default, so a DB blip can't make the self-heal reload
+// the backend.
+func (s *ChatService) applyActiveModel(ctx context.Context, endpoint *domain.ChatEndpoint) (domain.ActiveChatModel, domain.EffectiveChatModel, error) {
+	var rec domain.ActiveChatModel
+	if s.activeModel != nil {
+		var err error
+		if rec, err = s.activeModel.GetActiveChatModel(ctx); err != nil {
+			return domain.ActiveChatModel{}, domain.EffectiveChatModel{}, fmt.Errorf("reading active chat model: %w", err)
 		}
 	}
-	upstream, ok := domain.ResolveActiveChatModel(rec.ModelID, models, endpoint.Model)
-	if !ok {
-		log.Printf("chat: active chat model %q is unavailable, using the endpoint default %q", rec.ModelID, upstream)
+	var models []domain.ChatModel
+	if rec.ModelID != "" && s.chatModels != nil {
+		var err error
+		if models, err = s.chatModels.ListChatModels(ctx); err != nil {
+			return domain.ActiveChatModel{}, domain.EffectiveChatModel{}, fmt.Errorf("listing chat models: %w", err)
+		}
 	}
-	endpoint.Model = upstream
-	return rec, nil
+	eff := domain.ResolveEffectiveChatModel(rec.ModelID, models, *endpoint)
+	if !eff.Resolved {
+		log.Printf("chat: active chat model %q is unavailable, using the endpoint default %q", rec.ModelID, eff.Upstream)
+	}
+	*endpoint = endpoint.WithEffective(eff)
+	return rec, eff, nil
 }
 
 // estimateTokens sums messages' char-count-based estimate (see

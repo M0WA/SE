@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,8 +23,8 @@ func TestSeedDefaultChatModels_PopulatesAFreshEmptyDatabase(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []domain.ChatModel{
-		{ID: "qwen3_6_27b_heretic", Name: "Qwen3.6 27B Heretic (llama.cpp)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF", Enabled: true, Position: 10},
-		{ID: "huihui_qwen3_6_27b_u", Name: "Huihui Qwen3.6 27B (vLLM)", Model: "huihui-ai/Huihui-Qwen3.6-27B-abliterated", Enabled: true, Position: 20},
+		{ID: "qwen3_6_27b_heretic", Name: "Qwen3.6 27B Heretic (llama.cpp)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF", Enabled: true, Position: 10, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: false},
+		{ID: "huihui_qwen3_6_27b_u", Name: "Huihui Qwen3.6 27B (vLLM)", Model: "huihui-ai/Huihui-Qwen3.6-27B-abliterated", Enabled: true, Position: 20, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: true},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("expected %d seeded chat models, got %d: %+v", len(want), len(got), got)
@@ -125,6 +126,50 @@ func TestSeedDefaultChatModels_UpstreamIDsMatchGPUControlPackaging(t *testing.T)
 		pair := regexp.QuoteMeta(m.Model + "=" + unit)
 		if !regexp.MustCompile(`(?m)^#\s+GPU_CONTROL_CHAT_MODELS=.*` + pair).MatchString(env) {
 			t.Errorf("gpu-control.env example GPU_CONTROL_CHAT_MODELS lacks %q", m.Model+"="+unit)
+		}
+	}
+}
+
+// TestSeedDefaultChatModels_ContextBudgetMatchesServedContext pins each
+// seeded MaxContextTokens to the context length its gpu-control unit serves
+// (llama.cpp "-c N", vLLM "--max-model-len N") minus the completion reserve.
+func TestSeedDefaultChatModels_ContextBudgetMatchesServedContext(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.SeedDefaultChatModels(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, err := repo.ListChatModels(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := map[string]*regexp.Regexp{
+		"llama-chat.service":       regexp.MustCompile(`\s-c\s+(\d+)\b`),
+		"vllm-chat-huihui.service": regexp.MustCompile(`--max-model-len\s+(\d+)\b`),
+	}
+	unitFor := map[string]string{
+		"qwen3_6_27b_heretic":  "llama-chat.service",
+		"huihui_qwen3_6_27b_u": "vllm-chat-huihui.service",
+	}
+	for _, m := range got {
+		unit := unitFor[m.ID]
+		unitBytes, err := os.ReadFile("../../../packaging/gpu-control/" + unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		match := flag[unit].FindSubmatch(unitBytes)
+		if match == nil {
+			t.Fatalf("%s: no context flag found", unit)
+		}
+		served, err := strconv.Atoi(string(match[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := domain.AutoMaxContextTokens(served); m.MaxContextTokens != want {
+			t.Errorf("%s: seeded MaxContextTokens %d, want %d (served context %d minus reserve)", m.ID, m.MaxContextTokens, want, served)
+		}
+		if m.CompletionTimeoutSeconds != 0 || m.SystemPromptAddition != "" || m.Sampling != (domain.ChatSampling{}) {
+			t.Errorf("%s: only the context budget is seeded, got %+v", m.ID, m)
 		}
 	}
 }

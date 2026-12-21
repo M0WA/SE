@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 
 	"searchengine/internal/domain"
@@ -118,10 +119,22 @@ func capBM25HitIDsForRescore(ids []string, bm25PerDoc map[string][]domain.Postin
 	return out
 }
 
+// errNoSearchableTerms is the 400 text for a non-blank query that parses to
+// nothing searchable (see Search).
+const errNoSearchableTerms = "query has no searchable terms: use words of at least 3 letters or digits (a-z, ä, ö, ü, ß, 0-9). " +
+	"Other scripts (Chinese, Japanese, Korean, Cyrillic, ...) are not indexed, and stopwords or words that are only excluded with - are ignored"
+
 func (s *hybridSearchService) Search(ctx context.Context, query string, opts ports.SearchQuery) ([]domain.HybridResult, error) {
 	parsed := domain.ParseQuery(query)
 	if parsed.Empty() {
-		return nil, errors.New("query must not be empty")
+		if strings.TrimSpace(query) == "" {
+			return nil, errors.New("query must not be empty")
+		}
+		// Not blank, yet nothing left to search for: the tokenizer keeps
+		// only words of 3+ characters from a-z, a/o/u-umlaut, sharp s and
+		// digits, so e.g. Chinese text, one-letter words, stopwords and a
+		// query made only of -exclusions all end up here.
+		return nil, errors.New(errNoSearchableTerms)
 	}
 	topK := opts.TopK
 	if topK <= 0 {

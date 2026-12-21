@@ -549,8 +549,21 @@ func TestHybridSearch_FindsSemanticOnlyMatch(t *testing.T) {
 func TestHybridSearch_EmptyQueryRejected(t *testing.T) {
 	svc := application.NewHybridSearchService(&fakeSQLRepo{}, map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: &fakeEmbedder{}}, domain.NewTuningSettings(0.5, domain.DefaultBM25K1, domain.DefaultBM25B), nil, nil, nil, nil)
 	_, err := svc.Search(context.Background(), "   ", ports.SearchQuery{TopK: 10})
-	if err == nil {
-		t.Error("expected error for empty query")
+	if err == nil || err.Error() != "query must not be empty" {
+		t.Errorf("expected the blank-query error, got %v", err)
+	}
+}
+
+// A non-blank query the tokenizer reduces to nothing (other scripts, short
+// words, stopwords, exclusions only) gets an honest message instead of
+// claiming the query was empty.
+func TestHybridSearch_UnsearchableQueryExplainsWhy(t *testing.T) {
+	svc := application.NewHybridSearchService(&fakeSQLRepo{}, map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: &fakeEmbedder{}}, domain.NewTuningSettings(0.5, domain.DefaultBM25K1, domain.DefaultBM25B), nil, nil, nil, nil)
+	for _, q := range []string{"普通话", "小", "ab", "the", "-hund"} {
+		_, err := svc.Search(context.Background(), q, ports.SearchQuery{TopK: 10})
+		if err == nil || !strings.Contains(err.Error(), "no searchable terms") || !strings.Contains(err.Error(), "not indexed") {
+			t.Errorf("query %q: expected the no-searchable-terms error, got %v", q, err)
+		}
 	}
 }
 

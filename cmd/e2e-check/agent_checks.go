@@ -2,9 +2,10 @@ package main
 
 // Checks for cmd/mcp-agent (ask_agent / ask_agents -- sub-agents), kept in
 // their own file so main.go's already very long check list stays readable.
-// The server row is ensured once in the admin phase (ensureAgentServer),
-// the tool checks run in the regular-user phase, and the row is removed
-// again at the very end of the run if (and only if) this run created it.
+// The server row (seeded by searchengine-admin, see
+// sqlrepo.SeedDefaultMCPServers) is looked up once in the admin phase
+// (ensureAgentServer); the tool checks run in the regular-user phase. The
+// run never creates or deletes MCP server rows itself.
 
 import (
 	"fmt"
@@ -12,27 +13,21 @@ import (
 )
 
 const (
-	agentServerCommand = "/usr/bin/searchengine-mcp-agent"
-	agentServerName    = "e2e-check-mcp-agent"
-	agentToolSingle    = "ask_agent"
-	agentToolBatch     = "ask_agents"
-	skipNoAgentServer  = "mcp-agent server is not configured on this deployment (no row, or its binary is not installed)"
+	agentToolSingle   = "ask_agent"
+	agentToolBatch    = "ask_agents"
+	skipNoAgentServer = "no enabled mcp-agent server row on this deployment (searchengine-admin seeds one at start when /usr/bin/searchengine-mcp-agent is installed)"
 )
 
 // agentServerState is what ensureAgentServer learned, shared by the
 // user-phase checks and the final cleanup.
 type agentServerState struct {
-	ready     bool   // an enabled mcp-agent row exists (pre-existing or created by this run)
-	createdID string // non-empty only when this run created the row
-	skipWhy   string // why not ready, shown by the user-phase checks
+	ready bool // an enabled mcp-agent row exists
 }
 
-// ensureAgentServer runs as admin. A pre-existing enabled, non-gated row
-// pointing at the mcp-agent binary is used as is. Otherwise the binary is
-// probed with the same endpoint the "List tools" button uses (so a host
-// without the binary just skips instead of adding a broken stdio row that
-// every chat turn would then try to spawn), and a scratch row is created
-// only when that probe lists tools.
+// ensureAgentServer runs as admin and records whether an enabled,
+// non-gated stdio row running the mcp-agent binary exists (searchengine-admin
+// seeds one on start when the binary is installed). Without one the
+// user-phase checks skip; nothing is created here.
 func (c *client) ensureAgentServer() error {
 	var servers []mcpServerResponse
 	if _, err := c.getJSON(pathAdminMCPServers, &servers); err != nil {
@@ -44,40 +39,7 @@ func (c *client) ensureAgentServer() error {
 			return nil
 		}
 	}
-	candidate := mcpServerResponse{Name: agentServerName, Transport: "stdio", Command: agentServerCommand, Args: []string{}}
-	if _, err := c.listServerTools(candidate); err != nil {
-		c.agentServer.skipWhy = fmt.Sprintf("%s: %v", skipNoAgentServer, err)
-		return skip(c.agentServer.skipWhy)
-	}
-	var created mcpServerResponse
-	if _, err := c.postJSON(pathAdminMCPServers, map[string]any{
-		"name": agentServerName, "transport": "stdio", "command": agentServerCommand, "args": []string{},
-		"enabled": true, "gated_by_web_search": false,
-	}, &created); err != nil {
-		return err
-	}
-	c.agentServer.ready = true
-	c.agentServer.createdID = created.ID
-	return nil
-}
-
-// removeScratchAgentServer deletes the row ensureAgentServer created, if
-// any, through its own fresh admin session (the shared session is the
-// regular user by now). Failure is reported but never fails the run.
-func (c *client) removeScratchAgentServer(adminUser, adminPassword string) {
-	if c.agentServer.createdID == "" {
-		return
-	}
-	admin, err := c.freshClient()
-	if err == nil {
-		err = admin.checkLogin(adminUser, adminPassword)()
-	}
-	if err == nil {
-		_, err = admin.deleteRequest(pathAdminMCPServers + "/" + c.agentServer.createdID)
-	}
-	if err != nil {
-		fmt.Printf("WARN  could not remove the scratch mcp-agent server row %q (id %s): %v\n", agentServerName, c.agentServer.createdID, err)
-	}
+	return skip(skipNoAgentServer)
 }
 
 // agentToolResults returns every tool_result with the given tool name.
@@ -215,7 +177,7 @@ func (c *client) checkAgentDepthLimit() error {
 }
 
 // ensureAgentServerIfUser wraps ensureAgentServer: the row is only needed
-// by the regular-user phase, so without a test user nothing is created.
+// by the regular-user phase, so without a test user the lookup is skipped.
 func (c *client) ensureAgentServerIfUser(testUser string) func() error {
 	return func() error {
 		if testUser == "" {

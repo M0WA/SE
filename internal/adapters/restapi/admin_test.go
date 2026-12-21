@@ -5451,6 +5451,8 @@ type fakeChatModelProber struct {
 	ok     bool
 	err    error
 	calls  int
+	// lastEndpoint is the endpoint the most recent probe was given.
+	lastEndpoint domain.ChatEndpoint
 }
 
 func (f *fakeChatModelProber) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
@@ -5459,6 +5461,7 @@ func (f *fakeChatModelProber) Complete(ctx context.Context, endpoint domain.Chat
 
 func (f *fakeChatModelProber) ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint) (int, bool, error) {
 	f.calls++
+	f.lastEndpoint = endpoint
 	return f.tokens, f.ok, f.err
 }
 
