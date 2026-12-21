@@ -659,6 +659,73 @@
     return out;
   }
 
+  // normalizeToolResults keeps only well-formed tool-result entries from a stored chat's, an
+  // imported export's or a job result's "tool_results": an object with a non-empty string
+  // tool_name; arguments/output/err become strings ('' when absent or not a string). Anything
+  // else is dropped rather than rendered.
+  function normalizeToolResults(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const t of raw) {
+      if (!t || typeof t.tool_name !== 'string' || t.tool_name === '') continue;
+      out.push({
+        tool_name: t.tool_name,
+        arguments: typeof t.arguments === 'string' ? t.arguments : '',
+        output: typeof t.output === 'string' ? t.output : '',
+        err: typeof t.err === 'string' ? t.err : '',
+      });
+    }
+    return out;
+  }
+
+  // Size limits for the display-only thinking/tool-result extras the page sends to a pinned chat
+  // (PATCH/POST /account/api/chats). They mirror the server's (domain.SanitizeHistoryExtras): the
+  // server enforces them again, the page just never sends more than it keeps.
+  const EXTRAS_LIMITS = {
+    thinkingBlockBytes: 65536 + 128, thinkingBlocks: 20, toolResults: 50, toolFieldBytes: 16384,
+    toolNameBytes: 256, messageBytes: 256 * 1024, historyBytes: 4 * 1024 * 1024,
+  };
+
+  // truncateWithin caps s at maxBytes UTF-8 bytes INCLUDING a visible "... [truncated, N bytes
+  // total]" marker, cut on a character boundary; text within the cap (including already-truncated
+  // text) is returned unchanged, so repeated saves never nest markers.
+  function truncateWithin(s, maxBytes) {
+    const bytes = new TextEncoder().encode(s);
+    if (bytes.length <= maxBytes) return s;
+    const note = '... [truncated, ' + bytes.length + ' bytes total]';
+    let keep = Math.max(0, maxBytes - new TextEncoder().encode(note).length);
+    while (keep > 0 && (bytes[keep] & 0xC0) === 0x80) keep--;
+    return new TextDecoder().decode(bytes.subarray(0, keep)) + note;
+  }
+
+  function extrasBytes(thinking, toolResults) {
+    const enc = new TextEncoder();
+    let n = 0;
+    for (const b of thinking) n += enc.encode(b.text).length;
+    for (const r of toolResults) n += enc.encode(r.tool_name + r.arguments + r.output + r.err).length;
+    return n;
+  }
+
+  // boundedExtras returns an assistant message's display-only extras within EXTRAS_LIMITS, as
+  // {thinking, tool_results}: each text truncated, only the newest entries kept past the count
+  // caps, and the oldest dropped (thinking blocks first, then tool results) past the byte budget.
+  function boundedExtras(m) {
+    let thinking = normalizeThinking(m.thinking).map((b) => ({ round: b.round, text: truncateWithin(b.text, EXTRAS_LIMITS.thinkingBlockBytes) }));
+    let results = normalizeToolResults(m.tool_results).map((r) => ({
+      tool_name: truncateWithin(r.tool_name, EXTRAS_LIMITS.toolNameBytes),
+      arguments: truncateWithin(r.arguments, EXTRAS_LIMITS.toolFieldBytes),
+      output: truncateWithin(r.output, EXTRAS_LIMITS.toolFieldBytes),
+      err: truncateWithin(r.err, EXTRAS_LIMITS.toolFieldBytes),
+    }));
+    thinking = thinking.slice(-EXTRAS_LIMITS.thinkingBlocks);
+    results = results.slice(-EXTRAS_LIMITS.toolResults);
+    while (thinking.length + results.length > 0 && extrasBytes(thinking, results) > EXTRAS_LIMITS.messageBytes) {
+      if (thinking.length > 0) thinking = thinking.slice(1);
+      else results = results.slice(1);
+    }
+    return { thinking: thinking, tool_results: results };
+  }
+
   // buildThinkingBlock builds one folded "Thinking" block: the same closed-by-default <details>
   // look as a tool result (.chat-hook-result), so it never clutters the answer. The model's
   // reasoning is untrusted output, so it only ever goes in through textContent. It is display
@@ -989,11 +1056,13 @@
 
   // pinnedChatBody is the PATCH/POST body for a tab's server-side row. thinking is null (follow
   // the model) or a boolean; sampling is null (follow the model) or only the overridden keys.
-  // PATCH is a full replace, so what is absent here is cleared on the server. History goes out as
-  // plain {role, content} (toWireHistory): the UI-only tool_results and thinking never reach the server.
+  // PATCH is a full replace, so what is absent here is cleared on the server. History goes out via
+  // toPersistedHistory: {role, content} plus the bounded display-only thinking/tool_results of
+  // assistant messages, so a resync never wipes what the server stored. (The model never sees
+  // them: POST /chat uses toWireHistory.)
   function pinnedChatBody(tab) {
     return {
-      title: tab.title, agent_id: tab.agentId || '', history: toWireHistory(tab.history),
+      title: tab.title, agent_id: tab.agentId || '', history: toPersistedHistory(tab.history),
       thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
     };
   }
@@ -1126,7 +1195,7 @@
         role: m.role,
         content: m.content,
         context_trimmed: !!m.context_trimmed,
-        tool_results: Array.isArray(m.tool_results) ? m.tool_results : [],
+        tool_results: normalizeToolResults(m.tool_results),
         thinking: normalizeThinking(m.thinking),
       }));
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
@@ -1354,9 +1423,9 @@
   // loadPersistedChats reloads every pinned chat on page load, replacing the default empty tab
   // (most-recently-updated first, per ListChats) -- only for a confirmed role=user session.
   // Chats are pinned by default: with no existing pinned chats yet, the default tab is pinned in
-  // place instead of staying session-only. History round-trips only {role, content};
-  // context_trimmed/tool_results/thinking are UI-only and never stored, so a reloaded turn's
-  // tool-result and Thinking folds simply don't reappear.
+  // place instead of staying session-only. An assistant message's stored display-only
+  // tool_results/thinking come back with it, so a reloaded turn shows its Thinking and tool-call
+  // folds like the live reply did (older chats stored none); context_trimmed is not stored.
   async function loadPersistedChats() {
     try {
       const resp = await fetch('/account/api/chats');
@@ -1370,7 +1439,11 @@
       for (const c of chats) {
         tabs.push(makeTab({
           title: c.title,
-          history: (c.history || []).map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [], thinking: [] })),
+          history: (c.history || []).map((m) => ({
+            role: m.role, content: m.content, context_trimmed: false,
+            tool_results: m.role === 'assistant' ? normalizeToolResults(m.tool_results) : [],
+            thinking: m.role === 'assistant' ? normalizeThinking(m.thinking) : [],
+          })),
           agentId: c.agent_id || '',
           persisted: true,
           chatId: c.id,
@@ -1399,15 +1472,41 @@
     }
   }
 
-  // toWireHistory strips client-side rendering metadata (context_trimmed/tool_results, kept
-  // only so renderActiveTab can replay folds) down to the {role, content} pairs the backend
-  // reads. Sending the untrimmed entries was a real bug: tool_results carries each web_fetch's
-  // full untruncated page text, so even a few tool calls made the resent payload grow every turn
-  // until nginx's client_max_body_size rejected it (413).
+  // toWireHistory strips client-side rendering metadata (context_trimmed/tool_results/thinking,
+  // kept only so renderActiveTab can replay folds) down to the {role, content} pairs the model
+  // is given: POST /chat bodies and the job snapshot. Sending the untrimmed entries was a real
+  // bug: tool_results carries each web_fetch's full untruncated page text, so even a few tool
+  // calls made the resent payload grow every turn until nginx's client_max_body_size rejected it
+  // (413). Thinking and tool results are display-only and must never reach the model.
   // The empty-answer notice entry (empty_answer: true) is display-only and is dropped here, so it
   // never reaches the model, the pinned-chat resync or a job snapshot.
   function toWireHistory(history) {
     return history.filter((m) => !m.empty_answer).map((m) => ({ role: m.role, content: m.content }));
+  }
+
+  // toPersistedHistory is the history a PINNED chat is saved with (PATCH/POST
+  // /account/api/chats): the wire shape plus, on assistant messages, the bounded display-only
+  // thinking/tool_results so they survive a reload. A resync sends them back unchanged -- PATCH is
+  // a full replace, so leaving them out would wipe what the server stored. The same total budget
+  // as the server's applies: past it the oldest messages' extras are left out. Only the PATCH/POST
+  // body ever carries them; POST /chat uses toWireHistory.
+  function toPersistedHistory(history) {
+    const out = history.filter((m) => !m.empty_answer).map((m) => {
+      const msg = { role: m.role, content: m.content };
+      if (m.role !== 'assistant') return msg;
+      const extras = boundedExtras(m);
+      if (extras.thinking.length > 0) msg.thinking = extras.thinking;
+      if (extras.tool_results.length > 0) msg.tool_results = extras.tool_results;
+      return msg;
+    });
+    let total = 0;
+    for (const m of out) total += extrasBytes(m.thinking || [], m.tool_results || []);
+    for (let i = 0; total > EXTRAS_LIMITS.historyBytes && i < out.length; i++) {
+      total -= extrasBytes(out[i].thinking || [], out[i].tool_results || []);
+      delete out[i].thinking;
+      delete out[i].tool_results;
+    }
+    return out;
   }
 
   // gpuUnavailableMessage turns the 503 {"error":"gpu_mode_unavailable","in_progress":...,
@@ -2647,7 +2746,7 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
-      tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, buildThinkingBlock,
+      tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, normalizeToolResults, truncateWithin, boundedExtras, toPersistedHistory, buildThinkingBlock,
       renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,

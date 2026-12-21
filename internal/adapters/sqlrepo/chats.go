@@ -38,10 +38,17 @@ func (r *Repository) ListChats(ctx context.Context, ownerUserID string) ([]domai
 	return out, rows.Err()
 }
 
+// Every history write below (CreateChat, UpdateChat, SetChatHistory,
+// AppendChatMessageIfHistoryUnchanged) passes the history through
+// domain.SanitizeHistoryExtras, so the display-only thinking/tool-result
+// extras on assistant messages are bounded (and dropped from any other role)
+// whichever caller wrote them; the history column is TEXT (SQLite/Postgres) or
+// LONGTEXT (MySQL), so only these limits bound it.
+
 // CreateChat inserts a new pinned chat, minting its ID (see randomChatID)
 // and CreatedAt/UpdatedAt itself -- the caller never picks any of these.
 func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (domain.PersistedChat, error) {
-	history, err := json.Marshal(c.History)
+	history, err := json.Marshal(domain.SanitizeHistoryExtras(c.History))
 	if err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("encoding history: %w", err)
 	}
@@ -65,7 +72,7 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 // bumps UpdatedAt to now -- ports.ErrChatNotFound if no chat with
 // (c.OwnerUserID, c.ID) exists.
 func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) error {
-	history, err := json.Marshal(c.History)
+	history, err := json.Marshal(domain.SanitizeHistoryExtras(c.History))
 	if err != nil {
 		return fmt.Errorf("encoding history: %w", err)
 	}
@@ -178,7 +185,7 @@ func (r *Repository) GetChat(ctx context.Context, ownerUserID, id string) (domai
 // SetChatHistory replaces only the history (and bumps updated_at) --
 // title/agent/thinking/sampling are left alone.
 func (r *Repository) SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error {
-	encoded, err := json.Marshal(history)
+	encoded, err := json.Marshal(domain.SanitizeHistoryExtras(history))
 	if err != nil {
 		return fmt.Errorf("encoding history: %w", err)
 	}
@@ -217,7 +224,7 @@ func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ow
 	if last, want := stored[len(stored)-1], expected[len(expected)-1]; last.Role != want.Role || last.Content != want.Content {
 		return false, nil
 	}
-	encoded, err := json.Marshal(append(stored, msg))
+	encoded, err := json.Marshal(domain.SanitizeHistoryExtras(append(stored, msg)))
 	if err != nil {
 		return false, fmt.Errorf("encoding history: %w", err)
 	}

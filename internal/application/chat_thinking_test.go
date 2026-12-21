@@ -192,3 +192,87 @@ func TestReasoningRecorder_ErrorPassesThroughUncounted(t *testing.T) {
 		t.Errorf("a failed call must not be counted: calls=%d blocks=%v", r.calls, r.blocks)
 	}
 }
+
+// A pinned chat stores each assistant message's display-only thinking blocks
+// and tool results; they must never reach the model: not in any completion
+// call (first call, tool follow-up, forced final), not in the token estimate
+// and not in the trim budget.
+func TestChatService_PersistedExtrasNeverReachThePromptOrBudget(t *testing.T) {
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("c1", "web_search", argsJSON("query", "x")), plainMessage("final"),
+	}}
+	svc := thinkingTestService(completer, true)
+	big := strings.Repeat("EXTRA-MARKER ", 5000)
+	withExtras := []domain.ChatMessage{
+		{Role: domain.ChatRoleUser, Content: "one"},
+		{Role: domain.ChatRoleAssistant, Content: "answer one",
+			Thinking:    []domain.ReasoningBlock{{Round: 1, Text: "THINK-MARKER " + big}},
+			ToolResults: []domain.ToolResultRecord{{ToolName: "web_search", Arguments: "ARGS-MARKER", Output: "OUT-MARKER " + big, Err: "ERR-MARKER"}}},
+		{Role: domain.ChatRoleUser, Content: "two"},
+	}
+	res, err := svc.Chat(context.Background(), withExtras, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, call := range completer.allCalls {
+		for _, m := range call {
+			if m.HasExtras() {
+				t.Errorf("call %d: message still carries extras: %+v", i, m)
+			}
+			for _, marker := range []string{"THINK-MARKER", "OUT-MARKER", "ARGS-MARKER", "ERR-MARKER", "EXTRA-MARKER"} {
+				if strings.Contains(m.Content, marker) {
+					t.Errorf("call %d: %q reached the prompt", i, marker)
+				}
+			}
+		}
+	}
+	if len(completer.allCalls) != 2 {
+		t.Fatalf("calls = %d", len(completer.allCalls))
+	}
+	if !withExtras[1].HasExtras() {
+		t.Error("the caller's slice must not be modified")
+	}
+	// Same token accounting as the plain history.
+	completer2 := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("c1", "web_search", argsJSON("query", "x")), plainMessage("final"),
+	}}
+	plain := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "one"}, {Role: domain.ChatRoleAssistant, Content: "answer one"}, {Role: domain.ChatRoleUser, Content: "two"}}
+	res2, err := thinkingTestService(completer2, true).Chat(context.Background(), plain, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TokenUsage != res2.TokenUsage {
+		t.Errorf("extras changed token usage: %+v vs %+v", res.TokenUsage, res2.TokenUsage)
+	}
+}
+
+func TestChatService_PersistedExtrasDoNotTriggerTrimming(t *testing.T) {
+	completer := &fakeChatCompleter{answer: "ok"}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, MaxContextTokens: 100}}
+	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+	history := []domain.ChatMessage{
+		{Role: domain.ChatRoleUser, Content: "one"},
+		{Role: domain.ChatRoleAssistant, Content: "a", Thinking: []domain.ReasoningBlock{{Round: 1, Text: strings.Repeat("x", 100000)}}},
+		{Role: domain.ChatRoleUser, Content: "two"},
+	}
+	res, err := svc.Chat(context.Background(), history, ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ContextTrimmed || len(completer.calledWith) != 3 {
+		t.Errorf("trimmed=%v messages=%d", res.ContextTrimmed, len(completer.calledWith))
+	}
+}
+
+func TestChatService_PersistedExtrasStrippedForSubAgent(t *testing.T) {
+	completer := &fakeChatCompleter{answer: "ok"}
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "task"}, {Role: domain.ChatRoleAssistant, Content: "a", Thinking: []domain.ReasoningBlock{{Round: 1, Text: "SUB-THINK"}}}}
+	if _, err := thinkingTestService(completer, false).Chat(context.Background(), history, ChatOptions{SubAgent: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range completer.calledWith {
+		if m.HasExtras() {
+			t.Errorf("sub-agent prompt carries extras: %+v", m)
+		}
+	}
+}

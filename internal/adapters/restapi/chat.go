@@ -87,9 +87,11 @@ type chatResponse struct {
 	// Thinking carries the model's reasoning text (one block per upstream
 	// completion that produced any), for the chat UI to show collapsed like a
 	// tool result -- omitted when thinking is off or the backend returned
-	// none. Display-only: it is never persisted, never part of the next
-	// turn's request or the model's context, and is only ever returned to the
-	// job's own owner (jobs are owner-scoped).
+	// none. Display-only: never part of the next turn's request or the
+	// model's context, and returned only to the job's own owner (jobs are
+	// owner-scoped). A pinned chat stores it (bounded, see
+	// domain.SanitizeMessageExtras) on the saved assistant message so it
+	// survives a reload.
 	Thinking []thinkingBlockResponse `json:"thinking,omitempty"`
 	// TokenUsage is this turn's estimated context breakdown -- always
 	// present, so the chat UI can show it for every answer.
@@ -189,7 +191,9 @@ func (h *Handler) fileAccessTokenFor(ctx context.Context, userID, chatID string)
 // count, a ChatRoleUser message's own bounded length (see
 // maxChatMessageContentLength's own doc comment for why a
 // ChatRoleAssistant message is exempt), only ChatRoleUser/ChatRoleAssistant,
-// no tool-call fields.
+// no tool-call fields, and well-formed display-only extras (see
+// validateChatMessage). handleChat then drops the extras (StripMessageExtras)
+// before the history is used for anything.
 func validateChatMessages(messages []domain.ChatMessage) error {
 	if len(messages) == 0 {
 		return errors.New("messages must not be empty")
@@ -201,14 +205,73 @@ func validateChatMessages(messages []domain.ChatMessage) error {
 		if m.Role == domain.ChatRoleUser && len(m.Content) > maxChatMessageContentLength {
 			return errors.New("message too long")
 		}
-		if m.Role != domain.ChatRoleUser && m.Role != domain.ChatRoleAssistant {
-			return errors.New("invalid role")
-		}
-		if len(m.ToolCalls) > 0 || m.ToolCallID != "" {
-			return errors.New("tool_calls/tool_call_id are not client-settable")
+		if err := validateChatMessage(m); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// validateChatMessage checks one client-submitted message: only
+// ChatRoleUser/ChatRoleAssistant, no tool-call fields, and the display-only
+// thinking/tool_results extras only on an assistant message with a sane shape
+// (a positive round per thinking block, a tool_name per tool result). Sizes
+// are not rejected here: domain.SanitizeHistoryExtras truncates them.
+func validateChatMessage(m domain.ChatMessage) error {
+	if m.Role != domain.ChatRoleUser && m.Role != domain.ChatRoleAssistant {
+		return errors.New("invalid role")
+	}
+	if len(m.ToolCalls) > 0 || m.ToolCallID != "" {
+		return errors.New("tool_calls/tool_call_id are not client-settable")
+	}
+	if m.HasExtras() && m.Role != domain.ChatRoleAssistant {
+		return errors.New("thinking/tool_results are only valid on assistant messages")
+	}
+	for _, b := range m.Thinking {
+		if b.Round < 1 {
+			return errors.New("thinking round must be a positive integer")
+		}
+	}
+	for _, r := range m.ToolResults {
+		if r.ToolName == "" {
+			return errors.New("tool_results entries need a tool_name")
+		}
+	}
+	return nil
+}
+
+// validatePersistedHistory checks a pinned chat's history on the way in
+// (POST/PATCH /account/api/chats): every message passes validateChatMessage.
+// Unlike a POST /chat body it may be empty and has no count or length cap
+// (it is the whole stored conversation, bounded by the request body limit and
+// the extras budgets instead).
+func validatePersistedHistory(messages []domain.ChatMessage) error {
+	for _, m := range messages {
+		if err := validateChatMessage(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// carryMessageExtras returns messages with the display-only extras of the
+// matching stored assistant messages put back: POST /chat history is
+// role/content only (the extras are stripped), so a plain replace of the
+// stored history at job start would wipe every earlier answer's thinking and
+// tool blocks. A message keeps its stored extras only when the stored message
+// at the same position has the same role and content.
+func carryMessageExtras(messages, stored []domain.ChatMessage) []domain.ChatMessage {
+	out := make([]domain.ChatMessage, len(messages))
+	copy(out, messages)
+	for i := range out {
+		if i >= len(stored) || out[i].Role != domain.ChatRoleAssistant {
+			continue
+		}
+		if s := stored[i]; s.Role == out[i].Role && s.Content == out[i].Content {
+			out[i].Thinking, out[i].ToolResults = s.Thinking, s.ToolResults
+		}
+	}
+	return out
 }
 
 // chatAvailableForGPUMode consults the cached (no network call --
@@ -349,6 +412,9 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// Thinking blocks and tool results are display-only: whatever a client
+	// echoes back is dropped here, before anything uses the history.
+	req.Messages = domain.StripMessageExtras(req.Messages)
 	if err := validateChatSampling(req.Sampling); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -397,10 +463,12 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 		}
 		// Persistence precedence (see runChatJob): at job start the server
 		// stores the request's history -- the same full replace the page's
-		// own PATCH does -- so a dropped connection or reload loses nothing.
+		// own PATCH does, but with the stored messages' thinking/tool-result
+		// extras carried over, since the request has none -- so a dropped
+		// connection or reload loses nothing.
 		persist := false
 		if chatID != "" && h.chats != nil {
-			if err := h.chats.SetChatHistory(r.Context(), userID, chatID, req.Messages); err != nil {
+			if err := h.saveChatHistoryAtJobStart(r.Context(), userID, chatID, req.Messages); err != nil {
 				log.Printf("chat job %s: saving pinned chat %s history: %v", job.id, chatID, err)
 			} else {
 				persist = true
@@ -415,6 +483,17 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Location", "/chat/jobs/"+job.id)
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusAccepted, body)
+}
+
+// saveChatHistoryAtJobStart replaces the pinned chat's stored history with
+// the job's own (extras-free) request history, keeping the display-only
+// extras of every stored message that still matches (carryMessageExtras).
+func (h *Handler) saveChatHistoryAtJobStart(ctx context.Context, userID, chatID string, messages []domain.ChatMessage) error {
+	stored, err := h.chats.GetChat(ctx, userID, chatID)
+	if err != nil {
+		return err
+	}
+	return h.chats.SetChatHistory(ctx, userID, chatID, carryMessageExtras(messages, stored.History))
 }
 
 // chatPersistTimeout bounds the pinned-chat write at the end of a job (a
@@ -434,9 +513,12 @@ const chatPersistTimeout = 10 * time.Second
 // changed it meanwhile the append is skipped and the page's own full-history
 // resync is authoritative; (3) on error, cancel or timeout nothing is
 // appended -- the user message stays saved; likewise nothing is appended when
-// the answer is empty (result.EmptyAnswer). Persisted history is role/content
-// only, so tool_results/thinking/context_trimmed reach the page through the job
-// result alone.
+// the answer is empty (result.EmptyAnswer). The appended assistant message
+// carries the turn's thinking blocks and tool results as display-only extras
+// (bounded by domain.SanitizeMessageExtras) so they survive a reload; they are
+// never part of any later prompt (POST /chat and ChatService strip them).
+// context_trimmed and empty_answer are not stored and reach the page through
+// the job result alone.
 func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts application.ChatOptions, userID, chatID string, persist bool) {
 	defer job.cancel()
 	defer func() {
@@ -467,7 +549,10 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 	if persist && result.Answer != "" && h.chatJobs.isRunning(job) {
 		ctx, cancel := context.WithTimeout(context.Background(), chatPersistTimeout)
 		applied, perr := h.chats.AppendChatMessageIfHistoryUnchanged(ctx, userID, chatID, messages,
-			domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: result.Answer})
+			domain.SanitizeMessageExtras(domain.ChatMessage{
+				Role: domain.ChatRoleAssistant, Content: result.Answer,
+				Thinking: result.Thinking, ToolResults: domain.ToolResultRecords(result.ToolResults),
+			}))
 		cancel()
 		if perr != nil || !applied {
 			log.Printf("chat job %s: assistant message not appended to pinned chat %s (applied=%v err=%v)", job.id, chatID, applied, perr)

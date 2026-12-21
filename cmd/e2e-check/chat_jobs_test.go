@@ -63,7 +63,13 @@ type jobFake struct {
 	// answerOverride replaces the PONG answer.
 	thinking         []map[string]any
 	noThinkingSwitch bool
-	answerOverride   string
+	// toolResults is the "tool_results" array finished jobs carry (nil =
+	// omitted). dropExtras: the server never stores tool_results/thinking on
+	// the saved assistant message; patchDropsExtras: PATCH wipes them (an old
+	// server); postWipesExtras: a turn's job-start save wipes them.
+	toolResults                                   []map[string]any
+	dropExtras, patchDropsExtras, postWipesExtras bool
+	answerOverride                                string
 	// followUpEmpty/followUpFails make a multi-message (history) request
 	// answer empty / end in error.
 	followUpEmpty, followUpFails bool
@@ -175,7 +181,18 @@ func (f *jobFake) handler() http.Handler {
 		f.jobs[id] = j
 		if in.ChatID != "" {
 			if c, ok := f.chats[in.ChatID]; ok {
-				c["history"] = anyHistory(in.Messages)
+				h := anyHistory(in.Messages)
+				old, _ := c["history"].([]map[string]any)
+				for i := range h {
+					if i < len(old) && old[i]["content"] == h[i]["content"] && !f.postWipesExtras {
+						for _, k := range []string{"thinking", "tool_results"} {
+							if v, ok := old[i][k]; ok {
+								h[i][k] = v
+							}
+						}
+					}
+				}
+				c["history"] = h
 			}
 		}
 		if !f.noLocation {
@@ -229,7 +246,14 @@ func (f *jobFake) handler() http.Handler {
 				if j.chatID != "" && !f.noSave {
 					if c, ok := f.chats[j.chatID]; ok {
 						h, _ := c["history"].([]map[string]any)
-						c["history"] = append(h, map[string]any{"role": "assistant", "content": j.answer})
+						msg := map[string]any{"role": "assistant", "content": j.answer}
+						if !f.dropExtras && f.toolResults != nil {
+							msg["tool_results"] = f.toolResults
+						}
+						if !f.dropExtras && f.thinking != nil {
+							msg["thinking"] = f.thinking
+						}
+						c["history"] = append(h, msg)
 					}
 				}
 			}
@@ -247,6 +271,9 @@ func (f *jobFake) handler() http.Handler {
 			}
 			if f.thinking != nil {
 				done["thinking"] = f.thinking
+			}
+			if f.toolResults != nil {
+				done["tool_results"] = f.toolResults
 			}
 			if f.emptyFlag {
 				done["empty_answer"] = true
@@ -327,6 +354,12 @@ func (f *jobFake) handler() http.Handler {
 			}
 			old := f.chats[id]
 			f.chats[id] = storeChat(in)
+			if f.patchDropsExtras {
+				for _, m := range f.chats[id]["history"].([]map[string]any) {
+					delete(m, "thinking")
+					delete(m, "tool_results")
+				}
+			}
 			if f.keepSampling {
 				f.chats[id]["thinking"], f.chats[id]["sampling"] = old["thinking"], old["sampling"]
 			}
@@ -945,5 +978,138 @@ func TestChatOnce_EmptyAnswerFlag(t *testing.T) {
 	err = newJobClient(t, f).checkPlainChat()
 	if err == nil || !strings.Contains(err.Error(), "got an empty answer") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCheckChatExtrasPersistAcrossReload(t *testing.T) {
+	tools := []map[string]any{{"tool_name": "get_datetime", "output": "2026"}}
+	thinking := []map[string]any{{"round": 1, "text": "hmm"}, {"round": 2, "text": "ok"}}
+	run := func(f *jobFake) error { return newJobClient(t, f).checkChatExtrasPersistAcrossReload() }
+	t.Run("passes with tool results and thinking", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults, f.thinking = tools, thinking
+		if err := run(f); err != nil {
+			t.Fatal(err)
+		}
+		if len(f.chats) != 0 {
+			t.Fatal("the scratch pinned chat must be deleted afterwards")
+		}
+	})
+	t.Run("passes with tool results only", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults = tools
+		if err := run(f); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("no tool call fails", func(t *testing.T) {
+		err := run(newJobFake())
+		if err == nil || !strings.Contains(err.Error(), "datetime tool") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a server that does not save the extras fails", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults, f.dropExtras = tools, true
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "saved tool_results") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("missing thinking blocks fail", func(t *testing.T) {
+		err := checkSavedExtras(map[string]any{"tool_results": []any{map[string]any{"tool_name": "get_datetime"}}}, []toolResult{{ToolName: "get_datetime"}}, []thinkingBlock{{Round: 1, Text: "x"}})
+		if err == nil || !strings.Contains(err.Error(), "thinking blocks") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a PATCH that wipes the extras fails", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults, f.patchDropsExtras = tools, true
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "resync") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a follow-up turn that wipes the extras fails", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults, f.postWipesExtras = tools, true
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "after the follow-up turn") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a failing follow-up turn fails", func(t *testing.T) {
+		f := newJobFake()
+		f.toolResults, f.followUpFails = tools, true
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "follow-up turn did not answer") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := run(f); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("gpu job error skips", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError, f.jobGPU = true, true
+		if err := run(f); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a failed job fails", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError = true
+		err := run(f)
+		if err == nil || !strings.Contains(err.Error(), "end done") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestCheckSavedExtras(t *testing.T) {
+	stored := func(names ...string) map[string]any {
+		var tr []any
+		for _, n := range names {
+			tr = append(tr, map[string]any{"tool_name": n})
+		}
+		return map[string]any{"tool_results": tr}
+	}
+	if err := checkSavedExtras(stored("a"), []toolResult{{ToolName: "b"}}, nil); err == nil || !strings.Contains(err.Error(), "tool_name") {
+		t.Errorf("wrong name: %v", err)
+	}
+	// More than 50 results: the newest 50 are saved.
+	var many []toolResult
+	var names []string
+	for i := 0; i < 55; i++ {
+		many = append(many, toolResult{ToolName: "t"})
+		names = append(names, "t")
+	}
+	if err := checkSavedExtras(stored(names[:50]...), many, nil); err != nil {
+		t.Errorf("cap: %v", err)
+	}
+	msg := stored("a")
+	msg["thinking"] = []any{map[string]any{"round": float64(2), "text": "x"}}
+	if err := checkSavedExtras(msg, []toolResult{{ToolName: "a"}}, []thinkingBlock{{Round: 1, Text: "x"}}); err == nil || !strings.Contains(err.Error(), "round") {
+		t.Errorf("wrong round: %v", err)
+	}
+	msg["thinking"] = []any{map[string]any{"round": float64(1), "text": "  "}}
+	if err := checkSavedExtras(msg, []toolResult{{ToolName: "a"}}, []thinkingBlock{{Round: 1, Text: "x"}}); err == nil || !strings.Contains(err.Error(), "no text") {
+		t.Errorf("blank text: %v", err)
+	}
+	var blocks []thinkingBlock
+	var stBlocks []any
+	for i := 1; i <= 25; i++ {
+		blocks = append(blocks, thinkingBlock{Round: i, Text: "x"})
+		if i > 5 {
+			stBlocks = append(stBlocks, map[string]any{"round": float64(i), "text": "x"})
+		}
+	}
+	msg["thinking"] = stBlocks
+	if err := checkSavedExtras(msg, []toolResult{{ToolName: "a"}}, blocks); err != nil {
+		t.Errorf("thinking cap: %v", err)
 	}
 }

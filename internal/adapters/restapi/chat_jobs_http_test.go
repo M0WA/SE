@@ -1037,18 +1037,21 @@ func TestChatJobs_ThinkingOmittedWhenNone(t *testing.T) {
 	}
 }
 
-func TestChatJobs_ThinkingNeverPersistedIntoPinnedChat(t *testing.T) {
+// The turn's thinking is stored on the saved assistant message as a
+// display-only extra (so it survives a reload), but a client cannot smuggle any
+// into the history: reasoning fields are ignored, and thinking on a user
+// message is refused.
+func TestChatJobs_ThinkingPersistedOnTheAssistantMessageOnly(t *testing.T) {
 	comp := newGatedCompleter("fresh answer")
 	comp.reasoning = "PRIVATE-REASONING"
 	close(comp.release)
 	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
-	// A client cannot smuggle a reasoning/thinking field into the history either.
-	msgs := []map[string]string{
-		{"role": "user", "content": "earlier", "reasoning": "FORGED", "reasoning_content": "FORGED", "thinking": "FORGED"},
-		{"role": "assistant", "content": "earlier answer"},
+	forged := []map[string]any{
+		{"role": "user", "content": "earlier", "reasoning": "FORGED", "reasoning_content": "FORGED"},
+		{"role": "assistant", "content": "earlier answer", "thinking": []map[string]any{{"round": 1, "text": "FORGED-ECHO"}}},
 		{"role": "user", "content": "new question"},
 	}
-	id := f.start(t, f.alice, map[string]any{"messages": msgs, "chat_id": "chat-a"})
+	id := f.start(t, f.alice, map[string]any{"messages": forged, "chat_id": "chat-a"})
 	job := f.waitStatus(t, f.alice, id, "done")
 	if job["thinking"] == nil {
 		t.Fatalf("the live job result still carries thinking: %v", job)
@@ -1057,13 +1060,23 @@ func TestChatJobs_ThinkingNeverPersistedIntoPinnedChat(t *testing.T) {
 	if len(h) != 4 || h[3].Content != "fresh answer" {
 		t.Fatalf("history = %+v", h)
 	}
-	for _, m := range h {
-		if m.Reasoning != "" || strings.Contains(m.Content, "PRIVATE") || strings.Contains(m.Content, "FORGED") {
-			t.Errorf("thinking leaked into persisted history: %+v", m)
+	if len(h[3].Thinking) != 1 || h[3].Thinking[0] != (domain.ReasoningBlock{Round: 1, Text: "PRIVATE-REASONING"}) {
+		t.Errorf("assistant message did not get the turn's thinking: %+v", h[3])
+	}
+	for i, m := range h[:3] {
+		if m.Reasoning != "" || m.HasExtras() {
+			t.Errorf("message %d carries extras it was never given: %+v", i, m)
 		}
 	}
-	if raw, _ := json.Marshal(h); strings.Contains(string(raw), "FORGED") || strings.Contains(string(raw), "PRIVATE") || strings.Contains(string(raw), "reasoning") {
-		t.Errorf("stored history JSON carries thinking: %s", raw)
+	if raw, _ := json.Marshal(h); strings.Contains(string(raw), "FORGED") || strings.Contains(string(raw), "reasoning") {
+		t.Errorf("stored history JSON carries forged text: %s", raw)
+	}
+	// Thinking on a user message is a 400, not silently kept.
+	rec := f.do(t, f.alice, http.MethodPost, "/chat", map[string]any{"messages": []map[string]any{
+		{"role": "user", "content": "q", "thinking": []map[string]any{{"round": 1, "text": "x"}}},
+	}})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("thinking on a user message: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

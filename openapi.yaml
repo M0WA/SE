@@ -230,11 +230,21 @@ paths:
         When ChatRequest.chat_id names one of the caller's own pinned chats,
         the SERVER also keeps that chat up to date: at job start it stores
         the request's messages (a full replace of the saved history, same as
-        PATCH /account/api/chats/{id}), and when the turn succeeds it appends
-        the assistant message -- only if the saved history still ends at that
-        request's last message (a concurrent PATCH wins). An error, a Stop, a
-        timeout or an empty answer (ChatResponse.empty_answer) leaves just
-        the user message saved.
+        PATCH /account/api/chats/{id}, except that the saved assistant
+        messages keep their stored thinking/tool_results, which the request
+        itself never carries), and when the turn succeeds it appends the
+        assistant message together with the turn's thinking blocks and tool
+        results (PersistedChatMessage, bounded -- see there) -- only if the
+        saved history still ends at that request's last message (a
+        concurrent PATCH wins). An error, a Stop, a timeout or an empty
+        answer (ChatResponse.empty_answer) leaves just the user message
+        saved.
+
+        Thinking blocks and tool results are display-only: a message's
+        thinking/tool_results fields, if a client echoes them back, are
+        validated and then dropped before the history is used, so they never
+        reach the model, the token budget or a sub-agent (a message with
+        them on a user turn, or of a malformed shape, is a 400).
 
         Jobs live in the memory of the search-server process: they are lost
         when it restarts (GET then answers 404), results are kept for 30
@@ -1029,6 +1039,7 @@ paths:
               schema: { $ref: "#/components/schemas/PersistedChat" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /account/api/chats/{id}:
@@ -1038,12 +1049,16 @@ paths:
       description: >-
         Full replace of title/agent_id/history/thinking/sampling -- used both
         for a plain rename (title changed, history unchanged) and for
-        resyncing history after every turn of a pinned conversation. While a
-        POST /chat turn for this chat runs, the server also writes the
-        history itself (the request's messages at job start, the assistant
-        message on success -- skipped if this PATCH changed the history in
+        resyncing history after every turn of a pinned conversation. The
+        history is sent back as loaded, with each assistant message's
+        thinking/tool_results (PersistedChatMessage): leaving them out
+        clears them. While a POST /chat turn for this chat runs, the server
+        also writes the history itself (the request's messages at job start
+        with the stored extras kept, the assistant message with the turn's
+        extras on success -- skipped if this PATCH changed the history in
         between); the page's own PATCH stays an idempotent full replace, the
-        last write wins.
+        last write wins. The response shows the history as stored (extras
+        bounded).
       parameters:
         - name: id
           in: path
@@ -1063,6 +1078,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
       tags: [account]
@@ -3200,6 +3216,10 @@ components:
       description: No resource with that ID
       content:
         text/plain: { schema: { type: string } }
+    PayloadTooLarge:
+      description: The request body is over the endpoint's size limit
+      content:
+        text/plain: { schema: { type: string } }
     NotConfigured:
       description: This process wasn't wired up with the dependency this endpoint needs
       content:
@@ -3791,7 +3811,66 @@ components:
             "system" is never accepted from a client -- that role is
             reserved for server-injected content (the endpoint's own
             system prompt, active MCP server prompts).
-        content: { type: string, description: "Max 4000 characters." }
+        content: { type: string, description: "A user message is limited to 32000 characters; an assistant message is the client re-sending an earlier answer." }
+        thinking:
+          type: array
+          items: { $ref: "#/components/schemas/ChatThinkingBlock" }
+          description: >-
+            Accepted on an assistant message only (400 on a user message), so
+            a client can send a pinned chat's messages back as it holds them
+            -- but display-only and DROPPED server-side: it never reaches the
+            model, the token budget or a prompt. See PersistedChatMessage.
+        tool_results:
+          type: array
+          items: { $ref: "#/components/schemas/ToolCallResult" }
+          description: "Same as thinking -- accepted on an assistant message only, validated, then dropped."
+
+    PersistedChatMessage:
+      type: object
+      required: [role, content]
+      description: >-
+        One message of a pinned chat's saved history. An assistant message
+        also carries the DISPLAY-ONLY extras of the turn that produced it --
+        the folded Thinking blocks and tool-call blocks the chat page shows
+        above/below the answer -- so they survive a reload. They are never
+        part of any model prompt or token budget: POST /chat drops them from
+        the request history, and the chat service strips them again before it
+        builds a prompt. Both fields exist only on assistant messages (a user
+        message carrying them is a 400) and are omitted when empty. Existing
+        chats (role/content only) load unchanged; an older page that sends
+        role/content only simply clears the extras (PATCH is a full replace).
+
+
+        The server bounds them on every write (POST/PATCH here, and the
+        server-side append after a turn), truncating instead of rejecting:
+        each thinking block's text to 64 KiB; each tool result's arguments,
+        output and err to 16 KiB (cut at a character boundary, ending in a
+        "... [truncated, N bytes total]" marker, so saving an already
+        truncated message again changes nothing); at most 20 thinking blocks
+        and 50 tool results per message (the newest are kept); at most 256
+        KiB of extras per message and 4 MiB across a chat (the oldest extras
+        are dropped first -- thinking blocks before tool results -- never the
+        answer). Malformed shapes (a thinking block without a positive
+        integer round, a tool result without a tool_name, a wrongly typed
+        field), tool_calls/tool_call_id and roles other than user/assistant
+        are a 400. A request body over 16 MiB is a 413.
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content: { type: string }
+        thinking:
+          type: array
+          items: { $ref: "#/components/schemas/ChatThinkingBlock" }
+          description: >-
+            The model's reasoning blocks for the turn, in order (the job
+            result's thinking). Assistant messages only.
+        tool_results:
+          type: array
+          items: { $ref: "#/components/schemas/ToolCallResult" }
+          description: >-
+            The turn's tool calls and their outcomes, in call order (the job
+            result's tool_results). Assistant messages only.
 
     ChatRequest:
       type: object
@@ -4057,6 +4136,9 @@ components:
             One entry per tool call the model made this turn, naming a tool
             discovered from an admin-configured MCP server, in call order.
             Omitted when no server is configured/enabled or none was invoked.
+            A pinned chat stores them (bounded) as the display-only
+            tool_results of the saved assistant message
+            (PersistedChatMessage) so they survive a reload.
           items: { $ref: "#/components/schemas/ToolCallResult" }
         thinking:
           type: array
@@ -4068,12 +4150,12 @@ components:
             older vLLM "reasoning_content", newer vLLM "reasoning"), which in
             practice means the chat's thinking toggle was on; omitted
             otherwise. Display-only: never part of the answer, never counted
-            in token_usage or context trimming, never persisted into a
-            pinned chat's history (the page shows it for the live reply
-            only, like tool_results), never sent back to the model in later
-            turns or tool rounds, and never handed to a parent agent by
-            /account/api/agent/run. Reachable only through the job's own
-            owner (GET /chat/jobs/{id}).
+            in token_usage or context trimming, never sent back to the
+            model in later turns or tool rounds, and never handed to a
+            parent agent by /account/api/agent/run. Reachable only through
+            the job's own owner (GET /chat/jobs/{id}). A pinned chat stores
+            it (bounded) as the display-only thinking of the saved assistant
+            message (PersistedChatMessage) so it survives a reload.
           items: { $ref: "#/components/schemas/ChatThinkingBlock" }
         token_usage: { $ref: "#/components/schemas/ChatTokenUsage" }
 
@@ -4654,11 +4736,13 @@ components:
         agent_id: { type: string }
         history:
           type: array
-          items: { $ref: "#/components/schemas/ChatMessage" }
+          items: { $ref: "#/components/schemas/PersistedChatMessage" }
           description: >-
-            Reuses ChatMessage's own JSON shape directly -- the exact
-            array a chat tab already holds in memory, sent back verbatim
-            on every pin/rename/resync.
+            The exact array a chat tab already holds in memory, sent back
+            on every pin/rename/resync -- including each assistant message's
+            display-only thinking/tool_results, which a resync must send
+            back unchanged or the full replace wipes them. Bounded and
+            validated as described on PersistedChatMessage (400 / 413).
         thinking:
           type: boolean
           nullable: true
@@ -4688,7 +4772,7 @@ components:
         agent_id: { type: string }
         history:
           type: array
-          items: { $ref: "#/components/schemas/ChatMessage" }
+          items: { $ref: "#/components/schemas/PersistedChatMessage" }
         thinking: { type: boolean, nullable: true, description: "null = follow the model default." }
         sampling:
           type: object

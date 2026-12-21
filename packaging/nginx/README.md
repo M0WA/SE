@@ -22,6 +22,8 @@ nginx must split traffic between search-server and admin-server by path:
   `/vision/api/generate`, `/vision/api/result`,
   `/vision/api/asset`, `/agents`, `/chat` and its subpaths (`/chat/options`,
   `/chat/jobs`, `/chat/jobs/{id}`) -> search-server, `http://127.0.0.1:8080`
+  (`/account/api/chats` and its subpaths have their own `location` block
+  only to raise `client_max_body_size` to 16 MiB, see "Request body size")
 - `/login`, `/logout`, `/admin` and its subpaths (`/admin.js`,
   `/admin/documents`, `/admin/crawl`, `/admin/jobs`, `/admin/settings`,
   `/admin/search`, `/admin/api/...`, `/admin/comfy/...`, and every per-page
@@ -68,6 +70,19 @@ phone that dropped the connection mid-turn lost the answer. The job store
 lives in search-server's memory, so there is nothing to share between
 nginx workers. `/chat/jobs/...` is a plain `/chat` prefix, covered by
 `location /` -- no extra `location` block is needed.
+
+## Request body size
+
+nginx's default `client_max_body_size` is 1 MiB. Saving a pinned chat
+(`POST /account/api/chats`, `PATCH /account/api/chats/{id}`) sends the whole
+conversation, including every assistant message's stored thinking blocks and
+tool results (bounded server-side: up to 256 KiB of them per message and 4 MiB
+per chat), so `searchengine.conf` has a `location /account/api/chats` block
+with `client_max_body_size 16m;`, matching `maxPinnedChatBodyBytes` in
+`internal/adapters/restapi/account_chats.go` (search-server answers `413`
+above it). Without that block a long tool-heavy chat's resync would be
+rejected by nginx with a bare 413 and the chat would silently stop saving.
+Every other path keeps the default (`POST /chat` sends role/content only).
 
 ## Install
 

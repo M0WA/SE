@@ -1,6 +1,7 @@
 package restapi
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -12,11 +13,20 @@ import (
 const (
 	accountChatsFeatureName = "chats"
 	accountChatNotFound     = "chat not found"
+	// maxPinnedChatBodyBytes bounds a POST/PATCH /account/api/chats body (the
+	// whole conversation, including the bounded thinking/tool-result extras of
+	// every assistant message: at most domain.MaxHistoryExtrasBytes of them).
+	// Bigger bodies are answered 413. packaging/nginx/searchengine.conf raises
+	// nginx's client_max_body_size for this path to match.
+	maxPinnedChatBodyBytes = 16 << 20
 )
 
 // pinnedChatRequest is the wire shape POST/PATCH /account/api/chats accepts --
 // History reuses domain.ChatMessage's JSON shape directly, so syncing a tab
-// is a straight round trip of what index.js already holds in memory.
+// is a straight round trip of what index.js already holds in memory: role and
+// content, plus (assistant messages only) the display-only thinking and
+// tool_results extras, which are bounded on the way in
+// (domain.SanitizeHistoryExtras) and never reach a model prompt.
 type pinnedChatRequest struct {
 	Title   string               `json:"title"`
 	AgentID string               `json:"agent_id"`
@@ -65,11 +75,33 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 	}
 }
 
-// validatePinnedChatRequest checks the title and the sampling overrides,
-// reporting false after writing a 400.
+// decodePinnedChatRequest reads a POST/PATCH body, answering 413 for one over
+// maxPinnedChatBodyBytes and 400 for malformed JSON (including a wrongly typed
+// thinking/tool_results field).
+func decodePinnedChatRequest(w http.ResponseWriter, r *http.Request) (pinnedChatRequest, bool) {
+	var req pinnedChatRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxPinnedChatBodyBytes)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			http.Error(w, "chat too large", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "invalid JSON body", http.StatusBadRequest)
+		}
+		return req, false
+	}
+	return req, true
+}
+
+// validatePinnedChatRequest checks the title, the history's messages and the
+// sampling overrides, reporting false after writing a 400.
 func validatePinnedChatRequest(w http.ResponseWriter, req pinnedChatRequest) bool {
 	if req.Title == "" {
 		http.Error(w, "title must not be empty", http.StatusBadRequest)
+		return false
+	}
+	if err := validatePersistedHistory(req.History); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return false
 	}
 	if err := validateChatSampling(req.samplingValue()); err != nil {
@@ -99,7 +131,7 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, mapSlice(chats, toPinnedChatResponse))
 	case http.MethodPost:
-		req, ok := decodeJSON[pinnedChatRequest](w, r)
+		req, ok := decodePinnedChatRequest(w, r)
 		if !ok {
 			return
 		}
@@ -107,7 +139,8 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, err := h.chats.CreateChat(r.Context(), domain.PersistedChat{
-			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID, History: req.History,
+			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID,
+			History:  domain.SanitizeHistoryExtras(req.History),
 			Thinking: req.Thinking, Sampling: req.samplingValue(),
 		})
 		if err != nil {
@@ -131,7 +164,7 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
 		return
 	}
-	req, ok := decodeJSON[pinnedChatRequest](w, r)
+	req, ok := decodePinnedChatRequest(w, r)
 	if !ok {
 		return
 	}
@@ -140,7 +173,7 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 	}
 	c := domain.PersistedChat{
 		ID: r.PathValue("id"), OwnerUserID: userID,
-		Title: req.Title, AgentID: req.AgentID, History: req.History,
+		Title: req.Title, AgentID: req.AgentID, History: domain.SanitizeHistoryExtras(req.History),
 		Thinking: req.Thinking, Sampling: req.samplingValue(),
 	}
 	err := h.chats.UpdateChat(r.Context(), c)

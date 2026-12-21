@@ -170,9 +170,10 @@ type ChatResult struct {
 	// Thinking is the model's split-out reasoning text, one block per
 	// upstream completion that returned any, in order -- empty when thinking
 	// is off, the backend returns none, or this was a sub-agent run. Display
-	// only: it is never fed back to the model (not into a follow-up round,
-	// not into later turns' history), never counted in TokenUsage or by
-	// trimToBudget, and never passed to a parent agent.
+	// only: it is never fed back to the model (not into a follow-up round;
+	// the copy a pinned chat stores on the assistant message is stripped
+	// again when a later turn's history comes in, see Chat), never counted in
+	// TokenUsage or by trimToBudget, and never passed to a parent agent.
 	Thinking []domain.ReasoningBlock
 	// TokenUsage breaks down the estimated size sent to the model this
 	// turn, so the UI can show where the context budget went instead of
@@ -209,6 +210,11 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	if len(history) == 0 {
 		return ChatResult{}, errors.New("chat: message history must not be empty")
 	}
+	// A persisted assistant message may carry display-only thinking blocks and
+	// tool results (domain.ChatMessage.Thinking/ToolResults); they must never
+	// reach the model, the token budget or trimToBudget, whatever the caller
+	// passed in.
+	history = domain.StripMessageExtras(history)
 
 	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
 	if err != nil {
