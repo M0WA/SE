@@ -22,12 +22,12 @@ var defaultMCPServers = []struct {
 	command string
 	binary  string
 }{
-	{name: "Agent", command: DefaultAgentMCPCommand, binary: "mcp-agent"},
-	{name: "Index", command: DefaultIndexMCPCommand, binary: "mcp-index"},
+	{name: "agent", command: DefaultAgentMCPCommand, binary: "mcp-agent"},
+	{name: "index", command: DefaultIndexMCPCommand, binary: "mcp-index"},
 }
 
 // SeedDefaultMCPServers makes sure a permanent, enabled stdio row exists for
-// each of defaultMCPServers -- "Agent" (ask_agent/ask_agents) and "Index"
+// each of defaultMCPServers -- "agent" (ask_agent/ask_agents) and "index"
 // (search over this instance's own crawled index) -- so those tools are
 // available without an admin adding the rows by hand.
 //

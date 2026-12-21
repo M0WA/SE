@@ -232,7 +232,7 @@ vllm serve Qwen/Qwen3-VL-Embedding-8B --runner pooling --convert embed --gpu-mem
 vllm serve RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic --max-model-len 32768 --enable-auto-tool-choice --tool-call-parser hermes
 ```
 
-**Seeded Agent and Index MCP servers.** On start, `searchengine-admin` adds an enabled MCP server row named Agent (stdio, `/usr/bin/searchengine-mcp-agent`) and one named Index (stdio, `/usr/bin/searchengine-mcp-index`) when that binary is installed and no row runs it yet, so the `ask_agent`/`ask_agents` tools and the `search` tool over this instance's own index work without manual setup (see [MCP servers](mcp-servers.md)). Disable the row instead of deleting it; a deleted row is created again on the next start.
+**Seeded `agent` and `index` MCP servers.** On start, `searchengine-admin` adds an enabled MCP server row named `agent` (stdio, `/usr/bin/searchengine-mcp-agent`) and one named `index` (stdio, `/usr/bin/searchengine-mcp-index`) when that binary is installed and no row runs it yet, so the `ask_agent`/`ask_agents` tools and the `search` tool over this instance's own index work without manual setup (see [MCP servers](mcp-servers.md)). Disable the row instead of deleting it; a deleted row is created again on the next start.
 
 **Seeded chat models.** On its first start against an empty chat-model list, `searchengine-admin` seeds two selectable models in [Chat settings](chat-settings.md) (Models): `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF` and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`. They are only rows in the allow-list. To actually switch to either one, the GPU host needs (see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)):
 

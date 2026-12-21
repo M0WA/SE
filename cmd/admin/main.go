@@ -79,7 +79,7 @@ func main() {
 		log.Printf("seeding default chat models: %v", err)
 	}
 
-	// Permanent "Agent" MCP row (ask_agent/ask_agents) when the binary is
+	// Permanent "agent" MCP row (ask_agent/ask_agents) when the binary is
 	// installed on this host and no row runs it yet.
 	if err := repo.SeedDefaultMCPServers(ctx, func(path string) bool {
 		_, err := os.Stat(path)

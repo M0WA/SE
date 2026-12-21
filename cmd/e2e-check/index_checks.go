@@ -30,7 +30,7 @@ func (c *client) checkIndexRouteNeedsKey() error {
 // deployment has crawled.
 func (c *client) checkIndexTool() error {
 	out, err := c.chatOnce(
-		"Use the search tool of the Index server (this deployment's own crawled index, not the web) to search for \"search engine\" and tell me how many results it returned.",
+		"Use the search tool of the \"index\" server (this deployment's own crawled index, not the web) to search for \"search engine\" and tell me how many results it returned.",
 		chatOptions{})
 	if err != nil {
 		return err
@@ -45,7 +45,7 @@ func (c *client) checkIndexTool() error {
 		}
 		called = true
 		if strings.Contains(tr.Err, notConfiguredSubstring) {
-			return skip("the Index server's search tool is not configured on this deployment (no internal API key)")
+			return skip("the \"index\" server's search tool is not configured on this deployment (no internal API key)")
 		}
 	}
 	if !called {
