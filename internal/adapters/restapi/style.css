@@ -1946,6 +1946,38 @@ details.group summary:hover .gh { color: var(--accent); }
   margin-bottom: 0.75rem;
 }
 
+/* .index-notice: a short, inline "this needs action" note (the Search index
+   page's out-of-date banner, repeated on Overview). Danger-tinted left rule,
+   no icon, so it stays monochrome-friendly in both palettes. */
+.index-notice {
+  border-left: 3px solid var(--danger);
+  background: var(--danger-soft);
+  padding: 0.6rem 0.9rem;
+  margin: 0 0 1rem;
+  font-size: 0.92rem;
+}
+
+.index-notice[hidden] { display: none; }
+
+.index-notice a { color: inherit; text-decoration: underline; }
+
+/* .progress-bar: a thin track with an accent fill, for a running
+   background job's processed/total share. */
+.progress-bar {
+  height: 0.5rem;
+  background: var(--rule);
+  border-radius: 0.25rem;
+  overflow: hidden;
+  margin: 0.5rem 0 0.75rem;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+#search-index-cancel-btn { margin-left: 1rem; }
+
 table {
   width: 100%;
   border-collapse: collapse;

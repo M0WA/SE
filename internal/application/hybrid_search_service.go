@@ -68,6 +68,12 @@ func (s *hybridSearchService) fetchPostings(ctx context.Context, uniqueTerms []s
 		if len(postingsByTerm[term]) > 0 {
 			continue
 		}
+		// Short terms and n-gram tokens (CJK, Thai, ...) are looked up
+		// exactly or not at all: within edit distance 2 nearly every other
+		// 2-character term or bigram would "match".
+		if !domain.FuzzyEligible(term) {
+			continue
+		}
 		match, _, found := domain.NearestTerm(term, vocabulary, opValues.FuzzyMaxEditDistance)
 		if !found {
 			continue
@@ -121,8 +127,8 @@ func capBM25HitIDsForRescore(ids []string, bm25PerDoc map[string][]domain.Postin
 
 // errNoSearchableTerms is the 400 text for a non-blank query that parses to
 // nothing searchable (see Search).
-const errNoSearchableTerms = "query has no searchable terms: use words of at least 3 letters or digits (a-z, ä, ö, ü, ß, 0-9). " +
-	"Other scripts (Chinese, Japanese, Korean, Cyrillic, ...) are not indexed, and stopwords or words that are only excluded with - are ignored"
+const errNoSearchableTerms = "query has no searchable terms: use words of at least 2 characters (letters or digits in any script; a single Chinese, Japanese or Korean character is fine). " +
+	"Stopwords, single letters of space-separated scripts (Latin, Cyrillic, ...) and words that are only excluded with - are ignored"
 
 func (s *hybridSearchService) Search(ctx context.Context, query string, opts ports.SearchQuery) ([]domain.HybridResult, error) {
 	parsed := domain.ParseQuery(query)
@@ -130,10 +136,11 @@ func (s *hybridSearchService) Search(ctx context.Context, query string, opts por
 		if strings.TrimSpace(query) == "" {
 			return nil, errors.New("query must not be empty")
 		}
-		// Not blank, yet nothing left to search for: the tokenizer keeps
-		// only words of 3+ characters from a-z, a/o/u-umlaut, sharp s and
-		// digits, so e.g. Chinese text, one-letter words, stopwords and a
-		// query made only of -exclusions all end up here.
+		// Not blank, yet nothing left to search for: the tokenizer drops
+		// stopwords and one-character words of space-separated scripts
+		// (CJK and Thai-style scripts keep even one character), so e.g.
+		// "a", "the", punctuation/emoji only and a query made only of
+		// -exclusions all end up here.
 		return nil, errors.New(errNoSearchableTerms)
 	}
 	topK := opts.TopK

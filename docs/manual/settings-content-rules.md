@@ -8,7 +8,7 @@ The "Content rules" group on the [Settings](settings.md) page.
 
 ## Blocked: Blocked words
 
-One word per line; any document whose title or body contains one is excluded from results entirely, not just down-ranked. Matching uses the same tokenization as search, so capitalization/punctuation don't matter. Use this for genuinely disqualifying content (profanity, spam markers), not topics you merely want ranked lower — that's what boosted terms with a factor below 1 are for.
+One word per line; any document whose title or body contains one is excluded from results entirely, not just down-ranked. Matching uses the same tokenization as search, so capitalization/punctuation don't matter. For Chinese, Japanese and Korean (no spaces between words) a blocked word is turned into its overlapping two-character groups and a page is excluded if it contains any one of them, so blocking `普通话` also excludes a page that only contains `通话` -- block longer or rarer words with care. Use this for genuinely disqualifying content (profanity, spam markers), not topics you merely want ranked lower — that's what boosted terms with a factor below 1 are for.
 
 ## Blocked: Blocked domains
 

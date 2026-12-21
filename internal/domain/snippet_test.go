@@ -3,6 +3,7 @@ package domain_test
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"searchengine/internal/domain"
 )
@@ -117,5 +118,57 @@ func TestSnippet_UnicodeCaseFoldingLengthChange_NoPanic(t *testing.T) {
 	snippet := domain.Snippet(text, nil, []string{"katzen"}, 200)
 	if !strings.Contains(snippet, "<mark>") {
 		t.Errorf("expected the term still highlighted despite the preceding Unicode text, got: %s", snippet)
+	}
+}
+
+func TestSnippet_WindowsAreValidUTF8(t *testing.T) {
+	texts := map[string]string{
+		"cjk":      strings.Repeat("东京大学是日本的大学。你好，世界", 30),
+		"cyrillic": strings.Repeat("Привет мир, это длинный текст. ", 30),
+		"german":   strings.Repeat("Größe Straße über Äpfel und Öl. ", 30),
+		"emoji":    strings.Repeat("a😀b😀c ", 60),
+	}
+	terms := []string{"世界", "мир", "äpfel", "c", "nichtvorhanden"}
+	for name, text := range texts {
+		for _, maxLen := range []int{1, 2, 3, 5, 10, 61, 100, 200} {
+			for _, term := range terms {
+				got := domain.Snippet(text, nil, []string{term}, maxLen)
+				if !utf8.ValidString(got) {
+					t.Fatalf("%s maxLen=%d term=%q: invalid UTF-8 %q", name, maxLen, term, got)
+				}
+			}
+		}
+	}
+}
+
+func TestSnippet_AllStartOffsetsValidUTF8(t *testing.T) {
+	// Put the match at every byte offset of a multibyte text so the
+	// start-60 / start+maxLen cuts land inside every position of a
+	// character at least once.
+	for pad := 0; pad < 200; pad++ {
+		text := strings.Repeat("字", pad/3) + strings.Repeat("a", pad%3) + "世界" + strings.Repeat("字", 80)
+		got := domain.Snippet(text, nil, []string{"世界"}, 100)
+		if !utf8.ValidString(got) {
+			t.Fatalf("pad=%d invalid UTF-8 %q", pad, got)
+		}
+		if !strings.Contains(got, "<mark>世界</mark>") {
+			t.Fatalf("pad=%d match not highlighted: %q", pad, got)
+		}
+	}
+}
+
+func TestSnippet_HighlightsCJKTermAndPhrase(t *testing.T) {
+	text := "他每天都说普通话，而且说得很好。"
+	got := domain.Snippet(text, []string{"普通话"}, []string{"普通", "通话"}, 200)
+	if got != "他每天都说<mark>普通话</mark>，而且说得很好。" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_NoMatchLongCJKTextTruncatesOnBoundary(t *testing.T) {
+	text := strings.Repeat("字", 100)
+	got := domain.Snippet(text, nil, []string{"nope"}, 10)
+	if got != strings.Repeat("字", 3)+"…" {
+		t.Errorf("got %q", got)
 	}
 }

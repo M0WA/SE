@@ -32,8 +32,8 @@ flowchart LR
 
   subgraph Core["Core: domain + ports + application"]
     Domain["internal/domain<br/>BM25, hybrid ranking, PageRank,<br/>tokenizer, fuzzy match, settings"]
-    Ports["internal/ports<br/>33 interfaces"]
-    App["internal/application<br/>hybridSearchService, crawlLoop,<br/>*Job, ChatService,<br/>ActiveChatModelService (admin), scheduler"]
+    Ports["internal/ports<br/>41 interfaces"]
+    App["internal/application<br/>hybridSearchService, crawlLoop,<br/>*Job (incl. search index rebuild), ChatService,<br/>ActiveChatModelService (admin), scheduler"]
   end
 
   subgraph Adapters["Adapters (internal/adapters/*)"]

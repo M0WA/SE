@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>se. — search index</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&display=swap" rel="stylesheet">
+</head>
+<body class="admin">
+<div class="page-header">
+  <a class="mark" href="/">se.</a>
+  <button id="sign-out" class="header-icon-button" type="button" title="Sign out" aria-label="Sign out"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
+</div>
+<div class="admin-shell">
+<nav class="admin-rail" id="admin-rail" aria-label="Admin sections"></nav>
+<main>
+  <p class="lede" style="margin: 0 0 1.5rem;">How the text of every indexed document is split into searchable terms. When the way text is split changes between releases (for example, adding support for Chinese, Japanese, Korean and Thai), documents indexed earlier keep their old terms until they are re-indexed here. No re-crawl is needed.</p>
+
+  <section class="panel">
+    <h2>Index status</h2>
+    <div id="search-index-notice" class="index-notice" role="status" hidden></div>
+    <div id="search-index-summary"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Rebuild search index</h2>
+    <p class="tuning-hint">Re-splits the already-stored text of every document that was indexed with an older tokenizer and rewrites its search terms, then refreshes its local hash embedding. It does not fetch anything from the web and never changes a document's text. Search keeps working during the run, but results mix old and new tokenization until it finishes. Progress is saved after every batch, so a run interrupted by a restart can be continued with the same button.</p>
+    <button id="search-index-rebuild-btn" type="button">Rebuild search index</button>
+    <button id="search-index-cancel-btn" type="button" class="text-button" hidden>Cancel</button>
+    <div id="search-index-status" class="panel-status"></div>
+    <div id="search-index-progress"></div>
+    <div id="search-index-result"></div>
+  </section>
+</main>
+</div>
+<script src="/admin.js"></script>
+<script src="/admin_search_index.js"></script>
+</body>
+</html>

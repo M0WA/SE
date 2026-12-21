@@ -166,3 +166,18 @@ func TestRankingOverridesValues_BoostFactor_CombinesTermAndDomain(t *testing.T) 
 		t.Errorf("expected domain and term boosts to multiply to 3.0, got %v", f)
 	}
 }
+
+func TestRankingOverrides_CJKTermsExpandToBigrams(t *testing.T) {
+	s := domain.DefaultRankingOverrides()
+	s.Set(domain.RankingOverridesValues{
+		BlockedTerms: []string{"广告位"},
+		BoostedTerms: map[string]float64{"普通话": 2},
+	})
+	v := s.Get()
+	if len(v.BlockedTerms) != 2 || v.BlockedTerms[0] != "广告" || v.BlockedTerms[1] != "告位" {
+		t.Errorf("blocked CJK term must expand to bigrams, got %+v", v.BlockedTerms)
+	}
+	if v.BoostedTerms["普通"] != 2 || v.BoostedTerms["通话"] != 2 {
+		t.Errorf("boosted CJK term must expand to bigrams, got %+v", v.BoostedTerms)
+	}
+}

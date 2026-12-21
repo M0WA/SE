@@ -4,11 +4,13 @@ import (
 	"html"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 // Snippet extracts a text window around the first match and highlights it.
 // phrases take priority over terms for centering/highlighting so nothing
-// double-wraps. text is untrusted, so it's always HTML-escaped before any
+// double-wraps. The window is cut on character boundaries, so the result is
+// valid UTF-8 for CJK, Cyrillic and umlaut text alike. text is untrusted, so it's always HTML-escaped before any
 // <mark> tag is added (a term with an HTML metacharacter like "AT&T" may
 // then fail to highlight -- acceptable).
 func Snippet(text string, phrases, terms []string, maxLen int) string {
@@ -25,16 +27,24 @@ func Snippet(text string, phrases, terms []string, maxLen int) string {
 		if len(text) <= maxLen {
 			return html.EscapeString(text)
 		}
-		return html.EscapeString(text[:maxLen]) + "…"
+		return html.EscapeString(text[:runeBoundaryBefore(text, maxLen)]) + "…"
 	}
 
 	start := pos - 60
 	if start < 0 {
 		start = 0
 	}
+	// Step the window start forward to the next character boundary; the
+	// end is stepped backward below. pos itself is a boundary, so start
+	// never passes it.
+	for start < pos && !utf8.RuneStart(text[start]) {
+		start++
+	}
 	end := start + maxLen
-	if end > len(text) {
+	if end >= len(text) {
 		end = len(text)
+	} else {
+		end = runeBoundaryBefore(text, end)
 	}
 	snippet := html.EscapeString(text[start:end])
 
@@ -51,6 +61,16 @@ func Snippet(text string, phrases, terms []string, maxLen int) string {
 		snippet += " …"
 	}
 	return snippet
+}
+
+// runeBoundaryBefore returns the largest index <= i at which s starts a
+// character, so s[:result] never ends in the middle of a multibyte
+// sequence. i must be < len(s).
+func runeBoundaryBefore(s string, i int) int {
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
 }
 
 // caseInsensitiveFinder compiles word into a case-insensitive regexp whose

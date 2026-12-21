@@ -176,6 +176,8 @@ func main() {
 		{"search: sort order", c.checkSearchSort},
 		{"security: wrong password rejected", c.checkWrongPasswordRejected(creds.AdminUser)},
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
+		{"security: unauthenticated request to the admin search-index endpoints rejected", c.checkUnauthenticatedSearchIndexRejected},
+		{"search: a query with no searchable terms is a 400 (single letter)", c.checkSearchNoSearchableTerms},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
 		{"security: /search/api/index needs the internal key, not a session", c.checkIndexRouteNeedsKey},
 	}
@@ -209,6 +211,9 @@ func main() {
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
 		{"admin: document upload indexes a text file, then cleans up", c.checkAdminDocumentUpload},
+		{"admin: search index status contract (exact keys, methods, idle cancel is 409)", c.checkAdminSearchIndexStatusContract},
+		{"search: Chinese, Japanese, Korean, Thai and Cyrillic text is found (uploaded, searched, removed)", c.checkSearchUnicodeScripts},
+		{"admin: search index rebuild starts, rejects a concurrent start, and never stays running", c.checkAdminSearchIndexRebuild},
 		{"admin: read configured upload size limits", c.checkReadUploadSizeLimits},
 		{"admin: document upload rejects an oversized file", c.checkAdminDocumentUploadRejectsOversized},
 	})
@@ -238,6 +243,7 @@ func main() {
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
 			{"security: user forbidden from the admin active-model endpoint", c.checkUserForbiddenFromActiveModel},
+			{"security: user forbidden from the admin search-index endpoints", c.checkUserForbiddenFromSearchIndex},
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
@@ -2958,6 +2964,32 @@ func (c *client) uploadDocumentJob(filename, contentType string, data []byte, in
 	return out, nil
 }
 
+// awaitDocumentJob polls an uploaded document's job until it is done (returning the final job
+// state) or failed/timed out (an error).
+func (c *client) awaitDocumentJob(jobID string) (documentJobResponse, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var got documentJobResponse
+		status, err := c.getJSON(pathAdminDocumentJobs+jobID, &got)
+		if err != nil {
+			return documentJobResponse{}, err
+		}
+		if status != http.StatusOK {
+			return documentJobResponse{}, fmt.Errorf("expected 200 polling job status, got %d", status)
+		}
+		if got.Status == "done" {
+			return got, nil
+		}
+		if got.Status == "failed" {
+			return documentJobResponse{}, fmt.Errorf("document job failed: %s", got.Error)
+		}
+		if time.Now().After(deadline) {
+			return documentJobResponse{}, fmt.Errorf("timed out waiting for document job to finish (last status: %s)", got.Status)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // checkAdminDocumentUpload proves the admin Document-upload feature end to
 // end against a real deployment: uploads a small text fixture, polls until
 // it's indexed, confirms the resulting document's text round-trips through
@@ -2973,27 +3005,9 @@ func (c *client) checkAdminDocumentUpload() error {
 	}
 	defer c.deleteRequest(pathAdminDocumentJobs + job.ID)
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var got documentJobResponse
-		status, err := c.getJSON(pathAdminDocumentJobs+job.ID, &got)
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("expected 200 polling job status, got %d", status)
-		}
-		if got.Status == "done" {
-			job = got
-			break
-		}
-		if got.Status == "failed" {
-			return fmt.Errorf("document job failed: %s", got.Error)
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out waiting for document job to finish (last status: %s)", got.Status)
-		}
-		time.Sleep(200 * time.Millisecond)
+	job, err = c.awaitDocumentJob(job.ID)
+	if err != nil {
+		return err
 	}
 	if job.DocID == "" {
 		return fmt.Errorf("expected doc_id to be set once done")

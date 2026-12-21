@@ -29,4 +29,4 @@ The second panel is a plain inverted-index lookup: type a single token (not a ph
 > - If a result's composed score doesn't add up to its final score, the detail page tells you why: an admin ranking boost or block from Overrides was applied on top.
 
 ---
-← [Jobs](jobs.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [PageRank](pagerank.md) →
+← [Search index](search-index.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [PageRank](pagerank.md) →

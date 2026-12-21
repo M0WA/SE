@@ -738,6 +738,26 @@ func (r *Repository) migrateDocumentColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "documents", existing, "simhash", "simhash TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	// tokenizer_version/index_vocabulary back the admin "Rebuild search
+	// index" job. DEFAULT 1 marks every pre-existing row as built by the
+	// legacy tokenizer (outdated); index_vocabulary defaults true and is
+	// corrected once, right after the column is first added, from the
+	// uploads that explicitly opted out of keyword indexing.
+	addedIndexVocabulary := !existing["index_vocabulary"]
+	if err := r.addColumnIfMissing(ctx, "documents", existing, "tokenizer_version", "tokenizer_version INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "documents", existing, "index_vocabulary", "index_vocabulary BOOLEAN NOT NULL DEFAULT true"); err != nil {
+		return err
+	}
+	if addedIndexVocabulary {
+		if err := r.backfillIndexVocabulary(ctx); err != nil {
+			return err
+		}
+	}
+	if err := r.ensureIndex(ctx, "documents", "idx_documents_tokenizer_version", "tokenizer_version"); err != nil {
+		return err
+	}
 	if err := r.backfillHost(ctx); err != nil {
 		return err
 	}
@@ -745,6 +765,20 @@ func (r *Repository) migrateDocumentColumns(ctx context.Context) error {
 		return err
 	}
 	return r.backfillPageRank(ctx)
+}
+
+// backfillIndexVocabulary marks documents created by an upload that opted
+// out of keyword indexing (document_jobs.index_vocabulary = false) as such
+// on documents.index_vocabulary, so a later search-index rebuild does not
+// create postings the admin deliberately kept out of keyword search. Runs
+// once, when the column is first added.
+func (r *Repository) backfillIndexVocabulary(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE documents SET index_vocabulary = false
+		WHERE id IN (SELECT doc_id FROM document_jobs WHERE index_vocabulary = false AND doc_id <> '')`)
+	if err != nil {
+		return fmt.Errorf("backfilling index_vocabulary: %w", err)
+	}
+	return nil
 }
 
 // migrateDocumentAliasColumns adds host to a document_aliases table
@@ -983,14 +1017,6 @@ func (r *Repository) SaveDocumentOptionalVocabulary(ctx context.Context, doc dom
 }
 
 func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embeddings map[string][]float32, maxVersions, titleWeight int, indexVocabulary bool) error {
-	// The title is repeated titleWeight times before the body -- no
-	// BM25F-style fielded formula, so this is how a title match counts
-	// more than a body match. A non-positive value (e.g. an older test's
-	// zero) is treated as 1, not "no title." Only affects documents
-	// crawled after the setting changes.
-	if titleWeight <= 0 {
-		titleWeight = 1
-	}
 	// Warms upsertEmbeddingStmt's lazy sync.Once BEFORE opening the
 	// transaction below, not after: preparing it needs its own pool
 	// connection, and SQLite's pool is capped at exactly one (see
@@ -1003,7 +1029,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	if _, err := r.prepareUpsertEmbeddingStmt(ctx); err != nil {
 		return fmt.Errorf("preparing embedding upsert statement: %w", err)
 	}
-	tokens := domain.Tokenize(strings.Repeat(doc.Title+" ", titleWeight) + doc.Text)
+	tokens := indexTokens(doc.Title, doc.Text, titleWeight)
 	// documents.embedding/norm_embedding are retired (vectors now live in
 	// document_embeddings) -- migrations only add columns, never drop
 	// them, so these stay NOT NULL but always written empty now.
@@ -1086,6 +1112,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 
 	if _, err := tx.ExecContext(ctx, r.dialect.UpsertDocumentSQL(),
 		doc.ID, doc.URL, doc.Title, doc.Text, len(tokens), embBlob, normEmbedding, pagerank, host, version, now, contentHash, simhash,
+		domain.TokenizerVersion, indexVocabulary,
 	); err != nil {
 		return fmt.Errorf("saving document: %w", err)
 	}
@@ -1105,22 +1132,8 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	}
 
 	if indexVocabulary {
-		counts := make(map[string]int)
-		for _, t := range tokens {
-			counts[t]++
-		}
-		terms := make([]string, 0, len(counts))
-		for term := range counts {
-			terms = append(terms, term)
-		}
-		for start := 0; start < len(terms); start += saveDocumentInsertBatchSize {
-			end := start + saveDocumentInsertBatchSize
-			if end > len(terms) {
-				end = len(terms)
-			}
-			if err := r.insertPostingsBatch(ctx, tx, doc.ID, terms[start:end], counts); err != nil {
-				return err
-			}
+		if err := r.writePostings(ctx, tx, doc.ID, tokens); err != nil {
+			return err
 		}
 	}
 
@@ -1149,6 +1162,137 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	}
 
 	return tx.Commit()
+}
+
+// indexTokens is the one place that decides which terms a document is
+// indexed under: the title repeated titleWeight times before the body -- no
+// BM25F-style fielded formula, so this is how a title match counts more than
+// a body match. A non-positive titleWeight (e.g. an older test's zero) is
+// treated as 1, not "no title." Shared by SaveDocument (crawl) and
+// ReindexDocument (admin rebuild) so the two can never diverge.
+func indexTokens(title, text string, titleWeight int) []string {
+	if titleWeight <= 0 {
+		titleWeight = 1
+	}
+	return domain.Tokenize(strings.Repeat(title+" ", titleWeight) + text)
+}
+
+// writePostings inserts one postings row per distinct token (with its
+// frequency) in saveDocumentInsertBatchSize batches. The caller has already
+// deleted the document's old postings in the same transaction.
+func (r *Repository) writePostings(ctx context.Context, tx *sql.Tx, docID string, tokens []string) error {
+	counts := make(map[string]int)
+	for _, t := range tokens {
+		counts[t]++
+	}
+	terms := make([]string, 0, len(counts))
+	for term := range counts {
+		terms = append(terms, term)
+	}
+	for start := 0; start < len(terms); start += saveDocumentInsertBatchSize {
+		end := start + saveDocumentInsertBatchSize
+		if end > len(terms) {
+			end = len(terms)
+		}
+		if err := r.insertPostingsBatch(ctx, tx, docID, terms[start:end], counts); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// DocumentIDsNeedingReindex lists up to limit document IDs that sort after
+// afterID and were indexed by a tokenizer older than version, in id order --
+// keyset paging, so a rebuild over millions of documents never loads the
+// whole ID set. Documents already on the current version (including ones a
+// crawl saved after the tokenizer changed) are never returned.
+func (r *Repository) DocumentIDsNeedingReindex(ctx context.Context, afterID string, version, limit int) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx,
+		r.ph(`SELECT id FROM documents WHERE id > %s AND tokenizer_version < %s ORDER BY id LIMIT %s`, 1, 2, 3),
+		afterID, version, limit)
+	if err != nil {
+		return nil, fmt.Errorf("listing documents needing reindex: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning document id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing documents needing reindex: %w", err)
+	}
+	return ids, nil
+}
+
+// CountDocumentsBelowTokenizerVersion counts documents indexed by a
+// tokenizer older than version -- the "search index is outdated" signal.
+func (r *Repository) CountDocumentsBelowTokenizerVersion(ctx context.Context, version int) (int, error) {
+	var n int
+	err := r.db.QueryRowContext(ctx,
+		r.ph(`SELECT COUNT(*) FROM documents WHERE tokenizer_version < %s`, 1), version).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("counting outdated documents: %w", err)
+	}
+	return n, nil
+}
+
+// ReindexDocument rebuilds one document's postings and doc_length from its
+// stored title/text with the current tokenizer, in a single transaction, and
+// stamps it with version. found is false when the document no longer exists
+// (deleted mid-run); skipped is true when it is already at version or newer
+// (a crawl re-saved it, or another run got there first) -- both make a
+// concurrent or repeated run safe and idempotent.
+//
+// The row is read inside the transaction with a row lock (Postgres/MySQL),
+// so a concurrent crawl re-save of the same document waits and the text
+// indexed here is always the freshest. Lock order -- documents row first,
+// then postings -- is the same as SaveDocument's, so no new deadlock cycle.
+// Postings are rebuilt only when the document's index_vocabulary flag is
+// set, so uploads kept out of keyword search stay out. Pagerank, links,
+// versions, fingerprints and embeddings are untouched. The returned
+// Document carries just ID/URL/Title/Text, for the caller's re-embedding.
+func (r *Repository) ReindexDocument(ctx context.Context, id string, titleWeight, version int) (doc domain.Document, skipped, found bool, err error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return domain.Document{}, false, false, fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var url, title, text sql.NullString
+	var indexVocabulary bool
+	var current int
+	selectSQL := r.ph(`SELECT url, title, text, index_vocabulary, tokenizer_version FROM documents WHERE id = %s`, 1) + r.dialect.RowLockSuffix()
+	switch selectErr := tx.QueryRowContext(ctx, selectSQL, id).Scan(&url, &title, &text, &indexVocabulary, &current); {
+	case selectErr == sql.ErrNoRows:
+		return domain.Document{}, false, false, nil
+	case selectErr != nil:
+		return domain.Document{}, false, false, fmt.Errorf("reading document %s: %w", id, selectErr)
+	}
+	doc = domain.Document{ID: id, URL: url.String, Title: title.String, Text: text.String}
+	if current >= version {
+		return doc, true, true, nil
+	}
+
+	tokens := indexTokens(doc.Title, doc.Text, titleWeight)
+	if _, err := tx.ExecContext(ctx, r.ph(`UPDATE documents SET doc_length = %s, tokenizer_version = %s WHERE id = %s`, 1, 2, 3), len(tokens), version, id); err != nil {
+		return domain.Document{}, false, false, fmt.Errorf("updating document %s: %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, r.ph(`DELETE FROM postings WHERE doc_id = %s`, 1), id); err != nil {
+		return domain.Document{}, false, false, fmt.Errorf("deleting old postings of %s: %w", id, err)
+	}
+	if indexVocabulary {
+		if err := r.writePostings(ctx, tx, id, tokens); err != nil {
+			return domain.Document{}, false, false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return domain.Document{}, false, false, fmt.Errorf("committing reindex of %s: %w", id, err)
+	}
+	return doc, false, true, nil
 }
 
 // saveDocumentEmbeddings upserts one document_embeddings row per

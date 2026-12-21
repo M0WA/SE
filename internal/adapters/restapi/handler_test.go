@@ -998,6 +998,7 @@ func TestHandleStaticAdminJS_ServesEveryRegisteredJSFile(t *testing.T) {
 		"/admin_agent.js", "/admin_search.js", "/admin_search_result.js",
 		"/admin_pagerank.js", "/admin_embeddings.js", "/admin_embedding_endpoints.js",
 		"/admin_embedding_endpoint.js", "/admin_database.js", "/admin_content_dedup.js",
+		"/admin_search_index.js",
 	}
 	for _, path := range adminJSPaths {
 		t.Run(path, func(t *testing.T) { assertServesJS(t, h.RoutesAdmin(), path) })
@@ -1013,7 +1014,7 @@ func TestHandleStaticAdminPage_ServesEveryRegisteredHTMLShell(t *testing.T) {
 	h, cookie := adminAuthedHandlerFromConfig(t, restapi.Config{})
 	paths := []string{
 		"/admin/chat/settings", "/admin/mcp-servers", "/admin/mcp-servers/some-id",
-		"/admin/agents", "/admin/agents/some-id", "/admin/content_dedup",
+		"/admin/agents", "/admin/agents/some-id", "/admin/content_dedup", "/admin/search-index",
 	}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {

@@ -444,3 +444,48 @@ test('the top-level loadOverview() surfaces a rejection in #overview-status inst
     process.off('unhandledRejection', onUnhandled);
   }
 });
+
+test('loadSearchIndexNotice shows a link to the Search index page when documents are outdated', async () => {
+  const { loadSearchIndexNotice } = loadFixture();
+  await flush();
+  global.fetch = async () => ({ ok: true, json: async () => ({ outdated: true, outdated_documents: 7, in_progress: false }) });
+  const el = document.getElementById('overview-index-notice');
+  await loadSearchIndexNotice(el);
+  assert.equal(el.hidden, false);
+  assert.match(el.textContent, /^7 documents are still indexed with an older tokenizer/);
+  const link = el.querySelector('a');
+  assert.equal(link.getAttribute('href'), '/admin/search-index');
+  assert.equal(link.textContent, 'Rebuild the search index.');
+});
+
+test('loadSearchIndexNotice uses the singular and mentions a running rebuild', async () => {
+  const { loadSearchIndexNotice } = loadFixture();
+  await flush();
+  global.fetch = async () => ({ ok: true, json: async () => ({ outdated: true, outdated_documents: 1, in_progress: true }) });
+  const el = document.getElementById('overview-index-notice');
+  await loadSearchIndexNotice(el);
+  assert.match(el.textContent, /^1 document is still indexed/);
+  assert.equal(el.querySelector('a').textContent, 'A rebuild is in progress.');
+});
+
+test('loadSearchIndexNotice stays hidden when nothing is outdated', async () => {
+  const { loadSearchIndexNotice } = loadFixture();
+  await flush();
+  global.fetch = async () => ({ ok: true, json: async () => ({ outdated: false, outdated_documents: 0 }) });
+  const el = document.getElementById('overview-index-notice');
+  el.hidden = false;
+  el.textContent = 'stale';
+  await loadSearchIndexNotice(el);
+  assert.equal(el.hidden, true);
+  assert.equal(el.textContent, '');
+});
+
+test('loadSearchIndexNotice stays hidden and silent when the status fetch fails', async () => {
+  const { loadSearchIndexNotice } = loadFixture();
+  await flush();
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => 'search index not configured' });
+  const el = document.getElementById('overview-index-notice');
+  el.hidden = false;
+  await assert.doesNotReject(() => loadSearchIndexNotice(el));
+  assert.equal(el.hidden, true);
+});

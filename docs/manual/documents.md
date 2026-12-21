@@ -26,11 +26,11 @@ Below the domain list, matching pages show as a table of URL, title, and host �
 
 ## Vocabulary
 
-Lists every distinct term the index has tokenized out of crawled content, with a document frequency (pages containing it) and a total frequency (occurrences across the corpus). Unlike domain/URL search, this list is server-paged and server-sorted, so it stays accurate and fast at any vocabulary size — nothing here is capped to an in-memory sample.
+Lists every distinct term the index has tokenized out of crawled content (words of at least 2 characters in space-separated scripts, two-character groups for Chinese/Japanese/Korean, three-character groups for Thai -- see [Search index](search-index.md)), with a document frequency (pages containing it) and a total frequency (occurrences across the corpus). Unlike domain/URL search, this list is server-paged and server-sorted, so it stays accurate and fast at any vocabulary size — nothing here is capped to an in-memory sample.
 
 ## Filtering, sorting, and paging vocabulary
 
-The filter box is a plain substring match (not regex), server-side against the lowercased term, so mixed-case searches still work. Click a column header to sort — clicking the active column flips direction; term starts ascending, the two frequency columns start descending (most frequent first). "Per page" sets row count; Previous/Next page through the filtered, sorted set. The summary line shows the true corpus-wide vocabulary size, and, while filtering, how many terms matched.
+The filter box is a plain substring match (not regex), server-side against the term, normalized the same way as indexed text (Unicode NFKC and lowercase; accents are kept), so mixed-case and fullwidth searches still work. Click a column header to sort — clicking the active column flips direction; term starts ascending, the two frequency columns start descending (most frequent first). "Per page" sets row count; Previous/Next page through the filtered, sorted set. The summary line shows the true corpus-wide vocabulary size, and, while filtering, how many terms matched.
 
 ## Why vocabulary matters: fuzzy correction
 

@@ -397,6 +397,18 @@ test('renderAdminNav renders Overview plus every group from ADMIN_NAV_GROUPS', (
   assert.deepEqual(contentLinks, ['Documents', 'Upload', 'Content dedup']);
 });
 
+test('renderAdminNav lists the Search index page in the Index group, after Jobs', () => {
+  setupDOM('<!doctype html><html><body><nav id="admin-rail"></nav></body></html>', 'http://x/admin/search-index');
+  const { renderAdminNav } = load();
+  renderAdminNav();
+  const groups = Array.from(document.getElementById('admin-rail').querySelectorAll('.rail-group'));
+  const indexGroup = groups.find((g) => g.querySelector('.rail-tab').textContent === 'Index');
+  const links = Array.from(indexGroup.querySelectorAll('a'));
+  assert.deepEqual(links.map((a) => a.textContent), ['Crawler', 'Jobs', 'Search index']);
+  assert.equal(links[2].getAttribute('href'), '/admin/search-index');
+  assert.equal(links[2].getAttribute('aria-current'), 'page');
+});
+
 test('renderAdminNav includes a Chat group linking to the settings page\'s chat section', () => {
   setupDOM('<!doctype html><html><body><nav id="admin-rail"></nav></body></html>', 'http://x/admin/settings');
   const { renderAdminNav } = load();

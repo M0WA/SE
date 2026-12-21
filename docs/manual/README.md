@@ -32,6 +32,7 @@ Everything about running and using SE: installing and configuring a deployment, 
 - **[Crawl](crawl.md)** -- Start a new crawl of a site, a one-off run or a repeating schedule.
 - **[Schedule detail](schedule-detail.md)** -- The edit view for one existing crawl schedule.
 - **[Jobs](jobs.md)** -- The operational view of crawling: every schedule set up, and every job ever executed, most recent first.
+- **[Search index](search-index.md)** -- How text is split into searchable terms in any script, and the button that rebuilds documents indexed by an older tokenizer.
 
 ## Relevance
 

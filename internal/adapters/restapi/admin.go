@@ -277,9 +277,10 @@ func (h *Handler) handleAdminVocabulary(w http.ResponseWriter, r *http.Request) 
 	}
 	limit := intQueryParam(r, "limit", defaultVocabularyPageSize, true)
 	offset := intQueryParam(r, "offset", 0, false)
-	// Indexed terms are always lowercased at tokenize time (domain.Tokenize),
-	// so a mixed-case search would otherwise silently miss matches.
-	search := strings.ToLower(r.URL.Query().Get("search"))
+	// Indexed terms are always NFKC-normalized and lowercased at tokenize
+	// time (domain.Tokenize), so an un-normalized search (mixed case,
+	// fullwidth letters) would otherwise silently miss matches.
+	search := domain.NormalizeText(r.URL.Query().Get("search"))
 	sortBy := vocabularySortParam(r, "sort", "doc_freq", "term", "doc_freq", "total_freq")
 	sortDir := vocabularySortParam(r, "dir", "desc", "asc", "desc")
 	vocabSize, matched, terms, err := h.admin.VocabularyStats(r.Context(), limit, offset, search, sortBy, sortDir)

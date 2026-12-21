@@ -3,16 +3,27 @@ package domain
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
+// cutAtRuneBoundary returns s[:maxBytes], moved back to the start of a
+// character so a multibyte character (CJK, umlauts, emoji) is never split
+// into invalid UTF-8. The caller guarantees maxBytes < len(s).
+func cutAtRuneBoundary(s string, maxBytes int) string {
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
 // TruncateWithNote caps s at max bytes, appending a note naming the
-// original length -- so truncated, unbounded text (a hook's stdout, a
+// original length (cut on a character boundary, so valid UTF-8 stays valid) -- so truncated, unbounded text (a hook's stdout, a
 // tool result fed to a chat model) never looks complete when it isn't.
 func TruncateWithNote(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes] + fmt.Sprintf("... [truncated, %d bytes total]", len(s))
+	return cutAtRuneBoundary(s, maxBytes) + fmt.Sprintf("... [truncated, %d bytes total]", len(s))
 }
 
 // TruncateWithEllipsis caps s at max bytes, appending plain "..." -- used by
@@ -23,7 +34,7 @@ func TruncateWithEllipsis(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxBytes] + "..."
+	return cutAtRuneBoundary(s, maxBytes) + "..."
 }
 
 // RedactSecret replaces every occurrence of secret in s with "[REDACTED]"

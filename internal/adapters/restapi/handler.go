@@ -82,6 +82,9 @@ var adminPageRankHTML []byte
 //go:embed admin_embeddings.html
 var adminEmbeddingsHTML []byte
 
+//go:embed admin_search_index.html
+var adminSearchIndexHTML []byte
+
 //go:embed admin_embedding_endpoints.html
 var adminEmbeddingEndpointsHTML []byte
 
@@ -148,6 +151,9 @@ var adminPageRankJS []byte
 
 //go:embed admin_embeddings.js
 var adminEmbeddingsJS []byte
+
+//go:embed admin_search_index.js
+var adminSearchIndexJS []byte
 
 //go:embed admin_embedding_endpoints.js
 var adminEmbeddingEndpointsJS []byte
@@ -227,6 +233,10 @@ type Handler struct {
 	admin         ports.AdminRepository
 	pageRank      ports.PageRankRepository
 	embeddingRepo ports.EmbeddingRepository
+	// searchIndexRepo, when set (admin-server only), backs the "Rebuild
+	// search index" admin page; without it, those endpoints report
+	// unavailable.
+	searchIndexRepo ports.SearchIndexRepository
 	// contentDedupRepo, when set (admin-server only), backs the
 	// content-dedup admin page's status/recompute endpoints; without it,
 	// those endpoints report unavailable.
@@ -371,6 +381,10 @@ type Config struct {
 	// this recompute refreshes, not just the one active for search.
 	EmbeddingRepo ports.EmbeddingRepository
 	Embedders     map[string]ports.EmbeddingProvider
+	// SearchIndexRepo, set on admin-server only, backs the "Rebuild search
+	// index" page (status, rebuild, cancel) -- same *sqlrepo.Repository as
+	// EmbeddingRepo. cmd/search must not set it.
+	SearchIndexRepo ports.SearchIndexRepository
 	// ContentDedupRepo, set on admin-server only, backs the content-dedup
 	// admin page's status display and "recompute now" button.
 	ContentDedupRepo ports.ContentDedupRepository
@@ -503,6 +517,7 @@ func New(cfg Config) *Handler {
 		admin:                 cfg.Admin,
 		pageRank:              cfg.PageRank,
 		embeddingRepo:         cfg.EmbeddingRepo,
+		searchIndexRepo:       cfg.SearchIndexRepo,
 		contentDedupRepo:      cfg.ContentDedupRepo,
 		embedders:             cfg.Embedders,
 		settings:              cfg.Settings,
@@ -682,6 +697,8 @@ func (h *Handler) RoutesAdmin() http.Handler {
 	mux.HandleFunc("/admin_pagerank.js", h.handleAdminPageRankJS)
 	mux.HandleFunc("/admin/embeddings", h.requireAdminAuthPage(h.handleAdminEmbeddingsPage))
 	mux.HandleFunc("/admin_embeddings.js", h.handleAdminEmbeddingsJS)
+	mux.HandleFunc("/admin/search-index", h.requireAdminAuthPage(h.handleAdminSearchIndexPage))
+	mux.HandleFunc("/admin_search_index.js", h.handleAdminSearchIndexJS)
 	mux.HandleFunc("/admin/embeddings/endpoints", h.requireAdminAuthPage(h.handleAdminEmbeddingEndpointsPage))
 	mux.HandleFunc("/admin_embedding_endpoints.js", h.handleAdminEmbeddingEndpointsJS)
 	mux.HandleFunc("/admin/embeddings/endpoint/{id}", h.requireAdminAuthPage(h.handleAdminEmbeddingEndpointPage))
@@ -749,6 +766,9 @@ func (h *Handler) RoutesAdmin() http.Handler {
 	mux.HandleFunc("POST /admin/api/pagerank/recompute", h.requireAdminAuthAPI(h.handleAdminPageRankRecompute))
 	mux.HandleFunc("GET /admin/api/embeddings/recompute", h.requireAdminAuthAPI(h.handleAdminEmbeddingsRecomputeStatus))
 	mux.HandleFunc("POST /admin/api/embeddings/recompute", h.requireAdminAuthAPI(h.handleAdminEmbeddingsRecomputeStart))
+	mux.HandleFunc("GET /admin/api/search-index", h.requireAdminAuthAPI(h.handleAdminSearchIndexStatus))
+	mux.HandleFunc("POST /admin/api/search-index/rebuild", h.requireAdminAuthAPI(h.handleAdminSearchIndexRebuild))
+	mux.HandleFunc("POST /admin/api/search-index/cancel", h.requireAdminAuthAPI(h.handleAdminSearchIndexCancel))
 	mux.HandleFunc("GET /admin/api/database", h.requireAdminAuthAPI(h.handleAdminDatabase))
 	mux.HandleFunc("POST /admin/api/database/clear-content", h.requireAdminAuthAPI(h.handleAdminClearContent))
 	mux.HandleFunc("POST /admin/api/database/clear-settings", h.requireAdminAuthAPI(h.handleAdminClearSettings))
@@ -836,6 +856,14 @@ func (h *Handler) handleAdminPageRankJS(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) handleAdminEmbeddingsJS(w http.ResponseWriter, r *http.Request) {
 	serveStatic(w, r, jsContentType, adminEmbeddingsJS)
+}
+
+func (h *Handler) handleAdminSearchIndexPage(w http.ResponseWriter, r *http.Request) {
+	serveStatic(w, r, contentTypeHTML, adminSearchIndexHTML)
+}
+
+func (h *Handler) handleAdminSearchIndexJS(w http.ResponseWriter, r *http.Request) {
+	serveStatic(w, r, jsContentType, adminSearchIndexJS)
 }
 
 func (h *Handler) handleAdminEmbeddingEndpointsJS(w http.ResponseWriter, r *http.Request) {

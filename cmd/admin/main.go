@@ -67,6 +67,17 @@ func main() {
 		log.Print("resuming an embedding recompute left in-progress from a previous restart")
 	}
 
+	// Same for a "Rebuild search index" run: continue from its LastDocID
+	// checkpoint instead of leaving the admin page stuck on in-progress.
+	searchReindexDeps := application.SearchReindexDeps{
+		Repo: repo, Embedders: embedders, Settings: repo,
+		TitleWeight:          func() int { return opSettings.Get().TitleWeight },
+		EmbeddingTitleWeight: func() float64 { return opSettings.Get().EmbeddingTitleWeight },
+	}
+	if application.ResumeStaleSearchReindexIfAny(ctx, searchReindexDeps) {
+		log.Print("resuming a search index rebuild left in-progress from a previous restart")
+	}
+
 	// Best-effort, non-fatal: seeds starter Agent rows for a fresh
 	// deployment; one with any agents already configured is untouched.
 	if err := repo.SeedDefaultAgents(ctx); err != nil {
@@ -110,6 +121,7 @@ func main() {
 		Admin:                 repo,
 		PageRank:              repo,
 		EmbeddingRepo:         repo,
+		SearchIndexRepo:       repo,
 		ContentDedupRepo:      repo,
 		Embedders:             embedders,
 		Settings:              settings,

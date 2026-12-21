@@ -554,14 +554,14 @@ func TestHybridSearch_EmptyQueryRejected(t *testing.T) {
 	}
 }
 
-// A non-blank query the tokenizer reduces to nothing (other scripts, short
-// words, stopwords, exclusions only) gets an honest message instead of
+// A non-blank query the tokenizer reduces to nothing (single letters,
+// stopwords, symbols, exclusions only) gets an honest message instead of
 // claiming the query was empty.
 func TestHybridSearch_UnsearchableQueryExplainsWhy(t *testing.T) {
 	svc := application.NewHybridSearchService(&fakeSQLRepo{}, map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: &fakeEmbedder{}}, domain.NewTuningSettings(0.5, domain.DefaultBM25K1, domain.DefaultBM25B), nil, nil, nil, nil)
-	for _, q := range []string{"普通话", "小", "ab", "the", "-hund"} {
+	for _, q := range []string{"a", "я", "ü", "the", "-hund", "😀", "..."} {
 		_, err := svc.Search(context.Background(), q, ports.SearchQuery{TopK: 10})
-		if err == nil || !strings.Contains(err.Error(), "no searchable terms") || !strings.Contains(err.Error(), "not indexed") {
+		if err == nil || !strings.Contains(err.Error(), "no searchable terms") || !strings.Contains(err.Error(), "at least 2 characters") {
 			t.Errorf("query %q: expected the no-searchable-terms error, got %v", q, err)
 		}
 	}
@@ -1553,6 +1553,26 @@ func TestHybridSearch_FuzzyMatch_NoCloseVocabularyTermLeftUncorrected(t *testing
 	}
 	if len(results[0].CorrectedTerms) != 0 {
 		t.Errorf("expected no correction for a term with nothing close in vocabulary, got %+v", results[0].CorrectedTerms)
+	}
+}
+
+// TestHybridSearch_FuzzyMatch_SkipsShortAndNGramTerms: a two-character word
+// or a CJK bigram with zero hits must not be "corrected" to some unrelated
+// near term -- at edit distance 2 everything that short would match.
+func TestHybridSearch_FuzzyMatch_SkipsShortAndNGramTerms(t *testing.T) {
+	vocabulary := domain.NewVocabularyCache([]domain.TermStat{
+		{Term: "katzen", DocFreq: 1, TotalFreq: 5}, {Term: "so", DocFreq: 9, TotalFreq: 99}, {Term: "东京", DocFreq: 9, TotalFreq: 99},
+	})
+	embedder := &fakeEmbedder{vec: []float32{1, 0}}
+	for _, q := range []string{"katzen go", "katzen 北京"} {
+		svc := application.NewHybridSearchService(newFuzzyTestRepo(), map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: embedder}, domain.NewTuningSettings(0.5, domain.DefaultBM25K1, domain.DefaultBM25B), nil, nil, domain.NewCorpusStatsCache(1, 10), vocabulary)
+		results, err := svc.Search(context.Background(), q, ports.SearchQuery{TopK: 10})
+		if err != nil {
+			t.Fatalf("%q: %v", q, err)
+		}
+		if len(results) != 1 || len(results[0].CorrectedTerms) != 0 {
+			t.Errorf("%q: expected no corrections for short/n-gram terms, got %+v", q, results)
+		}
 	}
 }
 

@@ -128,3 +128,14 @@ func TestVocabularyCache_NilCacheIsNilSafe(t *testing.T) {
 	}
 	c.Set([]domain.TermStat{{Term: "cats"}}) // must not panic
 }
+
+// TestNearestTerm_LengthPrefilterCountsCharactersNotBytes: the cheap
+// length-difference skip must use characters. "приве" vs "привет" differ by
+// 2 bytes but 1 character, so a distance-1 correction must still find it.
+func TestNearestTerm_LengthPrefilterCountsCharactersNotBytes(t *testing.T) {
+	vocabulary := []domain.TermStat{{Term: "привет", DocFreq: 1, TotalFreq: 1}}
+	term, dist, found := domain.NearestTerm("приве", vocabulary, 1)
+	if !found || term != "привет" || dist != 1 {
+		t.Errorf("got %q %d %v, want привет 1 true", term, dist, found)
+	}
+}

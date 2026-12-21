@@ -367,3 +367,83 @@ func TestParsedQuery_SiteAllowed_ExcludedSiteWinsOverIncludedSite(t *testing.T) 
 		t.Error("expected the excluded site: filter to win over the included one")
 	}
 }
+
+func TestParseQuery_CJKTermsBecomeBigrams(t *testing.T) {
+	if got := domain.ParseQuery("普通话").Optional; !reflect.DeepEqual(got, []string{"普通", "通话"}) {
+		t.Errorf("Optional = %q", got)
+	}
+	if got := domain.ParseQuery("+普通话").Required; !reflect.DeepEqual(got, []string{"普通", "通话"}) {
+		t.Errorf("Required = %q", got)
+	}
+	// A CJK exclusion is one group: ALL bigrams must be present to veto.
+	if got := domain.ParseQuery("-普通话").ExcludedGroups; !reflect.DeepEqual(got, [][]string{{"普通", "通话"}}) {
+		t.Errorf("ExcludedGroups = %q", got)
+	}
+	if got := domain.ParseQuery("我").Optional; !reflect.DeepEqual(got, []string{"我"}) {
+		t.Errorf("single CJK character must be searchable, got %q", got)
+	}
+	if got := domain.ParseQuery("go").Optional; !reflect.DeepEqual(got, []string{"go"}) {
+		t.Errorf("two-letter word must be searchable, got %q", got)
+	}
+}
+
+func TestParseQuery_FullwidthOperatorsAndSpace(t *testing.T) {
+	q := domain.ParseQuery("＋普通话\u3000－广告 ＂你好 世界＂")
+	if !reflect.DeepEqual(q.Required, []string{"普通", "通话"}) {
+		t.Errorf("Required = %q", q.Required)
+	}
+	if !reflect.DeepEqual(q.ExcludedGroups, [][]string{{"广告"}}) {
+		t.Errorf("ExcludedGroups = %q", q.ExcludedGroups)
+	}
+	if !reflect.DeepEqual(q.Phrases, []string{"你好 世界"}) {
+		t.Errorf("Phrases = %q", q.Phrases)
+	}
+}
+
+func TestParseQuery_TypographicQuotesOpenPhrases(t *testing.T) {
+	for _, raw := range []string{"\u201cexakte phrase\u201d", "\u201eexakte phrase\u201c", "\u00abexakte phrase\u00bb"} {
+		q := domain.ParseQuery(raw)
+		if !reflect.DeepEqual(q.Phrases, []string{"exakte phrase"}) {
+			t.Errorf("ParseQuery(%q).Phrases = %q", raw, q.Phrases)
+		}
+	}
+	q := domain.ParseQuery("-\u201cexakte phrase\u201d")
+	if !reflect.DeepEqual(q.ExcludedPhrases, []string{"exakte phrase"}) {
+		t.Errorf("ExcludedPhrases = %q", q.ExcludedPhrases)
+	}
+}
+
+func TestParseQuery_CJKPhraseFeedsAllTermsAsBigrams(t *testing.T) {
+	q := domain.ParseQuery(`"普通话" 普通话`)
+	if !reflect.DeepEqual(q.Phrases, []string{"普通话"}) {
+		t.Errorf("Phrases = %q", q.Phrases)
+	}
+	// Optional bigrams and the phrase's bigrams are the same set.
+	if got := q.AllTerms(); !reflect.DeepEqual(got, []string{"普通", "通话"}) {
+		t.Errorf("AllTerms = %q", got)
+	}
+}
+
+func TestParsedQuery_Matches_CJKPhraseOverSpacelessText(t *testing.T) {
+	q := domain.ParseQuery(`"普通话"`)
+	if !q.Matches("标题", "他说普通话很好") {
+		t.Error("CJK phrase must match as a literal substring of spaceless text")
+	}
+	if q.Matches("标题", "他说通话普很好") {
+		t.Error("bigrams in the wrong order must not satisfy a phrase")
+	}
+	if ex := domain.ParseQuery(`-"普通话"`); ex.Matches("标题", "他说普通话") {
+		t.Error("an excluded CJK phrase must veto")
+	}
+}
+
+func TestParsedQuery_Matches_PhraseIsNFKCEqual(t *testing.T) {
+	q := domain.ParseQuery(`"ＡＢＣ definition"`)
+	if !q.Matches("t", "the abc definition here") {
+		t.Error("fullwidth phrase must match its ASCII form in the document")
+	}
+	q = domain.ParseQuery(`"café au lait"`)
+	if !q.Matches("t", "A cafe\u0301 au lait please") {
+		t.Error("composed phrase must match the combining-sequence form in the document")
+	}
+}
