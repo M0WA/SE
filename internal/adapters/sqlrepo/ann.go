@@ -488,6 +488,12 @@ func (r *Repository) TopSemanticMatches(ctx context.Context, queryVec []float32,
 // become a UNION of one such per-shard candidate-id subquery, joined back
 // to documents/document_embeddings for each candidate's full vector.
 func topSemanticMatchesQuery(provider string, shards int, queryVec []float32, limit int) (string, []interface{}, error) {
+	// The provider id becomes part of a column name (SQL cannot bind an
+	// identifier), so re-check the format every real id already has (see
+	// vectorColumnNameFor) right where it is used, not only at the callers.
+	if !domain.EmbeddingEndpointIDPattern.MatchString(provider) {
+		return "", nil, fmt.Errorf("invalid embedding provider id %q", provider)
+	}
 	if shards <= 1 {
 		col := vectorColumnNameFor(provider, 0, 1)
 		query := `SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank

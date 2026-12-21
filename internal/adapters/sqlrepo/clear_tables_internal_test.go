@@ -85,3 +85,16 @@ func TestContentDerivedSettingKeysMatchTheDeleteStatement(t *testing.T) {
 		t.Fatalf("ClearContent's DELETE ... IN (?, ?, ?, ?, ?) needs exactly 5 keys, have %d", len(contentDerivedSettingKeys))
 	}
 }
+
+// A provider id that is not a well-formed endpoint id must never reach the
+// column name built into the ANN query.
+func TestTopSemanticMatchesQuery_RejectsAMalformedProviderID(t *testing.T) {
+	for _, bad := range []string{"", "Hash", "a-b", "x; DROP TABLE documents", strings.Repeat("a", 21), "a b"} {
+		if _, _, err := topSemanticMatchesQuery(bad, 1, []float32{1}, 5); err == nil {
+			t.Errorf("provider %q: expected an error", bad)
+		}
+	}
+	if _, _, err := topSemanticMatchesQuery("hash", 1, []float32{1}, 5); err != nil {
+		t.Errorf("a well-formed provider id must be accepted: %v", err)
+	}
+}
