@@ -845,7 +845,7 @@ type chatOptions struct {
 // conversation to /chat and waits for the job to finish (see chatRaw).
 func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, error) {
 	var out chatResponse
-	messages := make([]map[string]string, 0, len(opts.history)+1)
+	var messages []map[string]string
 	messages = append(messages, opts.history...)
 	messages = append(messages, map[string]string{"role": "user", "content": question})
 	body := map[string]any{

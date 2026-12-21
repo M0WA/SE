@@ -3263,7 +3263,22 @@ test('the pre-send resync works without AbortController support', async () => {
   }
 });
 
-test('newRequestId falls back to a random id when crypto.randomUUID is unavailable', async () => {
+test('newRequestId uses getRandomValues when crypto.randomUUID is unavailable', async () => {
+  const mock = mockChatJobFetch();
+  const desc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  Object.defineProperty(globalThis, 'crypto', {
+    value: { getRandomValues: (a) => a.fill(171) }, configurable: true,
+  });
+  try {
+    const { sendChatMessage } = loadFixture();
+    await sendChatMessage('q');
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', desc);
+  }
+  assert.equal(mock.posts[0].request_id, 'ab'.repeat(16));
+});
+
+test('newRequestId falls back to a time-based id without any Web Crypto', async () => {
   const mock = mockChatJobFetch();
   const desc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
   Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
@@ -3273,7 +3288,7 @@ test('newRequestId falls back to a random id when crypto.randomUUID is unavailab
   } finally {
     Object.defineProperty(globalThis, 'crypto', desc);
   }
-  assert.match(mock.posts[0].request_id, /^[a-z0-9]{32}$/);
+  assert.match(mock.posts[0].request_id, /^r[a-z0-9]+-[a-z0-9]+$/);
 });
 
 test('a finished turn refreshes /chat/options', async () => {

@@ -1639,10 +1639,15 @@
   // request that reached the server but whose answer was lost never starts a second turn.
   function newRequestId() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
-    let id = '';
-    for (let i = 0; i < 32; i++) id += Math.floor(Math.random() * 36).toString(36);
-    return id;
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    // No Web Crypto at all: the key only has to be unique per request from this page, not secret.
+    requestIdCounter += 1;
+    return 'r' + Date.now().toString(36) + '-' + requestIdCounter.toString(36);
   }
+  let requestIdCounter = 0;
 
   function newChatJob(fields) {
     return {
