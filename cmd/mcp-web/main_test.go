@@ -29,12 +29,7 @@ func newTestFetcher() *httpfetcher.Fetcher {
 // CallTool, not by calling webSearch/truncate directly.
 func connectedTestServer(t *testing.T, searxBaseURL string, resultCount int, userAgent string) *mcp.ClientSession {
 	t.Helper()
-	return connectedTestServerWithIndex(t, searxBaseURL, resultCount, userAgent, nil)
-}
-
-func connectedTestServerWithIndex(t *testing.T, searxBaseURL string, resultCount int, userAgent string, index *indexSearcher) *mcp.ClientSession {
-	t.Helper()
-	server := newServer(searxBaseURL, resultCount, userAgent, newTestFetcher(), index)
+	server := newServer(searxBaseURL, resultCount, userAgent, newTestFetcher())
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -289,108 +284,5 @@ func TestTruncate(t *testing.T) {
 	}
 	if got := truncate("this is long", 4); got != "this... (truncated)" {
 		t.Errorf("expected a truncation note appended, got %q", got)
-	}
-}
-
-// --- index tool ---------------------------------------------------------------------------
-
-func callIndex(t *testing.T, cs *mcp.ClientSession, args map[string]any) *mcp.CallToolResult {
-	t.Helper()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "index", Arguments: args})
-	if err != nil {
-		t.Fatalf("CallTool: %v", err)
-	}
-	return res
-}
-
-func TestIndexTool_ReturnsTheSearchResponse(t *testing.T) {
-	var gotKey, gotQ, gotTopK string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotKey, gotQ, gotTopK = r.Header.Get("X-Internal-API-Key"), r.URL.Query().Get("q"), r.URL.Query().Get("top_k")
-		if r.URL.Path != "/search/api/index" {
-			t.Errorf("unexpected path %q", r.URL.Path)
-		}
-		_, _ = w.Write([]byte(`{"query":"raft","results":[{"url":"http://a"}]}`))
-	}))
-	defer srv.Close()
-	cs := connectedTestServerWithIndex(t, "http://unused", 0, "", &indexSearcher{baseURL: srv.URL, apiKey: "k", http: srv.Client()})
-
-	res := callIndex(t, cs, map[string]any{"query": "raft consensus", "top_k": 3})
-	if res.IsError || !strings.Contains(textContent(t, res), `"url":"http://a"`) {
-		t.Fatalf("unexpected result: %+v", res)
-	}
-	if gotKey != "k" || gotQ != "raft consensus" || gotTopK != "3" {
-		t.Errorf("request carried key=%q q=%q top_k=%q", gotKey, gotQ, gotTopK)
-	}
-}
-
-func TestIndexTool_DefaultsAndClampsTopK(t *testing.T) {
-	var topKs []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		topKs = append(topKs, r.URL.Query().Get("top_k"))
-		_, _ = w.Write([]byte(`{}`))
-	}))
-	defer srv.Close()
-	cs := connectedTestServerWithIndex(t, "http://unused", 0, "", &indexSearcher{baseURL: srv.URL, apiKey: "k", http: srv.Client()})
-	for _, args := range []map[string]any{{"query": "a"}, {"query": "a", "top_k": 999}} {
-		if res := callIndex(t, cs, args); res.IsError {
-			t.Fatalf("unexpected error: %+v", res)
-		}
-	}
-	if len(topKs) != 2 || topKs[0] != "5" || topKs[1] != "20" {
-		t.Errorf("want top_k 5 then 20, got %v", topKs)
-	}
-}
-
-func TestIndexTool_Errors(t *testing.T) {
-	status := http.StatusOK
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte("nope"))
-	}))
-	defer srv.Close()
-	dead := httptest.NewServer(http.NotFoundHandler())
-	deadURL := dead.URL
-	dead.Close()
-
-	cases := []struct {
-		name    string
-		index   *indexSearcher
-		status  int
-		query   string
-		wantMsg string
-	}{
-		{"not wired", nil, 0, "x", "not configured"},
-		{"no key", &indexSearcher{baseURL: srv.URL, http: srv.Client()}, 0, "x", "not configured"},
-		{"empty query", &indexSearcher{baseURL: srv.URL, apiKey: "k", http: srv.Client()}, http.StatusOK, " ", "must not be empty"},
-		{"server error", &indexSearcher{baseURL: srv.URL, apiKey: "k", http: srv.Client()}, http.StatusUnauthorized, "x", "status 401"},
-		{"unreachable", &indexSearcher{baseURL: deadURL, apiKey: "k", http: &http.Client{}}, 0, "x", "calling the index"},
-		{"bad url", &indexSearcher{baseURL: "http://bad host", apiKey: "k", http: &http.Client{}}, 0, "x", "building index request"},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			status = c.status
-			if status == 0 {
-				status = http.StatusOK
-			}
-			cs := connectedTestServerWithIndex(t, "http://unused", 0, "", c.index)
-			res := callIndex(t, cs, map[string]any{"query": c.query})
-			if !res.IsError || !strings.Contains(textContent(t, res), c.wantMsg) {
-				t.Errorf("want error containing %q, got %+v", c.wantMsg, res)
-			}
-		})
-	}
-}
-
-func TestIndexTool_TruncatedBodyIsAnError(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Length", "100")
-		_, _ = w.Write([]byte("short"))
-	}))
-	defer srv.Close()
-	cs := connectedTestServerWithIndex(t, "http://unused", 0, "", &indexSearcher{baseURL: srv.URL, apiKey: "k", http: srv.Client()})
-	res := callIndex(t, cs, map[string]any{"query": "x"})
-	if !res.IsError || !strings.Contains(textContent(t, res), "reading the index response") {
-		t.Errorf("want a read error, got %+v", res)
 	}
 }

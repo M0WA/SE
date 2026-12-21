@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// pathIndexSearch is search-server's internal route behind mcp-web's "index"
+// pathIndexSearch is search-server's internal route behind cmd/mcp-index's "search"
 // tool; it is gated by the shared internal API key only, never by a session.
 const pathIndexSearch = "/search/api/index"
 
@@ -24,14 +24,14 @@ func (c *client) checkIndexRouteNeedsKey() error {
 	return nil
 }
 
-// checkIndexTool forces mcp-web's "index" tool (a search of this
+// checkIndexTool forces mcp-index's "search" tool (a search of this
 // deployment's own crawled index) and requires a tool result without an
 // error. It does not assert on content: what is indexed depends on what the
 // deployment has crawled.
 func (c *client) checkIndexTool() error {
 	out, err := c.chatOnce(
-		"Use the index tool to search this deployment's own index for \"search engine\" and tell me how many results it returned.",
-		chatOptions{webSearch: true})
+		"Use the search tool of the Index server (this deployment's own crawled index, not the web) to search for \"search engine\" and tell me how many results it returned.",
+		chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -40,16 +40,16 @@ func (c *client) checkIndexTool() error {
 	}
 	var called bool
 	for _, tr := range out.ToolResults {
-		if tr.ToolName != "index" {
+		if tr.ToolName != "search" {
 			continue
 		}
 		called = true
 		if strings.Contains(tr.Err, notConfiguredSubstring) {
-			return skip("the index tool is not configured on this deployment (no internal API key)")
+			return skip("the Index server's search tool is not configured on this deployment (no internal API key)")
 		}
 	}
 	if !called {
-		return fmt.Errorf("expected the index tool to be called (got tool_results: %+v), the model may have answered without it", out.ToolResults)
+		return fmt.Errorf("expected the index server's search tool to be called (got tool_results: %+v), the model may have answered without it", out.ToolResults)
 	}
 	return checkNoToolErrors(out)
 }

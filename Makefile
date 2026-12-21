@@ -3,7 +3,7 @@ PKG_VERSION     := 1.0.0
 BUILD_DIR       := build
 DEB_DIR         := $(BUILD_DIR)/deb
 GPU_CONTROL_DEB_DIR := $(BUILD_DIR)/deb-gpu-control
-BINARIES        := search admin crawl mcp-web mcp-datetime mcp-sandbox mcp-files mcp-vision mcp-agent
+BINARIES        := search admin crawl mcp-web mcp-datetime mcp-sandbox mcp-files mcp-vision mcp-agent mcp-index
 
 .PHONY: all build build-gpu-control test test-race cover coverage-check lint clean deb deb-gpu-control run docker
 
@@ -19,6 +19,7 @@ build:
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-files ./cmd/mcp-files
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-vision ./cmd/mcp-vision
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-agent ./cmd/mcp-agent
+	go build -o $(BUILD_DIR)/$(BINARY)-mcp-index ./cmd/mcp-index
 
 # gpu-control is built separately from build/deb above -- it's packaged
 # into its own .deb (see deb-gpu-control below) since it installs only on

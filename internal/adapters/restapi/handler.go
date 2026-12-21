@@ -613,7 +613,7 @@ func (h *Handler) RoutesSearch() http.Handler {
 	// requireAuthAPI, same reasoning as /account/api/files: cmd/mcp-vision
 	// calls it with X-Internal-API-Key, self-gated inside the handler.
 	mux.HandleFunc("/search/api/vision-similarity", h.handleVisionSimilarity)
-	// /search/api/index is self-gated the same way (cmd/mcp-web's "index" tool).
+	// /search/api/index is self-gated the same way (cmd/mcp-index's "search" tool).
 	mux.HandleFunc("/search/api/index", h.handleIndexSearch)
 	mux.HandleFunc("/account/api/files", h.handleAccountFiles)
 	mux.HandleFunc("/account/api/files/{id}", h.handleAccountFile)

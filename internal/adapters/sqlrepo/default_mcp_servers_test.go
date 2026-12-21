@@ -13,20 +13,40 @@ func always(string) bool { return true }
 func TestSeedDefaultMCPServers_CreatesTheAgentRow(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
-	var asked string
-	if err := repo.SeedDefaultMCPServers(ctx, func(c string) bool { asked = c; return true }); err != nil {
+	var asked []string
+	if err := repo.SeedDefaultMCPServers(ctx, func(c string) bool { asked = append(asked, c); return true }); err != nil {
 		t.Fatal(err)
 	}
-	if asked != sqlrepo.DefaultAgentMCPCommand {
-		t.Errorf("probed %q, want %q", asked, sqlrepo.DefaultAgentMCPCommand)
+	if len(asked) != 2 || asked[0] != sqlrepo.DefaultAgentMCPCommand || asked[1] != sqlrepo.DefaultIndexMCPCommand {
+		t.Errorf("probed %v", asked)
 	}
 	got, err := repo.ListMCPServers(ctx)
-	if err != nil || len(got) != 1 {
+	if err != nil || len(got) != 2 {
 		t.Fatalf("got %+v, err %v", got, err)
 	}
-	s := got[0]
-	if s.Name != "Agent" || s.Transport != "stdio" || s.Command != sqlrepo.DefaultAgentMCPCommand || !s.Enabled || s.GatedByWebSearch || len(s.Args) != 0 {
-		t.Errorf("unexpected row %+v", s)
+	want := map[string]string{"Agent": sqlrepo.DefaultAgentMCPCommand, "Index": sqlrepo.DefaultIndexMCPCommand}
+	for _, s := range got {
+		if want[s.Name] != s.Command || s.Transport != "stdio" || !s.Enabled || s.GatedByWebSearch || len(s.Args) != 0 {
+			t.Errorf("unexpected row %+v", s)
+		}
+		delete(want, s.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing rows: %v", want)
+	}
+}
+
+// Each binary is judged on its own: a host with only mcp-index installed
+// gets only the Index row.
+func TestSeedDefaultMCPServers_OnlyInstalledBinaries(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.SeedDefaultMCPServers(ctx, func(c string) bool { return c == sqlrepo.DefaultIndexMCPCommand }); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := repo.ListMCPServers(ctx)
+	if len(got) != 1 || got[0].Name != "Index" {
+		t.Fatalf("want only Index, got %+v", got)
 	}
 }
 
@@ -38,8 +58,8 @@ func TestSeedDefaultMCPServers_IsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, _ := repo.ListMCPServers(ctx); len(got) != 1 {
-		t.Fatalf("want 1 row, got %+v", got)
+	if got, _ := repo.ListMCPServers(ctx); len(got) != 2 {
+		t.Fatalf("want 2 rows, got %+v", got)
 	}
 }
 
@@ -68,8 +88,17 @@ func TestSeedDefaultMCPServers_RespectsAnExistingAgentRow(t *testing.T) {
 	if err := repo.SeedDefaultMCPServers(ctx, always); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := repo.ListMCPServers(ctx); len(got) != 1 || got[0].ID != "mine" || got[0].Enabled {
-		t.Fatalf("existing row must be left alone, got %+v", got)
+	got, _ := repo.ListMCPServers(ctx)
+	if len(got) != 2 {
+		t.Fatalf("want the custom row plus the Index row, got %+v", got)
+	}
+	for _, s := range got {
+		if s.ID == "mine" && s.Enabled {
+			t.Errorf("existing row must be left alone, got %+v", s)
+		}
+		if s.Name == "Agent" {
+			t.Errorf("an Agent row must not be seeded next to the admin's own mcp-agent row: %+v", s)
+		}
 	}
 }
 
@@ -84,8 +113,12 @@ func TestSeedDefaultMCPServers_AvoidsAnIDCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := repo.ListMCPServers(ctx)
-	if len(got) != 2 || got[0].ID == got[1].ID {
-		t.Fatalf("want 2 distinct rows, got %+v", got)
+	ids := map[string]bool{}
+	for _, s := range got {
+		ids[s.ID] = true
+	}
+	if len(got) != 3 || len(ids) != 3 {
+		t.Fatalf("want 3 distinct rows, got %+v", got)
 	}
 }
 

@@ -8,30 +8,46 @@ import (
 	"searchengine/internal/domain"
 )
 
-// DefaultAgentMCPCommand is where the .deb installs the mcp-agent binary.
-const DefaultAgentMCPCommand = "/usr/bin/searchengine-mcp-agent"
+// DefaultAgentMCPCommand / DefaultIndexMCPCommand are where the .deb
+// installs the first-party mcp-agent and mcp-index binaries.
+const (
+	DefaultAgentMCPCommand = "/usr/bin/searchengine-mcp-agent"
+	DefaultIndexMCPCommand = "/usr/bin/searchengine-mcp-index"
+)
 
-// SeedDefaultMCPServers makes sure a permanent "Agent" MCP server row exists
-// (stdio, DefaultAgentMCPCommand, enabled) so the ask_agent/ask_agents tools
-// are available without an admin adding the row by hand.
+// defaultMCPServers are the stdio rows SeedDefaultMCPServers keeps present.
+// binary is the substring that identifies "a row already runs this server".
+var defaultMCPServers = []struct {
+	name    string
+	command string
+	binary  string
+}{
+	{name: "Agent", command: DefaultAgentMCPCommand, binary: "mcp-agent"},
+	{name: "Index", command: DefaultIndexMCPCommand, binary: "mcp-index"},
+}
+
+// SeedDefaultMCPServers makes sure a permanent, enabled stdio row exists for
+// each of defaultMCPServers -- "Agent" (ask_agent/ask_agents) and "Index"
+// (search over this instance's own crawled index) -- so those tools are
+// available without an admin adding the rows by hand.
 //
-// It does nothing when
-//   - installed(DefaultAgentMCPCommand) is false (the binary is not on this
-//     host, e.g. a container image without it): a stdio row for a missing
-//     binary would only make every chat turn fail to spawn it, or
-//   - any row already runs an mcp-agent command, whatever its name, transport
-//     state or enabled flag (an admin's own row, or a leftover e2e-check
-//     scratch row), so an existing configuration is never duplicated.
+// For each server it does nothing when
+//   - installed(command) is false (the binary is not on this host, e.g. a
+//     container image without it): a stdio row for a missing binary would
+//     only make every chat turn fail to spawn it, or
+//   - any row already runs that binary, whatever its name, enabled flag or
+//     path (an admin's own row, or a leftover scratch row), so an existing
+//     configuration is never duplicated.
 //
 // Unlike SeedDefaultAgents/SeedDefaultChatModels this is a per-row check, not
 // a count-on-empty one: the mcp_servers table is rarely empty on a deployment
-// that predates this row. The consequence is that deleting the row brings it
-// back on the next cmd/admin start -- an admin who does not want it should
+// that predates these rows. The consequence is that deleting a row brings it
+// back on the next cmd/admin start -- an admin who does not want one should
 // disable it instead (the row is kept, so it is not re-created).
 //
 // Called once from cmd/admin; search/crawl never seed.
 func (r *Repository) SeedDefaultMCPServers(ctx context.Context, installed func(command string) bool) error {
-	if installed == nil || !installed(DefaultAgentMCPCommand) {
+	if installed == nil {
 		return nil
 	}
 	servers, err := r.ListMCPServers(ctx)
@@ -40,21 +56,34 @@ func (r *Repository) SeedDefaultMCPServers(ctx context.Context, installed func(c
 	}
 	existing := make(map[string]bool, len(servers))
 	for _, s := range servers {
-		if strings.Contains(s.Command, "mcp-agent") {
-			return nil
-		}
 		existing[s.ID] = true
 	}
-	row := domain.MCPServer{
-		ID:        domain.NewMCPServerID("agent", existing),
-		Name:      "Agent",
-		Transport: "stdio",
-		Command:   DefaultAgentMCPCommand,
-		Args:      []string{},
-		Enabled:   true,
-	}
-	if err := r.CreateMCPServer(ctx, row); err != nil {
-		return fmt.Errorf("seeding default mcp server %q: %w", row.ID, err)
+	for _, d := range defaultMCPServers {
+		if !installed(d.command) || runsBinary(servers, d.binary) {
+			continue
+		}
+		row := domain.MCPServer{
+			ID:        domain.NewMCPServerID(d.name, existing),
+			Name:      d.name,
+			Transport: "stdio",
+			Command:   d.command,
+			Args:      []string{},
+			Enabled:   true,
+		}
+		if err := r.CreateMCPServer(ctx, row); err != nil {
+			return fmt.Errorf("seeding default mcp server %q: %w", row.ID, err)
+		}
+		existing[row.ID] = true
 	}
 	return nil
+}
+
+// runsBinary reports whether any row's command mentions binary.
+func runsBinary(servers []domain.MCPServer, binary string) bool {
+	for _, s := range servers {
+		if strings.Contains(s.Command, binary) {
+			return true
+		}
+	}
+	return false
 }

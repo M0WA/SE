@@ -16,7 +16,7 @@ also served as a site at https://m0wa.github.io/SE/.
 | `cmd/search` | Public. Search UI, chat UI, `/search` API. |
 | `cmd/admin` | Internal. Every admin settings page and `/admin/api/*`. |
 | `cmd/crawl` | Internal only. Runs crawls, tracks job state. |
-| `cmd/mcp-{web,datetime,sandbox,files,vision,agent}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
+| `cmd/mcp-{web,datetime,sandbox,files,vision,agent,index}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
 | `cmd/gpu-control` | Internal only, installs on the dedicated GPU host, never alongside the others. Root-privileged; switches the shared GPU between chat and Vision (image/video generation). Packaged separately -- see [packaging/gpu-control/](packaging/gpu-control/README.md). |
 
 ## Packaging

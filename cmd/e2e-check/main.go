@@ -267,7 +267,7 @@ func main() {
 			{"web-search-gated chat", c.checkWebSearchChat},
 			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
 			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
-			{"mcp-web tool: index (own crawled index)", c.checkIndexTool},
+			{"mcp-index tool: search (own crawled index)", c.checkIndexTool},
 			{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
 			{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
 			{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
@@ -2649,17 +2649,24 @@ func (c *client) checkAgentToolIsolation() error {
 	}
 	defer c.deleteRequest(pathAdminAgents + "/" + created.ID)
 
-	out, err := c.chatOnce("Use your datetime tool to tell me the current UTC year.", chatOptions{agentID: created.ID})
-	if err != nil {
-		return err
+	// A reasoning model asked to use a tool it does not have sometimes emits
+	// a tool-call-shaped reply the backend swallows, leaving an empty
+	// answer (seen on Huihui roughly one turn in four). That is sampling
+	// noise, not what this check is about, so one empty answer is retried.
+	var out chatResponse
+	for attempt := 0; attempt < 2; attempt++ {
+		out, err = c.chatOnce("Use your datetime tool to tell me the current UTC year.", chatOptions{agentID: created.ID})
+		if err != nil {
+			return err
+		}
+		if len(out.ToolResults) != 0 {
+			return fmt.Errorf("expected an agent with empty mcp_server_ids to have NO tools available, got tool_results: %+v", out.ToolResults)
+		}
+		if out.Answer != "" {
+			return nil
+		}
 	}
-	if len(out.ToolResults) != 0 {
-		return fmt.Errorf("expected an agent with empty mcp_server_ids to have NO tools available, got tool_results: %+v", out.ToolResults)
-	}
-	if out.Answer == "" {
-		return fmt.Errorf("got an empty answer")
-	}
-	return nil
+	return fmt.Errorf("got an empty answer twice")
 }
 
 // checkCrossUserResourceIsolation proves the same "404, never 403, so a
