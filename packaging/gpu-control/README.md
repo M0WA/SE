@@ -135,6 +135,18 @@ there is one active chat model for the whole instance. Both unset: nothing chang
 is `[default -> vllm-chat.service] + GPU_CONTROL_CHAT_MODELS`; the first
 entry is the fallback selection.
 
+searchengine's admin server (`cmd/admin`) seeds a chat-model row for each
+of the two units this package ships, once, on its first start against an
+empty chat-model list: `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`
+(`llama-chat.service`) and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
+(`vllm-chat-huihui.service`). The ids in `GPU_CONTROL_CHAT_MODELS` must be
+exactly those upstream ids (`internal/adapters/sqlrepo/default_chat_models.go`
+holds the seed; a test pins it to this package's units and the
+`gpu-control.env` example), and both units, their registry entries and the
+model weights must exist on this host before switching to a seeded model
+works -- otherwise the switch fails and the previous model stays active. An
+operator who does not run them disables the rows in Chat settings.
+
 **One backend at a time**, enforced four ways: gpu-control stops the old
 unit and waits for the stop before starting the new one; every switch into
 chat (including vision->chat and recovery below) first stops *every other*

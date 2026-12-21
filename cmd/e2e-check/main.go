@@ -13,6 +13,20 @@
 // misconfiguration, and unexpected public network exposure (a curated
 // port scan -- see checkNoUnexpectedOpenPorts) -- the class of bug a
 // mocked test never exercises.
+//
+// By default (-all-models) every model-dependent check (chat, web/datetime/
+// sandbox/files tools, agents, mcp-agent, vision) runs once for EACH
+// configured chat model: the built-in Default entry first, then every
+// enabled admin allow-list row by position. Each model is activated as the
+// instance's one active chat model via PUT /admin/api/chat-active-model
+// (the GPU host reloads its backend, 30-60s, chat 503s for every real user
+// meanwhile), its checks are reported as "[<model name>] <check>", and the
+// originally active model is ALWAYS restored and verified at the end, even
+// after a failure or panic (see models.go). A model whose switch fails
+// counts as one failed check and the run continues with the next. Auth,
+// admin CRUD, search and account checks never reach the model and run once.
+// -all-models=false runs everything once against whichever model is active
+// and never switches; so does a deployment without GPU mode (logged).
 // Deliberately does NOT trigger a real crawl job: that mutates the live
 // index against a real seed URL with no clean undo, too invasive even as
 // an opt-in check.
@@ -100,8 +114,7 @@ func main() {
 	credsPath := flag.String("creds", "cmd/e2e-check/credentials.json", "path to a JSON credentials file for -host (see credentials.example.json)")
 	includeSlow := flag.Bool("include-slow", false, "also run slow/known-heavy checks (sandbox package install, image OCR) that can take minutes")
 	includeVisionGenerate := flag.Bool("include-vision-generate", false, "also run a real Vision-mode generation round trip -- switches the shared GPU to Vision mode itself (taking chat offline for every real user until the generation finishes and it switches back), unlike every other vision check here, which is validation-only and never triggers this live")
-	includeModelSwitch := flag.Bool("include-model-switch", false, "also run a real chat-model reload round trip -- an admin sets -switch-model as the ONE instance-wide active chat model via PUT /admin/api/chat-active-model (the GPU host stops the current chat backend and loads that model, 30-60s, chat 503s for every real user meanwhile), a chat turn is answered, then the previous active model is restored the same way; skipped when GPU mode is not enabled")
-	switchModel := flag.String("switch-model", defaultSwitchModel, "upstream model id (the llama.cpp --alias registered in gpu-control's GPU_CONTROL_CHAT_MODELS) an admin activates for -include-model-switch")
+	allModels := flag.Bool("all-models", true, "run every model-dependent check (chat, web/datetime/sandbox/files tools, agents, mcp-agent, vision) once for EACH configured chat model -- the built-in Default entry first, then every enabled admin allow-list row by position -- by activating it via PUT /admin/api/chat-active-model (the GPU host stops the current chat backend and loads that model, 30-60s each way, chat 503s for every real user meanwhile) and always restoring the originally active model at the end, even on failure; model-independent checks (auth, admin CRUD, search, account) run once. -all-models=false runs everything once against whichever model is active right now, never switching. Falls back to that single run on its own when GPU mode / model switching is not available")
 	// 290s: nginx's own proxy_read_timeout is 300s
 	// (packaging/nginx/searchengine.conf) -- close enough to give a real,
 	// slow-but-legitimate turn the same headroom nginx itself grants (one
@@ -134,29 +147,25 @@ func main() {
 		http: &http.Client{Jar: jar, Timeout: *timeout},
 	}
 
-	var passed, failed, skipped int
-	run := func(checks []check) {
-		p, f, s := runChecks(checks)
-		passed += p
-		failed += f
-		skipped += s
-	}
+	total := &tally{}
+	run := func(checks []check) { total.add(runTally(checks)) }
+	adminLogin := func() error { return c.checkLogin(creds.AdminUser, creds.AdminPassword)() }
+	userLogin := func() error { return c.checkLogin(creds.TestUser, creds.TestUserPassword)() }
+	hasUser := creds.TestUser != ""
 
-	// Phase 1: admin session, checks whose shape is known upfront.
-	phase1 := []check{
+	// Checks are split by whether they depend on WHICH chat model answers:
+	//   - "once" checks (auth, admin CRUD, search, account, validation,
+	//     contracts) never reach the model and run a single time;
+	//   - "per-model" checks (every chat turn and every tool the model has to
+	//     call: chat/web/datetime/sandbox/files/agents/mcp-agent/vision) run
+	//     once for every chat model under test (see modelPlan), or once
+	//     against the active model with -all-models=false.
+
+	// Phase 1: admin session, model-independent checks.
+	adminOnce := []check{
 		{"healthz", c.checkHealthz},
 		{"admin login", c.checkLogin(creds.AdminUser, creds.AdminPassword)},
 		{"session role (admin)", c.checkSessionRole("admin")},
-		{"plain chat (no tools)", c.checkPlainChat},
-		{"chat: math answer is numerically correct", c.checkMathChat},
-		{"web-search-gated chat", c.checkWebSearchChat},
-		{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
-		{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
-		{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
-		{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
-		{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
-		{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
-		{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
 		{"chat: over-length message rejected", c.checkChatValidationBoundary},
 		{"chat model selection: not user-selectable", c.checkChatModelNotUserSelectable},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
@@ -167,9 +176,6 @@ func main() {
 		{"vision generate: out-of-bounds megapixels rejected", c.checkVisionGenerateValidatesMegapixels},
 		{"vision result: missing job_id rejected", c.checkVisionResultRequiresJobID},
 		{"vision asset: missing job_id rejected", c.checkVisionAssetRequiresJobID},
-		{"always-on MCP tool (datetime)", c.checkDatetimeTool},
-		{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
-		{"sandbox MCP tool (run_go)", c.checkGoSandbox},
 		{"search: plain query", c.checkSearchPlain},
 		{"search: site: operator", c.checkSearchSiteOperator},
 		{"search: sort order", c.checkSearchSort},
@@ -177,18 +183,18 @@ func main() {
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
 	}
-	if *includeSlow {
-		phase1 = append(phase1, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
-	}
-	run(phase1)
+	run(adminOnce)
 
 	// Phase 2: still admin, but built from what phase 1 already proved is
 	// a live, logged-in session -- lists every agent and every MCP server
 	// this deployment actually has configured, rather than assuming
 	// fixed names, then exercises each one plus a few scratch-row CRUD
-	// smoke tests.
-	run(c.buildAgentChecks())
-	run(c.buildMCPConnectivityChecks())
+	// smoke tests. The agent/MCP-functionality checks are per-model; MCP
+	// connectivity (list tools) is model-independent and runs once, before
+	// the per-model functionality checks that reuse the tools it discovered.
+	agentChecks := c.buildAgentChecks()
+	mcpConnectivity, mcpFunctionality := c.buildMCPConnectivityChecks()
+	run(mcpConnectivity)
 	run(c.buildAdminReadOnlyChecks())
 	run([]check{
 		{"admin: comfyui proxy authenticates to gpu-control", c.checkAdminComfyProxyAuth},
@@ -197,7 +203,6 @@ func main() {
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
 		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
-		{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation},
 		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
@@ -212,23 +217,22 @@ func main() {
 				c.checkVisionGenerateRealRoundTripAndIsolation(creds.TestUser, creds.TestUserPassword)},
 		})
 	}
-	if *includeModelSwitch {
-		run([]check{
-			{"admin: activate another chat model, chat answers, restore (-include-model-switch)",
-				c.checkActiveModelSwitchRoundTrip(*switchModel)},
-		})
-	}
-	run([]check{
-		// Last admin-session check on purpose -- see checkLogout's own doc
-		// comment for why.
-		{"auth: logout clears session", c.checkLogout},
-	})
 
-	// Phase 3: "user login" switches the one shared cookie jar over to
-	// the regular test user, so every check from here on runs as that
-	// user instead -- no admin-only check may appear later in this list.
-	if creds.TestUser != "" {
-		phase3 := []check{
+	// Which chat models to run the per-model checks against (still admin).
+	plan, planErr := c.discoverModels(*allModels)
+	if planErr != nil {
+		// Reported as one failed check; the run falls back to the active model.
+		run([]check{{"all-models: discover chat models", func() error { return planErr }}})
+	}
+	fmt.Println(plan.summary())
+
+	// Phase 3a: regular test user, model-independent checks that must run
+	// before the per-model ones (the pinned chat they all attach files to).
+	// "user login" switches the one shared cookie jar over to the test
+	// user, so every check from here until the next explicit admin login
+	// runs as that user.
+	if hasUser {
+		run([]check{
 			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
@@ -236,18 +240,59 @@ func main() {
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
+			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
+			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
+			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
+		})
+	}
+
+	// Phase 3b: the per-model checks, once per chat model under test. Each
+	// round re-logs the admin in (activating a model and the admin-session
+	// checks need it), then the regular user.
+	perModel := func(label string) tally {
+		var t tally
+		if err := adminLogin(); err != nil {
+			t.add(runTally(labelChecks(label, []check{{"admin login", func() error { return err }}})))
+			return t
+		}
+		adminModel := []check{
+			{"plain chat (no tools)", c.checkPlainChat},
+			{"chat: math answer is numerically correct", c.checkMathChat},
+			{"web-search-gated chat", c.checkWebSearchChat},
+			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
+			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
+			{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
+			{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
+			{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
+			{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
+			{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
+			{"always-on MCP tool (datetime)", c.checkDatetimeTool},
+			{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
+			{"sandbox MCP tool (run_go)", c.checkGoSandbox},
+		}
+		if *includeSlow {
+			adminModel = append(adminModel, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
+		}
+		adminModel = append(adminModel, agentChecks...)
+		adminModel = append(adminModel, mcpFunctionality...)
+		adminModel = append(adminModel, check{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation})
+		t.add(runTally(labelChecks(label, adminModel)))
+		if !hasUser {
+			return t
+		}
+		if err := userLogin(); err != nil {
+			t.add(runTally(labelChecks(label, []check{{"user login", func() error { return err }}})))
+			return t
+		}
+		userModel := []check{
 			{"mcp-files tool (attach + read)", c.checkFilesTool},
 			{"binary file (PDF) processed via run_python file_ids", c.checkBinaryFileViaSandbox},
-			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"mcp-files tool: write_file", c.checkWriteFile},
 			{"mcp-files tool: write_file with a large generated document (CV/resume)", c.checkWriteFileLargeGeneratedContent},
 			{"mcp-agent tool: ask_agent", c.checkAgentAsk},
 			{"mcp-agent tool: ask_agents parallel + order", c.checkAgentsParallel},
 			{"mcp-agent: task cap (more than 5 tasks)", c.checkAgentsTaskCap},
 			{"mcp-agent: depth limit (sub-agent has no agent tools)", c.checkAgentDepthLimit},
-			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
-			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
-			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
 			{"file attach + vision similarity (Image analyst agent)", c.checkImageVision},
 			{"file attach + vision caption (Image analyst agent)", c.checkVisionCaption},
 			{"image URL + vision similarity (Image analyst agent)", c.checkImageVisionByURL},
@@ -255,7 +300,7 @@ func main() {
 			{"security: image_url SSRF (blocked address) rejected", c.checkImageURLSSRFRejected},
 		}
 		if *includeSlow {
-			phase3 = append(phase3,
+			userModel = append(userModel,
 				check{"sandbox MCP tool: file_ids reads an uploaded PDF", c.checkSandboxFilePDF},
 				check{"sandbox file_ids (python+go): PDF, formatted, embedded image, multi-page", c.checkSandboxFilePDFBothLanguages},
 				check{"sandbox file_ids (python+go): DOCX, formatted, embedded image", c.checkSandboxFileDOCXBothLanguages},
@@ -263,16 +308,30 @@ func main() {
 				check{"sandbox file_ids (python+go): TXT", c.checkSandboxFileTXTBothLanguages},
 			)
 		}
-		phase3 = append(phase3,
-			check{"persistent chat: delete (cascades files)", c.checkChatDelete},
-			check{"persistent chat: delete fork", c.checkChatForkDelete},
-		)
-		run(phase3)
+		t.add(runTally(labelChecks(label, userModel)))
+		return t
+	}
+	total.add(c.runForModels(plan, adminLogin, perModel))
+
+	// Phase 4: the admin session ends (logout is the last admin-session
+	// check on purpose, see checkLogout's own doc comment), then the user's
+	// remaining model-independent checks and cleanup.
+	if err := adminLogin(); err != nil {
+		run([]check{{"admin login (before logout check)", func() error { return err }}})
+	}
+	run([]check{{"auth: logout clears session", c.checkLogout}})
+	if hasUser {
+		run([]check{
+			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
+			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
+			{"persistent chat: delete (cascades files)", c.checkChatDelete},
+			{"persistent chat: delete fork", c.checkChatForkDelete},
+		})
 		c.removeScratchAgentServer(creds.AdminUser, creds.AdminPassword)
 	}
 
-	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", passed, failed, skipped, passed+failed+skipped, *host)
-	if failed > 0 {
+	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", total.passed, total.failed, total.skipped, total.sum(), *host)
+	if total.failed > 0 {
 		os.Exit(1)
 	}
 }
@@ -727,9 +786,10 @@ func (c *client) checkUserForbiddenFromAdmin() error {
 // (checkWrongPasswordRejected/checkUnauthenticatedRejected above), and
 // had zero coverage in this suite despite being a real, user-facing
 // feature (every chat/search page's own logout button). Deliberately the
-// LAST admin-session check run: phase3 immediately re-authenticates as
-// the test user via its own "user login" check right after, so nothing
-// later is stranded without a session.
+// LAST admin-session check run (after the per-model loop and the restore
+// of the original active model, which both need admin): the final user
+// phase immediately re-authenticates as the test user via its own "user
+// login" check right after, so nothing later is stranded without a session.
 func (c *client) checkLogout() error {
 	if _, err := c.postJSON(pathLogout, nil, nil); err != nil {
 		return err
@@ -1479,28 +1539,6 @@ func (c *client) chatTurnUntilServed() error {
 		}
 		time.Sleep(5 * time.Second)
 	}
-}
-
-// ensureSwitchModelRow returns the id of an enabled admin chat-model row for
-// upstream model switchModel, plus a cleanup func. An already-configured row
-// (a real deployment normally has one) is used as is and left alone; only
-// when none exists is a scratch row created, and then cleanup deletes it.
-func (c *client) ensureSwitchModelRow(switchModel string) (string, func(), error) {
-	var all []adminChatModel
-	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
-		return "", nil, err
-	}
-	for _, m := range all {
-		if m.Model == switchModel && m.Enabled {
-			return m.ID, func() { /* pre-existing row: leave it in place */ }, nil
-		}
-	}
-	var created adminChatModel
-	body := map[string]any{"name": scratchName, "model": switchModel, "enabled": true, "position": 999}
-	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
-		return "", nil, err
-	}
-	return created.ID, func() { _, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID) }, nil
 }
 
 func (c *client) checkChatValidationBoundary() error {
@@ -2281,20 +2319,24 @@ func (c *client) listServerTools(s mcpServerResponse) ([]mcpServerToolInfo, erro
 // reached and does it list tools at all) and functionality (does
 // actually CALLING one of those tools, through a real chat turn, work).
 // Connectivity alone -- the old behavior -- can't tell a genuinely
-// broken tool handler from a healthy one; only a real call can.
-func (c *client) buildMCPConnectivityChecks() []check {
+// broken tool handler from a healthy one; only a real call can. The two
+// kinds are returned separately because only the functionality checks go
+// through the chat model (run once per model under test, see
+// runForModels); connectivity is model-independent and must run first,
+// since each functionality check reuses the tools its server's own
+// connectivity check discovered.
+func (c *client) buildMCPConnectivityChecks() (connectivity, functionality []check) {
 	var servers []mcpServerResponse
 	if _, err := c.getJSON(pathAdminMCPServers, &servers); err != nil {
-		return []check{{"mcp servers: list", func() error { return err }}}
+		return []check{{"mcp servers: list", func() error { return err }}}, nil
 	}
 	if len(servers) == 0 {
-		return []check{{"mcp servers: list", func() error { return skip("no MCP servers configured on this deployment") }}}
+		return []check{{"mcp servers: list", func() error { return skip("no MCP servers configured on this deployment") }}}, nil
 	}
-	checks := make([]check, 0, len(servers)*2)
 	for _, s := range servers {
 		s := s
 		var tools []mcpServerToolInfo
-		checks = append(checks, check{
+		connectivity = append(connectivity, check{
 			name: fmt.Sprintf("mcp connectivity: %s", s.Name),
 			run: func() error {
 				if !s.Enabled {
@@ -2308,7 +2350,7 @@ func (c *client) buildMCPConnectivityChecks() []check {
 				return nil
 			},
 		})
-		checks = append(checks, check{
+		functionality = append(functionality, check{
 			name: fmt.Sprintf("mcp functionality: %s", s.Name),
 			run: func() error {
 				if !s.Enabled {
@@ -2335,7 +2377,7 @@ func (c *client) buildMCPConnectivityChecks() []check {
 			},
 		})
 	}
-	return checks
+	return connectivity, functionality
 }
 
 // mutatingToolNameSubstrings flags a tool name as likely to have a real,
@@ -3678,13 +3720,14 @@ const (
 	pathPublicChatModelList = "/chat/models" // removed route: must stay a 404
 	// noSuchChatModel is an id that is in no allow-list.
 	noSuchChatModel = "e2e-check-no-such-model"
-	// defaultSwitchModel is the llama.cpp --alias the packaged
-	// llama-chat.service serves (packaging/gpu-control/llama-chat.service).
-	defaultSwitchModel = "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF"
-	// activeModelWaitTimeout/activeModelPollInterval bound
-	// waitActiveModelIdle: the admin service itself gives a reload up to 25
-	// minutes, but a healthy llama.cpp load is 30-60s each way.
-	activeModelWaitTimeout  = 10 * time.Minute
+)
+
+// activeModelWaitTimeout/activeModelPollInterval bound waitActiveModelIdle:
+// a healthy llama.cpp load is 30-60s each way, so 6 minutes is generous
+// without hanging a whole run on a wedged GPU host. Variables (not
+// constants) only so the orchestration tests can shorten them.
+var (
+	activeModelWaitTimeout  = 6 * time.Minute
 	activeModelPollInterval = 3 * time.Second
 )
 
@@ -3752,10 +3795,10 @@ func (c *client) putActiveModel(modelID string) (int, []byte, error) {
 	return c.doJSONRaw(http.MethodPut, pathAdminActiveModel, map[string]any{"model_id": modelID})
 }
 
-// waitActiveModelIdle polls the admin status until no switch is running. A
-// non-empty last_error at that point is the failure (the service records it
-// and keeps the old id when gpu-control fails or rolls back).
-func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
+// waitNotInProgress polls the admin status until no switch is running and
+// returns that status, without judging last_error (which can be a stale
+// failure from an earlier switch).
+func (c *client) waitNotInProgress() (activeModelStatus, error) {
 	deadline := time.Now().Add(activeModelWaitTimeout)
 	for {
 		st, err := c.getActiveModel()
@@ -3763,9 +3806,6 @@ func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
 			return st, err
 		}
 		if !st.InProgress {
-			if st.LastError != "" {
-				return st, fmt.Errorf("active-model switch failed: %s", st.LastError)
-			}
 			return st, nil
 		}
 		if time.Now().After(deadline) {
@@ -3773,6 +3813,21 @@ func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
 		}
 		time.Sleep(activeModelPollInterval)
 	}
+}
+
+// waitActiveModelIdle waits for the switch this caller just started: a
+// non-empty last_error once idle is the failure (the service clears it when
+// a switch begins, records it and keeps the old id when gpu-control fails or
+// rolls back).
+func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
+	st, err := c.waitNotInProgress()
+	if err != nil {
+		return st, err
+	}
+	if st.LastError != "" {
+		return st, fmt.Errorf("active-model switch failed: %s", st.LastError)
+	}
+	return st, nil
 }
 
 // checkAdminActiveModelContract is the read-mostly, never-reloading half of
@@ -3857,93 +3912,33 @@ func (c *client) checkUserForbiddenFromActiveModel() error {
 	return nil
 }
 
-// checkActiveModelSwitchRoundTrip is the one real chat-backend reload check,
-// gated behind -include-model-switch (reversible but disruptive: chat
-// answers 503 for every real user while the GPU host reloads, 30-60s each
-// way). As the admin it records the current active model, activates a row
-// for switchModel (reusing an already-configured enabled row, else a scratch
-// row that is always deleted), waits for the reload to finish, checks the
-// recorded state and that a chat turn is answered, checks the 409 guard on
-// deleting/disabling the active row, then restores the previous active
-// model the same way. Skipped when GPU mode is not enabled.
-func (c *client) checkActiveModelSwitchRoundTrip(switchModel string) func() error {
+// checkActiveRowGuarded proves the 409 guard on the allow-list row that is
+// the active chat model right now (rowID, just activated by the all-models
+// loop): it can be neither deleted nor disabled until another model is
+// activated. Never changes anything -- both requests are rejected.
+func (c *client) checkActiveRowGuarded(rowID string) func() error {
 	return func() error {
-		status, _, err := c.getJSONRaw(pathVisionMode)
+		if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
+			return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
+		}
+		// PATCH replaces every editable field, so send the row's own.
+		var rows []adminChatModel
+		if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
+			return err
+		}
+		var row adminChatModel
+		for _, m := range rows {
+			if m.ID == rowID {
+				row = m
+			}
+		}
+		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
+			map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
 		if err != nil {
 			return err
 		}
-		if status == http.StatusNotFound {
-			return skip("GPU mode is not enabled on this deployment")
-		}
-		prev, err := c.getActiveModel()
-		if err != nil {
-			return err
-		}
-		if prev.InProgress {
-			return skip("a switch is already running; not starting another")
-		}
-		rowID, cleanup, err := c.ensureSwitchModelRow(switchModel)
-		if err != nil {
-			return err
-		}
-		// Deferred first so it runs LAST: the scratch row can only be
-		// deleted once it is no longer the active model.
-		defer cleanup()
-		// However far this gets, try to leave the previous model serving.
-		defer func() {
-			_, _, _ = c.putActiveModel(prev.ActiveModelID)
-			_, _ = c.waitActiveModelIdle()
-			_ = c.chatTurnUntilServed()
-		}()
-
-		if err := c.activateAndWait(rowID); err != nil {
-			return fmt.Errorf("activating %q: %w", switchModel, err)
-		}
-		st, err := c.getActiveModel()
-		if err != nil {
-			return err
-		}
-		if st.ActiveModelID != rowID || st.LastError != "" {
-			return fmt.Errorf("expected active_model_id %q with no last_error after the switch, got %+v", rowID, st)
-		}
-		if st.ServingModel != "" && st.ServingModel != switchModel {
-			return fmt.Errorf("expected the GPU host to serve %q, it serves %q", switchModel, st.ServingModel)
-		}
-		if err := c.chatTurnUntilServed(); err != nil {
-			return fmt.Errorf("chat after activating %q: %w", switchModel, err)
-		}
-
-		if rowID != prev.ActiveModelID {
-			// The 409 guard only applies to the row that is active now.
-			if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
-				return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
-			}
-			// PATCH replaces every editable field, so send the row's own.
-			var rows []adminChatModel
-			if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
-				return err
-			}
-			var row adminChatModel
-			for _, m := range rows {
-				if m.ID == rowID {
-					row = m
-				}
-			}
-			status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
-				map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
-			if err != nil {
-				return err
-			}
-			if status != http.StatusConflict {
-				return fmt.Errorf("expected 409 disabling the active chat model row, got %d: %s", status, truncate(body, 200))
-			}
-		}
-
-		if err := c.activateAndWait(prev.ActiveModelID); err != nil {
-			return fmt.Errorf("restoring active model %q: %w", prev.ActiveModelID, err)
-		}
-		if err := c.chatTurnUntilServed(); err != nil {
-			return fmt.Errorf("chat after restoring the previous model: %w", err)
+		if status != http.StatusConflict {
+			return fmt.Errorf("expected 409 disabling the active chat model row, got %d: %s", status, truncate(body, 200))
 		}
 		return nil
 	}

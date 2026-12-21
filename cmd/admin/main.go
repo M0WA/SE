@@ -72,6 +72,12 @@ func main() {
 		log.Printf("seeding default agents: %v", err)
 	}
 
+	// Same best-effort, once-on-empty seeding for the switchable chat-model
+	// allow-list (the two models packaging/gpu-control ships units for).
+	if err := repo.SeedDefaultChatModels(ctx); err != nil {
+		log.Printf("seeding default chat models: %v", err)
+	}
+
 	warnIfNoAdminUser(ctx, repo)
 
 	crawlInternalToken := bootstrap.GetEnv("CRAWL_INTERNAL_TOKEN", "")

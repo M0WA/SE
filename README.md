@@ -46,6 +46,18 @@ See `CLAUDE.md` for the branch/PR/release workflow and doc-sync rules.
 instance (default `se.mo-sys.de`) -- never wired into CI, never packaged. Run
 by hand after a release: `go run ./cmd/e2e-check -host <host> -creds <path>`
 (see `cmd/e2e-check/credentials.example.json` for the credentials file shape;
-never commit a real one). Opt-in flags run real, disruptive round trips:
-`-include-vision-generate` (Vision generation) and `-include-model-switch`
-(an admin activates `-switch-model` as the instance's active chat model via `PUT /admin/api/chat-active-model`, reloading the GPU host's chat backend, then restores the previous one). The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the run adds a scratch `e2e-check-mcp-agent` MCP server row when none exists (only if the binary lists its tools) and removes it again at the end, and skips those checks otherwise.
+never commit a real one). By default (`-all-models`, on) every
+model-dependent check (chat, web/datetime/sandbox/files tools, agents,
+`mcp-agent`, vision) runs once for each configured chat model: the built-in
+Default entry first, then every enabled admin allow-list row by position. An
+admin activates each one as the instance's active chat model via
+`PUT /admin/api/chat-active-model` (the GPU host reloads its chat backend,
+30-60s each way, chat answers 503 for real users meanwhile); results are
+reported per model (`[<model name>] <check>`), a model whose switch fails
+counts as one failed check and the run continues, and the originally active
+model is always restored and verified at the end, even after a failure.
+Model-independent checks (auth, admin CRUD, search, account) run once.
+`-all-models=false` runs everything once against whichever model is active and
+never switches; so does a deployment without GPU mode (logged, not a failure).
+`-include-slow` adds the slow sandbox checks (per model) and
+`-include-vision-generate` an opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the run adds a scratch `e2e-check-mcp-agent` MCP server row when none exists (only if the binary lists its tools) and removes it again at the end, and skips those checks otherwise.
