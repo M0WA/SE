@@ -19,7 +19,7 @@ add -m conntrack --ctstate ESTABLISHED,RELATED
 add -p icmp --icmp-type echo-request
 
 # SSH -- from anywhere. The only publicly reachable service on this host:
-# vllm-chat/vllm-embed bind their private-LAN IP (10.7.226.11) already,
+# vllm-chat/vllm-embed bind their private-LAN IP (10.7.226.30) already,
 # never 0.0.0.0 -- this is the second, independent layer, see ../README.md.
 add -p tcp --dport 22
 

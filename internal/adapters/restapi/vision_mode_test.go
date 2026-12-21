@@ -51,6 +51,14 @@ func (f *fakeGPUModeController) Status(context.Context, domain.GPUModeSettings) 
 	return f.status, f.statusErr
 }
 
+func (f *fakeGPUModeController) ChatModel(context.Context, domain.GPUModeSettings) (domain.GPUModeStatus, error) {
+	return f.status, f.statusErr
+}
+
+func (f *fakeGPUModeController) SetChatModel(context.Context, domain.GPUModeSettings, string) (domain.GPUModeStatus, error) {
+	return f.status, f.switchErr
+}
+
 func (f *fakeGPUModeController) Switch(_ context.Context, _ domain.GPUModeSettings, target domain.GPUMode) (domain.GPUModeStatus, error) {
 	if f.switchErr != nil {
 		return f.status, f.switchErr
@@ -608,7 +616,7 @@ func TestHandleChat_GPUModeVisionMakesChatUnavailable(t *testing.T) {
 	// would, before any chat request arrives.
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -633,7 +641,7 @@ func TestHandleChat_GPUModeChatAllowsChatThrough(t *testing.T) {
 	)
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -648,7 +656,7 @@ func TestHandleChat_GPUModeDisabledAllowsChatThrough(t *testing.T) {
 	svc := newGPUModeServiceForTest(&fakeGPUModeStore{getErr: ports.ErrGPUModeSettingsNotConfigured}, &fakeGPUModeController{})
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -660,7 +668,7 @@ func TestHandleChat_GPUModeDisabledAllowsChatThrough(t *testing.T) {
 }
 
 func TestHandleChat_NilGPUModeServiceAllowsChatThrough(t *testing.T) {
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h, cookie := chatAuthedHandler(t, chatSvc)
 
 	rec := postChat(t, h, cookie, map[string]any{
@@ -668,5 +676,66 @@ func TestHandleChat_NilGPUModeServiceAllowsChatThrough(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHandleChat_GPUModeChatInProgressMakesChatUnavailable(t *testing.T) {
+	svc := newGPUModeServiceForTest(
+		&fakeGPUModeStore{settings: domain.GPUModeSettings{Enabled: true}},
+		&fakeGPUModeController{status: domain.GPUModeStatus{Mode: domain.GPUModeChat, InProgress: true}},
+	)
+	svc.RefreshCache(context.Background())
+
+	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
+	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if resp["mode"] != "chat" || resp["in_progress"] != true {
+		t.Errorf("unexpected body: %v", resp)
+	}
+}
+
+type fakeEnsurer struct{ err error }
+
+func (f fakeEnsurer) EnsureChatModel(context.Context, string) error { return f.err }
+
+func TestHandleChat_ChatModelEnsureErrors(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		inProgress bool
+		detail     bool
+	}{
+		{"switching", fmt.Errorf("wrapped: %w", ports.ErrChatModelSwitching), true, false},
+		{"failed", fmt.Errorf("%w: rollback", ports.ErrChatModelSwitchFailed), false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+			chatSvc.SetChatModelEnsurer(fakeEnsurer{err: c.err})
+			h, cookie := chatAuthedHandler(t, chatSvc)
+			rec := postChat(t, h, cookie, map[string]any{
+				"messages": []map[string]string{{"role": "user", "content": "hi"}},
+			})
+			if rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decoding: %v", err)
+			}
+			if resp["error"] != "gpu_mode_unavailable" || resp["mode"] != "chat" || resp["in_progress"] != c.inProgress {
+				t.Errorf("unexpected body: %v", resp)
+			}
+			if _, has := resp["detail"]; has != c.detail {
+				t.Errorf("detail presence = %v, want %v: %v", has, c.detail, resp)
+			}
+		})
 	}
 }

@@ -1293,6 +1293,26 @@
     return history.map((m) => ({ role: m.role, content: m.content }));
   }
 
+  // gpuUnavailableMessage turns the 503 {"error":"gpu_mode_unavailable","in_progress":...,
+  // "detail":...} body (an administrator is switching the chat model, so the GPU host is reloading
+  // it, or that reload failed) into a readable status line; null for any other body so the caller
+  // prints it verbatim.
+  function gpuUnavailableMessage(body) {
+    let parsed;
+    try { parsed = JSON.parse(body); } catch (_) { return null; }
+    if (parsed?.error !== 'gpu_mode_unavailable') return null;
+    if (parsed.in_progress || !parsed.detail) {
+      return 'The chat model is being switched by an administrator; this takes about a minute. Try again shortly.';
+    }
+    return 'Switching the chat model failed: ' + parsed.detail;
+  }
+
+  // chatFailureMessage is the status line for a non-2xx /chat reply.
+  function chatFailureMessage(status, body) {
+    const friendly = status === 503 ? gpuUnavailableMessage(body) : null;
+    return friendly || 'Chat failed: ' + body.trim();
+  }
+
   // sendChatMessage appends the user's turn, renders it, then POSTs full history to /chat --
   // mirrors runSearch's ok/non-ok/network-failure pattern. web_search is read fresh each call,
   // so toggling it mid-conversation only affects the current question. tab is captured once up
@@ -1319,7 +1339,7 @@
       });
       if (!resp.ok) {
         const msg = await resp.text();
-        if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: ' + msg.trim();
+        if (tab.id === activeTabId) chatStatus.textContent = chatFailureMessage(resp.status, msg);
         return;
       }
       const data = await resp.json();

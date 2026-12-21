@@ -71,3 +71,20 @@ func TestCreateSession_StoresHashedTokenNotPlaintext(t *testing.T) {
 		t.Error("expected no row to be findable by the raw plaintext token")
 	}
 }
+
+func TestListChatModels_ScanErrorOnNullColumn(t *testing.T) {
+	repo := newSessionInternalTestRepo(t)
+	ctx := context.Background()
+	for _, q := range []string{
+		`DROP TABLE chat_models`,
+		`CREATE TABLE chat_models (id TEXT, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER)`,
+		`INSERT INTO chat_models (id) VALUES ('x')`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := repo.ListChatModels(ctx); err == nil {
+		t.Error("expected a scan error for NULL columns")
+	}
+}

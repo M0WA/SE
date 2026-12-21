@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
+	"strings"
+	"time"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
@@ -28,6 +31,16 @@ type ChatService struct {
 	// rows are never subject to an Agent's MCPServerIDs scope (see
 	// domain.Agent.AllowsServer) and are merged in unconditionally.
 	userMCPServers ports.UserMCPServerStore
+	// chatModels resolves the active model's id (activeModel) to its
+	// upstream model id -- nil-safe: unwired means a non-default active id
+	// can't be resolved and falls back to the endpoint's own model.
+	chatModels ports.ChatModelStore
+	// activeModel holds the instance-wide, admin-activated chat model (see
+	// domain.ActiveChatModel) -- nil-safe: unwired means every turn uses
+	// the endpoint's own model.
+	activeModel ports.ActiveChatModelStore
+	// now is injectable for tests; defaults to time.Now.
+	now func() time.Time
 	// visionSettings backs cmd/mcp-vision's env-var configuration (see
 	// Chat's env-building block) -- nil-safe, same as mcpServers/mcpTools:
 	// unwired just means the vision tools stay unconfigured for this turn.
@@ -38,17 +51,30 @@ type ChatService struct {
 	// restapi.Handler.internalVisionAPIKey, which must hold the identical
 	// value for that call to succeed.
 	internalVisionAPIKey string
+	// ensurer self-heals the GPU host's chat backend when it serves a model
+	// other than the active one -- nil-safe, unwired means no check.
+	ensurer ports.ChatModelEnsurer
 }
+
+// SetActiveChatModelStore wires the store holding the admin-activated chat
+// model (nil disables it: every turn then uses the endpoint's own model).
+func (s *ChatService) SetActiveChatModelStore(a ports.ActiveChatModelStore) { s.activeModel = a }
+
+// SetChatModelEnsurer wires the optional GPU-host chat backend reloader
+// (nil disables it); a setter rather than a constructor parameter.
+func (s *ChatService) SetChatModelEnsurer(e ports.ChatModelEnsurer) { s.ensurer = e }
 
 // NewChatService wires a ChatService from its collaborators: the endpoint
 // config store, the completion client, the admin MCP server store/tool
 // provider (see mcp_tools.go), the agent store (see resolveAgent), and
-// the per-user MCP server store.
-func NewChatService(endpoints ports.ChatEndpointStore, completer ports.ChatCompleter, mcpServers ports.MCPServerStore, mcpTools ports.MCPToolProvider, agents ports.AgentStore, userMCPServers ports.UserMCPServerStore, vision VisionConfig) *ChatService {
+// the per-user MCP server store, and the chat model allow-list (used to
+// resolve the admin-activated model).
+func NewChatService(endpoints ports.ChatEndpointStore, completer ports.ChatCompleter, mcpServers ports.MCPServerStore, mcpTools ports.MCPToolProvider, agents ports.AgentStore, userMCPServers ports.UserMCPServerStore, chatModels ports.ChatModelStore, vision VisionConfig) *ChatService {
 	return &ChatService{
 		endpoints: endpoints, completer: completer, mcpServers: mcpServers, mcpTools: mcpTools,
-		agents: agents, userMCPServers: userMCPServers,
+		agents: agents, userMCPServers: userMCPServers, chatModels: chatModels,
 		visionSettings: vision.Settings, internalVisionAPIKey: vision.InternalAPIKey,
+		now: time.Now,
 	}
 }
 
@@ -97,6 +123,24 @@ type ChatOptions struct {
 	// a short-lived per-turn bearer token (see restapi.fileTokenStore).
 	// Set alongside UserID, empty whenever it is.
 	FileAccessToken string
+	// AgentAccessToken, when non-empty, is passed as SE_AGENT_API_TOKEN to
+	// every active stdio-transport MCPServer, letting cmd/mcp-agent's
+	// ask_agent/ask_agents tools call back into /account/api/agent/run as
+	// this turn's signed-in user (see restapi.agentTokenStore). Ignored
+	// when SubAgent is set: a sub-run never receives one, which is the
+	// authoritative depth-1 limit.
+	AgentAccessToken string
+	// SubAgent marks this Chat call as a depth-1 sub-run started by
+	// cmd/mcp-agent's callback. It (a) never exports SE_AGENT_API_TOKEN,
+	// (b) drops any active mcp-agent server before the tools are opened,
+	// (c) drops discovered tools named ask_agent/ask_agents, and (d)
+	// prepends subAgentSystemPrompt as an extra leading system message.
+	SubAgent bool
+	// SkipModelEnsure skips the "switch in progress" marker check and
+	// ports.ChatModelEnsurer.EnsureChatModel (the active model is still
+	// resolved and used). Sub-runs set it: the parent turn already passed
+	// both, and re-running them per sub-run would only add GPU-host reads.
+	SkipModelEnsure bool
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -149,6 +193,26 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	}
 	if !endpoint.Enabled {
 		return ChatResult{}, ports.ErrChatEndpointNotConfigured
+	}
+
+	rec, err := s.applyActiveModel(ctx, &endpoint)
+	if err != nil {
+		return ChatResult{}, err
+	}
+	// Self-heal: if the GPU host's backend serves something other than the
+	// active model, EnsureChatModel starts a reload and reports it as
+	// ErrChatModelSwitching. A fresh switch marker means an admin-owned
+	// switch is running, so answer at once without touching the GPU host --
+	// otherwise this turn could reload the backend back to the old model in
+	// the window between gpu-control finishing and the admin persisting.
+	// Errors are returned unwrapped so restapi's errors.Is mapping works.
+	if s.ensurer != nil && !opts.SkipModelEnsure {
+		if rec.Switching(s.clock()) {
+			return ChatResult{}, ports.ErrChatModelSwitching
+		}
+		if err := s.ensurer.EnsureChatModel(ctx, endpoint.Model); err != nil {
+			return ChatResult{}, err
+		}
 	}
 
 	useWebSearch := endpoint.WebSearchEnabled
@@ -204,6 +268,11 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 	}
 
+	// Depth limit (defense in depth): a sub-run never sees cmd/mcp-agent.
+	if opts.SubAgent {
+		activeServers = withoutAgentServers(activeServers)
+	}
+
 	// One MCP session spans the whole turn (discovery through every
 	// follow-up round) rather than reconnecting per call. Nil-safe: no
 	// mcpTools wired means a nil session and no discoveredTools.
@@ -220,9 +289,15 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		if opts.FileAccessToken != "" {
 			env["SE_FILES_API_TOKEN"] = opts.FileAccessToken
 		}
+		if opts.AgentAccessToken != "" && !opts.SubAgent {
+			env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
+		}
 		s.addVisionEnv(ctx, env)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
+		if opts.SubAgent {
+			discoveredTools = withoutAgentTools(discoveredTools)
+		}
 	}
 
 	messages := history
@@ -239,6 +314,9 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: endpoint.SystemPrompt}
 		leading = append(leading, msg)
 		tokenUsage.GlobalPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	if opts.SubAgent {
+		leading = append(leading, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: subAgentSystemPrompt})
 	}
 	if opts.UserCustomPrompt != "" {
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: opts.UserCustomPrompt}
@@ -309,7 +387,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		currentMessages = updatedFollowUp
 	}
 
-	answer := assistantMsg.Content
+	answer := trimAnswer(assistantMsg.Content)
 
 	// pendingToolCalls is true when the loop above exited with the model
 	// STILL requesting another tool call -- either maxHookFollowUpRounds
@@ -339,11 +417,21 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			Content: "No more tool calls are available for this turn. Answer the user's question directly now, using only the information already gathered above.",
 		})
 		if finalMsg, err := s.completer.Complete(ctx, endpoint, forceFinal, nil); err == nil {
-			answer = finalMsg.Content
+			answer = trimAnswer(finalMsg.Content)
 		}
 	}
 
 	return ChatResult{Answer: answer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, TokenUsage: tokenUsage}, nil
+}
+
+// trimAnswer drops the blank lines reasoning-parsed models (vLLM
+// --reasoning-parser) put around message.content: leading newlines only
+// (leading spaces can be meaningful, e.g. an indented markdown code block
+// or table on the first line) and all trailing whitespace. It runs where
+// the answer is taken so a whitespace-only reply counts as empty for the
+// force-final-answer fallback.
+func trimAnswer(s string) string {
+	return strings.TrimRight(strings.TrimLeft(s, "\r\n"), " \t\r\n")
 }
 
 // addVisionEnv adds cmd/mcp-vision's configuration to env, in place --
@@ -407,6 +495,46 @@ const maxHookFollowUpRounds = 4
 // toolResultMessages feeds back into the follow-up call -- guards against
 // a misbehaving MCP tool blowing up the prompt with unbounded text.
 const maxHookOutputCharsForModel = 8000
+
+func (s *ChatService) clock() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
+// applyActiveModel reads the admin-activated chat model and, when it is not
+// the endpoint default, sets endpoint.Model to its upstream id (endpoint is a
+// struct copy, so this covers every Complete call in the turn: tool rounds,
+// forced final, leaked-tool-call retry). A stale, disabled or deleted id
+// falls back to the endpoint's own model. MaxContextTokens is deliberately
+// left as-is: it was detected for the default model, and 0 would mean "no
+// trimming", the less safe choice. A store error is returned, never swallowed
+// into the default, so a DB blip can't make the self-heal reload the backend.
+func (s *ChatService) applyActiveModel(ctx context.Context, endpoint *domain.ChatEndpoint) (domain.ActiveChatModel, error) {
+	if s.activeModel == nil {
+		return domain.ActiveChatModel{}, nil
+	}
+	rec, err := s.activeModel.GetActiveChatModel(ctx)
+	if err != nil {
+		return domain.ActiveChatModel{}, fmt.Errorf("reading active chat model: %w", err)
+	}
+	if rec.ModelID == "" {
+		return rec, nil
+	}
+	var models []domain.ChatModel
+	if s.chatModels != nil {
+		if models, err = s.chatModels.ListChatModels(ctx); err != nil {
+			return domain.ActiveChatModel{}, fmt.Errorf("listing chat models: %w", err)
+		}
+	}
+	upstream, ok := domain.ResolveActiveChatModel(rec.ModelID, models, endpoint.Model)
+	if !ok {
+		log.Printf("chat: active chat model %q is unavailable, using the endpoint default %q", rec.ModelID, upstream)
+	}
+	endpoint.Model = upstream
+	return rec, nil
+}
 
 // estimateTokens sums messages' char-count-based estimate (see
 // domain.ApproxCharsPerToken) -- exact tokenization isn't worth it since

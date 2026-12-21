@@ -1,0 +1,62 @@
+package sqlrepo
+
+import (
+	"context"
+	"fmt"
+
+	"searchengine/internal/domain"
+)
+
+// defaultChatModels is the starter allow-list of switchable chat models: the
+// two models this repo's .deb ships gpu-control units for (see
+// packaging/gpu-control: llama-chat.service and vllm-chat-huihui.service).
+// Model is the upstream model id, which MUST equal the id the matching unit
+// serves (--alias / --served-model-name) and the id mapped to that unit in
+// GPU_CONTROL_CHAT_MODELS -- default_chat_models_test.go pins all three
+// together. IDs are fixed literals (valid domain.SlugIDPattern values), not
+// domain.NewChatModelID-minted, since SeedDefaultChatModels only ever runs
+// against an empty table (no existing-ID set to dedupe against).
+//
+// The built-in "Default" entry (the ChatEndpoint's own Model) is not a row
+// and is never seeded.
+var defaultChatModels = []domain.ChatModel{
+	{
+		ID:       "qwen3_6_27b_heretic",
+		Name:     "Qwen3.6 27B Heretic (llama.cpp)",
+		Model:    "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF",
+		Enabled:  true,
+		Position: 10,
+	},
+	{
+		ID:       "huihui_qwen3_6_27b_u",
+		Name:     "Huihui Qwen3.6 27B (vLLM)",
+		Model:    "huihui-ai/Huihui-Qwen3.6-27B-abliterated",
+		Enabled:  true,
+		Position: 20,
+	},
+}
+
+// SeedDefaultChatModels inserts defaultChatModels only when the chat_models
+// table is completely empty -- the same count-based pattern as
+// SeedDefaultAgents, so deleting (or disabling/editing) any one seeded row
+// sticks across restarts as long as one row remains. Caveat: deleting every
+// row back to zero re-seeds both on the next cmd/admin start.
+//
+// Deliberately NOT wired into migrate(): cmd/admin's main() calls this once;
+// search/crawl never do, and test repositories stay empty unless they call
+// it themselves.
+func (r *Repository) SeedDefaultChatModels(ctx context.Context) error {
+	var count int
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_models`).Scan(&count); err != nil {
+		return fmt.Errorf("counting chat models: %w", err)
+	}
+	if count > 0 {
+		return nil
+	}
+	for _, m := range defaultChatModels {
+		if err := r.CreateChatModel(ctx, m); err != nil {
+			return fmt.Errorf("seeding default chat model %q: %w", m.ID, err)
+		}
+	}
+	return nil
+}

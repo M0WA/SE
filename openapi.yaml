@@ -174,11 +174,40 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatResponse" }
-        "400": { $ref: "#/components/responses/BadRequest" }
+        "400":
+          description: Invalid body or message role.
+          content:
+            text/plain:
+              schema: { type: string }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "405": { $ref: "#/components/responses/BadRequest" }
         "502": { $ref: "#/components/responses/BadGateway" }
-        "503": { $ref: "#/components/responses/NotConfigured" }
+        "503":
+          description: >-
+            Either the chat endpoint isn't configured (plain-text body), or,
+            with GPU mode enabled, the GPU host can't serve the turn right now
+            (JSON body, error "gpu_mode_unavailable"): the GPU is in Vision
+            mode, or an administrator is switching the instance's one active
+            chat model (PUT /admin/api/chat-active-model), so its single chat
+            backend is being reloaded -- roughly 30-60 seconds, in_progress
+            true; every turn is refused rather than queued until it finishes.
+            A turn never triggers a reload on a user's behalf, but it does
+            self-heal a backend that serves a different model than the active
+            one (answering this same 503 first, without waiting). A failed
+            reload is the same shape with in_progress false plus a "detail"
+            text. Models that gpu-control does not know (not GPU-host models)
+            are sent without any reload.
+          content:
+            text/plain: { schema: { type: string } }
+            application/json:
+              schema:
+                type: object
+                required: [error, mode, in_progress]
+                properties:
+                  error: { type: string, enum: [gpu_mode_unavailable] }
+                  mode: { type: string, enum: [chat, vision, unknown] }
+                  in_progress: { type: boolean }
+                  detail: { type: string }
 
   /agents:
     get:
@@ -657,6 +686,80 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /account/api/agent/run:
+    post:
+      tags: [account]
+      summary: Run one depth-1 sub-agent turn (cmd/mcp-agent callback)
+      description: >-
+        Internal endpoint backing cmd/mcp-agent's "ask_agent"/"ask_agents"
+        chat tools -- never called by a browser. Authenticated ONLY by
+        "Authorization: Bearer <token>", the short-lived (15 minute)
+        per-chat-turn token POST /chat mints for a signed-in user and
+        exports to every stdio MCP server as SE_AGENT_API_TOKEN; a session
+        cookie is not accepted (401), and the route is deliberately not
+        wrapped in the session-cookie gate, like /account/api/files. The
+        token fixes the user, the pinned chat (only if it was owned at mint
+        time), the default agent, and the web-search toggle; none can be changed from the
+        request body.
+
+
+        Runs a fresh, stateless chat turn as that user: own context, the
+        same tool set as the parent turn EXCEPT cmd/mcp-agent itself, the
+        parent's model (the instance's one active chat model; the GPU host's
+        chat backend is never reloaded for a sub-run), a bounded tool-call round count, and nothing persisted
+        as a chat. Depth is limited to 1: a sub-run is never given a token
+        and a token marked as a sub-run's is refused (403).
+
+
+        Caps per token: 3 concurrent runs and 20 runs in total (429), 16000
+        bytes per task, 32000 bytes per answer (longer answers are cut with
+        a "... [truncated, N bytes total]" note), and a server-side
+        timeout of 120 seconds per run (504). A request rejected with 400
+        does not count against the 20-run budget.
+      security: [{ agentToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRunRequest" }
+      responses:
+        "200":
+          description: The sub-agent's final answer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentRunResponse" }
+        "400":
+          description: >-
+            Invalid JSON, a blank or oversized task, an unknown or disabled
+            "agent" (the message lists the enabled agent names), or the
+            parent turn's model is no longer available ("model not
+            available").
+          content:
+            text/plain: { schema: { type: string } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: >-
+            The token belongs to a sub-agent run (depth limit). Defense in
+            depth: no code path mints such a token today.
+          content:
+            text/plain: { schema: { type: string } }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "429":
+          description: >-
+            This token already has 3 sub-agent runs in flight, or has spent
+            its 20-run budget.
+          content:
+            text/plain: { schema: { type: string } }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503":
+          description: Chat is not configured, or the chat endpoint is disabled.
+          content:
+            text/plain: { schema: { type: string } }
+        "504":
+          description: The sub-agent exceeded the server-side 120 second timeout.
+          content:
+            text/plain: { schema: { type: string } }
 
   /account/api/chats:
     get:
@@ -1632,6 +1735,176 @@ paths:
               schema: { $ref: "#/components/schemas/MCPServerToolsList" }
         "400": { $ref: "#/components/responses/BadRequest" }
 
+  /admin/api/chat-models:
+    get:
+      tags: [admin]
+      summary: List every selectable chat model (enabled or not)
+      description: >-
+        The allow-list an administrator picks the instance's ONE active chat
+        model from (PUT /admin/api/chat-active-model); users never choose a
+        model. All rows share the single chat endpoint's base URL and API key;
+        only the model id sent upstream differs. Ordered by position, then name.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatModel" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    post:
+      tags: [admin]
+      summary: Add a selectable chat model
+      description: >-
+        The id is minted server-side from name (deduped). 400 on an empty
+        or oversize name (max 100) or model (max 200), or a model value
+        already present in another row (case-sensitive).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatModelRequest" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatModel" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/chat-models/{id}:
+    patch:
+      tags: [admin]
+      summary: Replace a selectable chat model's editable fields
+      description: >-
+        Full replace, same validation as POST (the duplicate-model check
+        excludes this row). 409 when the row is the active chat model (or the
+        target of a running switch) and the update would disable it or change
+        its upstream model; renames and position edits stay allowed.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatModelRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatModel" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    delete:
+      tags: [admin]
+      summary: Remove a selectable chat model
+      description: >-
+        409 when the row is the active chat model (or the target of a running
+        switch) -- activate another model first.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/chat-active-model:
+    get:
+      tags: [admin]
+      summary: Read the instance's active chat model and switch status
+      description: >-
+        Admin only (a signed-in regular user gets 403). The ONE chat model
+        every user chats with, chosen by an administrator; there is no
+        per-user or per-chat choice. active_model_id is a chat-models row id,
+        or "" for the chat endpoint's own model (default_model). While a
+        switch runs, in_progress is true and target_model_id/target_model
+        name what is being loaded. A failed switch keeps the old id and sets
+        last_error. serving_model is what the GPU host reports it actually
+        serves, when known.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatActiveModelStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    put:
+      tags: [admin]
+      summary: Set the instance's active chat model
+      description: >-
+        Admin only. Validates model_id ("" = the chat endpoint's own model,
+        otherwise an ENABLED chat-models row; unknown or disabled is 400),
+        then, with GPU mode enabled, starts the GPU host's chat backend reload
+        IMMEDIATELY and in the background (it survives this request) and
+        answers 202 as soon as gpu-control has accepted it (the gpu-control
+        calls made before that are bounded to 30 seconds); poll GET for
+        completion.
+        Chat answers 503 gpu_mode_unavailable for every user while the
+        reload runs. The new id is persisted only after the reload succeeded;
+        on a gpu-control failure or rollback the old id stays active and
+        last_error is recorded. Selecting the model that is already active is
+        a 200 no-op. A switch that needs no reload (GPU mode off, model not
+        known to the GPU host, GPU in Vision mode) completes synchronously
+        with 200.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatActiveModelRequest" }
+      responses:
+        "200":
+          description: No-op, or completed without a reload.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatActiveModelStatus" }
+        "202":
+          description: Reload started (in_progress true); poll GET.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatActiveModelStatus" }
+        "400":
+          description: >-
+            Invalid JSON, model_id missing or longer than 20 characters, or an
+            unknown or disabled model id.
+          content:
+            text/plain: { schema: { type: string } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "409":
+          description: >-
+            A switch is already running (here, in another process, or
+            gpu-control reports itself busy).
+          content:
+            text/plain: { schema: { type: string } }
+        "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
+        "502":
+          description: >-
+            gpu-control was unreachable or rejected the reload. last_error is
+            recorded and the previous active model is kept.
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
   /admin/api/agents:
     get:
       tags: [admin]
@@ -2555,6 +2828,13 @@ components:
         Set by POST /login. Backed by a shared "sessions" table (not
         process-local memory), so a session created via admin-server is
         also honored by search-server, and vice versa.
+    agentToken:
+      type: http
+      scheme: bearer
+      description: >-
+        Per-chat-turn, in-memory token (15 minute TTL) minted by POST /chat
+        for a signed-in user and exported to stdio MCP servers as
+        SE_AGENT_API_TOKEN. Only POST /account/api/agent/run accepts it.
     internalToken:
       type: apiKey
       in: header
@@ -3166,6 +3446,35 @@ components:
             unless it actually names one of this session's own pinned
             chats.
 
+    AgentRunRequest:
+      type: object
+      required: [task]
+      properties:
+        task:
+          type: string
+          maxLength: 16000
+          description: The self-contained task for the sub-agent (non-blank, at most 16000 bytes).
+        agent:
+          type: string
+          description: >-
+            Optional admin-configured agent, by id or (case-insensitive,
+            unique) name; must be enabled. Omitted or empty uses the parent
+            turn's agent (or the chat endpoint's default agent).
+
+    AgentRunResponse:
+      type: object
+      required: [answer, agent_id, tool_calls]
+      properties:
+        answer:
+          type: string
+          description: The sub-agent's final answer, capped at 32000 bytes with a truncation note.
+        agent_id:
+          type: string
+          description: The agent id the run used; empty when none was selected explicitly (the endpoint default may still have applied).
+        tool_calls:
+          type: integer
+          description: How many tool calls the sub-agent made.
+
     ChatResponse:
       type: object
       properties:
@@ -3424,7 +3733,7 @@ components:
           type: string
           description: >-
             The GPU-side control service's (cmd/gpu-control) own base URL,
-            reached over the private LAN only, e.g. http://10.7.226.11:8002
+            reached over the private LAN only, e.g. http://10.7.226.30:8002
             -- never a public address.
         switch_timeout_seconds:
           type: integer
@@ -3631,6 +3940,49 @@ components:
         content_type: { type: string }
         size: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
+
+    ChatModelRequest:
+      type: object
+      required: [name, model]
+      properties:
+        name: { type: string, maxLength: 100, description: Display label. }
+        model: { type: string, maxLength: 200, description: Upstream model id sent to the chat backend; unique among rows. }
+        enabled: { type: boolean }
+        position: { type: integer, description: Ascending sort order. }
+
+    ChatActiveModelRequest:
+      type: object
+      required: [model_id]
+      properties:
+        model_id:
+          type: string
+          maxLength: 20
+          description: >-
+            Id of an enabled chat-models row, or "" for the chat endpoint's
+            own model. Required: omitting the field is a 400.
+
+    ChatActiveModelStatus:
+      type: object
+      required: [active_model_id, active_model, default_model, serving_model, in_progress, target_model_id, target_model, detail, last_error]
+      properties:
+        active_model_id: { type: string, description: 'Persisted active chat-models row id; "" = endpoint default.' }
+        active_model: { type: string, description: The upstream model id that id resolves to right now (the endpoint default for "" or a stale id). }
+        default_model: { type: string, description: The chat endpoint's own model. }
+        serving_model: { type: string, description: 'The model the GPU host reports it serves; "" when unknown (GPU mode off or unreachable).' }
+        in_progress: { type: boolean, description: A switch is running. }
+        target_model_id: { type: string, description: 'Row id being switched to (only meaningful while in_progress).' }
+        target_model: { type: string, description: Upstream model being loaded (only meaningful while in_progress). }
+        since: { type: string, format: date-time, description: When the running switch started; omitted when none. }
+        detail: { type: string, description: Progress text from the GPU host while in_progress. }
+        last_error: { type: string, description: 'Why the most recent switch failed (the old id was kept); "" when it succeeded. Cleared when the next switch starts.' }
+        last_error_at: { type: string, format: date-time, description: Omitted when last_error is empty. }
+
+    ChatModel:
+      allOf:
+        - $ref: "#/components/schemas/ChatModelRequest"
+        - type: object
+          properties:
+            id: { type: string, description: Minted from name at creation; never changed. }
 
     PersistedChatRequest:
       type: object

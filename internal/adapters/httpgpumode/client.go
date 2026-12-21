@@ -75,12 +75,19 @@ type wireStatus struct {
 	Since      time.Time      `json:"since,omitempty"`
 	ExpiresAt  time.Time      `json:"expires_at,omitempty"`
 	Detail     string         `json:"detail,omitempty"`
+	ChatModel  string         `json:"chat_model,omitempty"`
+	// Code is cmd/gpu-control's machine-readable error code on a 400.
+	Code string `json:"code,omitempty"`
 }
+
+// codeUnknownChatModel is cmd/gpu-control's error code for a chat model
+// id outside its registry.
+const codeUnknownChatModel = "unknown_chat_model"
 
 func (w wireStatus) toDomain() domain.GPUModeStatus {
 	return domain.GPUModeStatus{
 		Mode: w.Mode, Target: w.Target, InProgress: w.InProgress,
-		Since: w.Since, ExpiresAt: w.ExpiresAt, Detail: w.Detail,
+		Since: w.Since, ExpiresAt: w.ExpiresAt, Detail: w.Detail, ChatModel: w.ChatModel,
 	}
 }
 
@@ -172,6 +179,48 @@ func (c *Client) Switch(ctx context.Context, cfg domain.GPUModeSettings, target 
 	}
 	if code == http.StatusConflict {
 		return st.toDomain(), fmt.Errorf("httpgpumode: a switch to %s is already in progress: %w", st.Target, ports.ErrGPUModeSwitchConflict)
+	}
+	return st.toDomain(), nil
+}
+
+// ChatModel GETs /gpu/api/chat-model (the server's extra models[] list is
+// ignored). A 404 -- no chat-model registry configured, or an older
+// gpu-control without the route -- is not an error: it returns a zero
+// status whose empty ChatModel means "switching unsupported".
+func (c *Client) ChatModel(ctx context.Context, cfg domain.GPUModeSettings) (domain.GPUModeStatus, error) {
+	st, code, err := c.do(ctx, cfg, http.MethodGet, "/gpu/api/chat-model", nil, http.StatusOK, http.StatusNotFound)
+	if err != nil {
+		return domain.GPUModeStatus{}, err
+	}
+	if code == http.StatusNotFound {
+		return domain.GPUModeStatus{}, nil
+	}
+	return st.toDomain(), nil
+}
+
+type chatModelRequest struct {
+	Model string `json:"model"`
+}
+
+// SetChatModel POSTs /gpu/api/chat-model -- 200 (nothing to do/recorded) and
+// 202 (reload started) return the status; 409 (busy) returns
+// ports.ErrGPUModeSwitchConflict (wrapped); a 400 carrying code
+// "unknown_chat_model" returns ports.ErrUnknownChatModel (wrapped); any
+// other 400/404 is a plain error.
+func (c *Client) SetChatModel(ctx context.Context, cfg domain.GPUModeSettings, id string) (domain.GPUModeStatus, error) {
+	st, code, err := c.do(ctx, cfg, http.MethodPost, "/gpu/api/chat-model", chatModelRequest{Model: id},
+		http.StatusOK, http.StatusAccepted, http.StatusConflict, http.StatusBadRequest)
+	if err != nil {
+		return domain.GPUModeStatus{}, err
+	}
+	if code == http.StatusBadRequest {
+		if st.Code == codeUnknownChatModel {
+			return st.toDomain(), fmt.Errorf("httpgpumode: %q: %w", id, ports.ErrUnknownChatModel)
+		}
+		return st.toDomain(), fmt.Errorf("httpgpumode: gpu-control rejected the request (status %d)", code)
+	}
+	if code == http.StatusConflict {
+		return st.toDomain(), fmt.Errorf("httpgpumode: gpu-control is busy with another switch: %w", ports.ErrGPUModeSwitchConflict)
 	}
 	return st.toDomain(), nil
 }

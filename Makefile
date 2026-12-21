@@ -3,7 +3,7 @@ PKG_VERSION     := 1.0.0
 BUILD_DIR       := build
 DEB_DIR         := $(BUILD_DIR)/deb
 GPU_CONTROL_DEB_DIR := $(BUILD_DIR)/deb-gpu-control
-BINARIES        := search admin crawl mcp-web mcp-datetime mcp-sandbox mcp-files mcp-vision
+BINARIES        := search admin crawl mcp-web mcp-datetime mcp-sandbox mcp-files mcp-vision mcp-agent
 
 .PHONY: all build build-gpu-control test test-race cover coverage-check lint clean deb deb-gpu-control run docker
 
@@ -18,6 +18,7 @@ build:
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-sandbox ./cmd/mcp-sandbox
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-files ./cmd/mcp-files
 	go build -o $(BUILD_DIR)/$(BINARY)-mcp-vision ./cmd/mcp-vision
+	go build -o $(BUILD_DIR)/$(BINARY)-mcp-agent ./cmd/mcp-agent
 
 # gpu-control is built separately from build/deb above -- it's packaged
 # into its own .deb (see deb-gpu-control below) since it installs only on
@@ -77,7 +78,7 @@ deb: build
 deb-gpu-control: build-gpu-control
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/DEBIAN
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/usr/bin
-	mkdir -p $(GPU_CONTROL_DEB_DIR)/lib/systemd/system
+	mkdir -p $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat.service.d
 	mkdir -p $(GPU_CONTROL_DEB_DIR)/etc/searchengine
 	cp $(BUILD_DIR)/$(BINARY)-gpu-control $(GPU_CONTROL_DEB_DIR)/usr/bin/searchengine-gpu-control
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/usr/bin/searchengine-gpu-control
@@ -85,6 +86,9 @@ deb-gpu-control: build-gpu-control
 	cp packaging/gpu-control/debian/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst
 	cp packaging/gpu-control/debian/prerm $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm
 	cp packaging/gpu-control/searchengine-gpu-control.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/searchengine-gpu-control.service
+	cp packaging/gpu-control/llama-chat.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/llama-chat.service
+	cp packaging/gpu-control/vllm-chat-huihui.service $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat-huihui.service
+	cp packaging/gpu-control/vllm-chat.service.d/conflicts.conf $(GPU_CONTROL_DEB_DIR)/lib/systemd/system/vllm-chat.service.d/conflicts.conf
 	cp packaging/gpu-control/gpu-control.env $(GPU_CONTROL_DEB_DIR)/etc/searchengine/gpu-control.env
 	echo "/etc/searchengine/gpu-control.env" > $(GPU_CONTROL_DEB_DIR)/DEBIAN/conffiles
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm

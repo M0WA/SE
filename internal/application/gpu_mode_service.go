@@ -28,6 +28,11 @@ const (
 	gpuModeRateLimitWindow = time.Hour
 )
 
+// chatModelReadTimeout bounds each gpu-control chat-model call (the status
+// read and the reload request) EnsureChatModel makes; the reload itself runs
+// inside gpu-control, never in the caller's request.
+const chatModelReadTimeout = 10 * time.Second
+
 // ErrGPUModeNotEnabled is returned by Status/Switch when the
 // admin's GPUModeSettings.Enabled master switch is off (or never
 // configured) -- the caller (restapi) turns this into a 404, matching the
@@ -183,6 +188,90 @@ func (s *GPUModeService) Status(ctx context.Context) (domain.GPUModeStatus, bool
 	s.cachedStatus = st
 	s.mu.Unlock()
 	return st, true, nil
+}
+
+// CachedChatModel reports the chat model id (domain.GPUModeStatus.ChatModel)
+// from the last cached status, "" when unknown or the feature is off.
+func (s *GPUModeService) CachedChatModel() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.cacheEnabled {
+		return ""
+	}
+	return s.cachedStatus.ChatModel
+}
+
+func (s *GPUModeService) cacheStatus(st domain.GPUModeStatus) {
+	s.mu.Lock()
+	s.cacheEnabled = true
+	s.cachedStatus = st
+	s.mu.Unlock()
+}
+
+// EnsureChatModel implements ports.ChatModelEnsurer: the self-heal that keeps
+// the GPU host's single chat backend serving model (the admin-activated one).
+// A no-op when GPU mode is disabled, model is empty, gpu-control has no chat-
+// model registry, or the backend already serves model in chat mode.
+//
+// It never blocks on a reload and holds no lock: the no-op path is one live
+// status read, so any number of concurrent turns pass it without ever seeing a
+// spurious ErrChatModelSwitching. Only a real mismatch asks gpu-control to
+// reload -- gpu-control itself serializes switches (409 busy) -- and then
+// returns ErrChatModelSwitching at once; the turn is answered 503 and retried
+// by the client once the reload is done.
+func (s *GPUModeService) EnsureChatModel(ctx context.Context, model string) error {
+	if s == nil || model == "" {
+		return nil
+	}
+	cfg, enabled, err := s.loadEnabledConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ports.ErrChatModelSwitchFailed, err)
+	}
+	if !enabled {
+		return nil
+	}
+	// Detached from the caller's cancellation so a client disconnect can't
+	// abort the reload request half way; bounded by its own timeout.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatModelReadTimeout)
+	defer cancel()
+
+	st, err := s.controller.ChatModel(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("%w: reading chat model: %v", ports.ErrChatModelSwitchFailed, err)
+	}
+	s.cacheStatus(st)
+	if st.ChatModel == "" {
+		return nil // switching unsupported on this gpu-control
+	}
+	if st.ChatModel == model && !st.InProgress && st.Mode == domain.GPUModeChat {
+		return nil
+	}
+	// Vision mode belongs to the mode switcher. ModeUnknown with nothing in
+	// flight (failed rollback, gpu-control restarted mid-switch) is
+	// recovered by SetChatModel, which starts the selected unit.
+	if st.InProgress || st.Mode == domain.GPUModeVision {
+		return ports.ErrChatModelSwitching
+	}
+
+	st, err = s.controller.SetChatModel(ctx, cfg, model)
+	if errors.Is(err, ports.ErrGPUModeSwitchConflict) {
+		return ports.ErrChatModelSwitching
+	}
+	if errors.Is(err, ports.ErrUnknownChatModel) {
+		// Not a GPU-host model (external/non-GPU chat model): nothing to reload.
+		log.Printf("gpu mode: chat model %q is not registered on the gpu host, not reloading", model)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %v", ports.ErrChatModelSwitchFailed, err)
+	}
+	log.Printf("gpu mode: reloading chat model to %s: status=%+v", model, st)
+
+	// Mark the in-flight reload in the cache right away so handleChat's
+	// cheap gate turns concurrent requests away.
+	st.InProgress = true
+	s.cacheStatus(st)
+	return ports.ErrChatModelSwitching
 }
 
 // Switch is POST /vision/api/mode's use case: enforces the dwell/rate-

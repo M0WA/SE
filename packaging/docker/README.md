@@ -14,9 +14,9 @@ against), in one `docker compose up`.
 ## What's in the image
 
 One multi-stage `Dockerfile`, one `gcr.io/distroless/static-debian12`
-final image, all eight of this repo's binaries copied in
+final image, all nine of this repo's binaries copied in
 (`searchengine-search`/`-admin`/`-crawl`/`-mcp-web`/`-mcp-datetime`/
-`-mcp-sandbox`/`-mcp-files`/`-mcp-vision`) -- pick which one a container
+`-mcp-sandbox`/`-mcp-files`/`-mcp-vision`/`-mcp-agent`) -- pick which one a container
 actually runs via `--entrypoint`/compose's own `entrypoint:`, the same way
 `packaging/searchengine-*.service` picks one per systemd unit. Defaults to
 `searchengine-search`.

@@ -48,6 +48,10 @@ The "Web" checkbox controls whether the model can use live web search and page f
 
 The "Default agent" dropdown lets you choose a specific agent to answer with, if any are configured -- an agent bundles its own system prompt and enabled MCP tool servers, so picking one changes both behavior and available tools. Leaving it on "Default agent" uses whatever the administrator set as fallback. Each tab remembers its own agent choice independently, so different tabs can talk to different agents at once, and forking a tab carries its choice over.
 
+## Which model answers
+
+Every user chats with the one model an administrator activated (Chat Settings -> Active model, see [Chat Settings](chat-settings.md)); there is no per-chat or per-user choice. While an administrator switches it on a shared GPU host, chat answers "being switched" (HTTP 503) for about a minute, then works again with the new model.
+
 ## Chat tabs: new, fork, export, import
 
 The strip above the transcript holds one tab per open conversation -- the + button starts a brand-new chat, pinned immediately if you're signed in (see "Pinning" below); the fork icon (⎇) deep-copies the current tab's full history into a new, independent tab, so you can branch a conversation without disturbing the original (a fork always starts unpinned, even from a pinned chat, so branching never silently saves a copy you didn't ask for). The download icon (⬇) saves the active tab as JSON; the upload icon (⬆) loads one back as a new tab, still the only way to bring a conversation in from outside this account.

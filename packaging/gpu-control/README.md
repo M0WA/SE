@@ -3,11 +3,15 @@
 A small, root-privileged HTTP control service that switches the shared
 GPU on `gpu.mo-sys.de` between its normal chat role (`vllm-chat.service`)
 and image/video generation (`comfyui.service`, running LTX-2.5), since
-both can't fit in VRAM at once. Backs the public chat page's "Vision"
+both can't fit in VRAM at once. It can also reload the chat backend
+itself (vLLM or a llama.cpp GGUF server) when an administrator activates a
+different chat model in searchengine's Chat Settings -- see "Chat model
+switching" below. Backs the public chat page's "Vision"
 mode -- see `internal/adapters/httpgpumode`/`ports.GPUModeController`
 for the searchengine-side client (called by both `cmd/search`, for
-switching/generating, and `cmd/admin`, for the direct ComfyUI-UI proxy
-below), and `docs/manual/chat-settings.md`'s "GPU mode (Vision)" section
+Vision switching/generating and the chat path's self-heal, and `cmd/admin`,
+for the direct ComfyUI-UI proxy below and the admin's active-chat-model
+switch), and `docs/manual/chat-settings.md`'s "GPU mode (Vision)" section
 for the admin-configured settings this service's own token/URL
 correspond to.
 
@@ -35,14 +39,19 @@ stop the shared chat model for everyone.
   image: started to enter Vision mode, stopped to return to chat. Stays
   systemd-**disabled** throughout (never enabled), so a host reboot can
   never race it against `vllm-chat.service` coming up on its own.
+- Any extra chat unit registered in `GPU_CONTROL_CHAT_MODELS` (e.g.
+  `llama-chat.service`, a docker-run llama.cpp CUDA server on the same
+  `:8001`) -- started/stopped exactly like `vllm-chat.service`. Only one
+  chat unit ever runs at a time.
 - `vllm-embed.service` (the embedding model backing search/indexing,
   `:8000`) is **never touched** -- it stays running in both modes, so
   search and indexing keep working regardless of chat/vision state.
 
-Unit names are compile-time constants in `cmd/gpu-control`, never taken
-from a request body -- the only thing `POST /gpu/api/mode` ever selects
-is which of exactly two known transitions to run, via a fixed `systemctl`
-argv with no shell involved.
+Unit names come only from compile-time constants (`vllm-chat.service`,
+`comfyui.service`) and the operator's own `GPU_CONTROL_CHAT_MODELS` env
+config, never from a request body -- `POST /gpu/api/mode` selects one of
+two known transitions and `POST /gpu/api/chat-model` selects a registry
+key, both via a fixed `systemctl` argv with no shell involved.
 
 ## HTTP API
 
@@ -52,8 +61,10 @@ start with an empty `GPU_CONTROL_TOKEN`).
 
 | Route | Purpose |
 |---|---|
-| `GET /gpu/api/mode` | Current `{mode, target, in_progress, since, expires_at, detail}`. |
+| `GET /gpu/api/mode` | Current `{mode, target, in_progress, since, expires_at, detail, chat_model}` (`chat_model` omitted without a registry). |
 | `POST /gpu/api/mode` `{"mode":"chat"\|"vision"}` | Begins a switch (`202`), or reports `200` if already there, or `409` if a switch to a *different* target is already in flight. Runs on a detached background goroutine, so a client disconnect never leaves the GPU half-switched. |
+| `GET /gpu/api/chat-model` | The `GET /gpu/api/mode` fields plus `chat_model` (selected id, or the target while switching) and `models` (registry ids). `404 {"error":"chat model switching not configured"}` when no registry is configured. |
+| `POST /gpu/api/chat-model` `{"model":"<id>"}` | Reloads the chat backend to that registry id: `202` switch started, `200` already selected (or, in Vision mode, selection recorded only -- the unit starts on the next Vision->chat switch), `400` bad JSON/missing/unknown id, `404` not configured, `409` any other switch (mode or model) in flight. While reloading, `mode` stays `chat`, `in_progress` is `true` and `detail` says "switching chat model to X". |
 | `POST /gpu/api/generate` `{"prompt":"...", "aspect_ratio":"...", "duration_seconds":N, "megapixels":N, "negative_prompt":"...", "enhance_prompt":bool}` | Submits a new text-to-video job to ComfyUI (`202` with `{"prompt_id":"..."}`), using the fixed, embedded workflow template below with the prompt, a fresh random seed, and every other given field substituted in (each optional field left unset/zero uses the template's own original default). `400` for an out-of-range `aspect_ratio`/`duration_seconds`/`megapixels`. `409` if the GPU isn't currently in Vision mode. |
 | `GET /gpu/api/generate/{id}` | Polls that job: `{"status":"pending"\|"done"\|"failed", "view_url":"...", "error":"..."}` -- `view_url` (once `"done"`) is a `GET /gpu/api/view` URL. An id absent from ComfyUI's own `/history` is `"pending"` only if this process's own `Generate` submitted it (this ComfyUI process's history is still intact); otherwise `"failed"`, since ComfyUI's history for a job vanishes once its process restarts (every chat<->vision switch), so an unknown, absent id can never resolve on its own. |
 | `GET /gpu/api/view?filename=...&subfolder=...&type=...` | Narrowly forwards exactly those three (plus `preview`) query params to ComfyUI's own read-only `GET /view`, streaming the resulting file's bytes back -- never a general-purpose proxy, unlike `/gpu/comfy/` below. |
@@ -113,6 +124,183 @@ generate.go` and `internal/adapters/restapi/vision_mode.go` (the latter
 deliberately duplicates the whitelist rather than importing this binary's
 own package -- see that file's own doc comment for why).
 
+## Chat model switching
+
+Optional. With `GPU_CONTROL_DEFAULT_CHAT_MODEL` (the id served by
+`vllm-chat.service`) and `GPU_CONTROL_CHAT_MODELS` (`id=unit.service,...`)
+set, an administrator can activate a different chat model on searchengine's
+Chat Settings page (`PUT /admin/api/chat-active-model`, run by `cmd/admin`)
+and the GPU host reloads the backend to match. Users never choose a model:
+there is one active chat model for the whole instance. Both unset: nothing changes. The registry
+is `[default -> vllm-chat.service] + GPU_CONTROL_CHAT_MODELS`; the first
+entry is the fallback selection.
+
+searchengine's admin server (`cmd/admin`) seeds a chat-model row for each
+of the two units this package ships, once, on its first start against an
+empty chat-model list: `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`
+(`llama-chat.service`) and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
+(`vllm-chat-huihui.service`). The ids in `GPU_CONTROL_CHAT_MODELS` must be
+exactly those upstream ids (`internal/adapters/sqlrepo/default_chat_models.go`
+holds the seed; a test pins it to this package's units and the
+`gpu-control.env` example), and both units, their registry entries and the
+model weights must exist on this host before switching to a seeded model
+works -- otherwise the switch fails and the previous model stays active. An
+operator who does not run them disables the rows in Chat settings.
+
+**One backend at a time**, enforced four ways: gpu-control stops the old
+unit and waits for the stop before starting the new one; every switch into
+chat (including vision->chat and recovery below) first stops *every other*
+registered chat unit, so a leftover backend can never run beside the new
+one; searchengine runs at most one admin-initiated switch at a time (and
+gpu-control itself answers `409` to a second target while one is in flight); and
+`llama-chat.service` carries `Conflicts=vllm-chat.service`, so systemd
+itself stops the other (`vllm-chat-huihui.service` and `llama-chat.service`
+conflict with each other and with `vllm-chat.service`; two custom units
+beyond the shipped ones have no such pairing and rely on the first two).
+`vllm-chat.service` is host-local and not shipped by this repo, so the
+mirror-image `Conflicts=` lives in a shipped drop-in, see "Single-instance
+drop-in" below.
+
+**Recovery from `unknown`:** after a failed rollback, or a gpu-control
+restart between "old unit stopped" and "new unit up", the mode is
+`unknown`. `POST /gpu/api/chat-model` then always starts a full chat mode
+switch to the requested id -- even when it equals the current selection --
+stopping ComfyUI and every other chat unit before starting that id's unit.
+searchengine's chat path triggers this itself, non-blocking: the turn
+that finds the host serving a different model than the active one starts
+the reload and is answered 503 `gpu_mode_unavailable` straight away, so chat
+heals without an operator. Vision stays with the mode switcher.
+
+**Errors:** `POST /gpu/api/chat-model` answers an id outside the registry
+with 400 and `"code":"unknown_chat_model"`; searchengine treats that as
+"not a GPU-host model": the admin's activation completes without a reload
+and chat turns send the model as is, so admin-listed external models keep
+working. `GET /gpu/api/chat-model`
+answers 404 when no registry is configured; searchengine treats that as
+"switching unsupported" (no-op), not an error.
+
+Switching: stop old unit, start new unit, wait for
+`GPU_CONTROL_VLLM_READY_URL` (with the bearer key), record and persist
+the new selection. A llama.cpp load takes about 30-60 s; a cold bf16 load
+of the 27B Huihui vLLM model about 3-4 minutes. **Timeout:** the whole
+switch (and, separately, a rollback) is bounded by
+`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` (default 300). Set it to 600 or more
+before switching to a heavy model, or the load is cut off just before it
+would have finished. **Fail fast:** if the new unit is `failed` or `inactive`
+on two consecutive readiness polls (2 s apart) after a 10 s grace
+period (a crashed vLLM; `deactivating`/`activating` count as alive, so an
+auto-restarting unit is never aborted), gpu-control stops waiting and rolls back at once
+instead of burning the full timeout. **Rollback:** if
+the stop, start or readiness fails (within the switch timeout), gpu-control
+stops the new unit, restarts the old one and waits for it again; on
+success `mode` is `chat`, the old model stays selected, nothing is
+persisted and `detail` reads "switch to X failed: ...; restored Y". If
+the rollback fails too, `mode` is `unknown` and `detail` carries both
+errors.
+
+**State file** (`GPU_CONTROL_STATE_FILE`, default
+`/var/lib/searchengine-gpu-control/state.json`, `{"chat_model":"<id>"}`,
+mode `0600`, written atomically; `StateDirectory=` in the unit makes that
+directory writable despite `ProtectSystem=strict`). It makes Vision->chat
+switches and restarts bring back the *selected* model's unit, not always
+`vllm-chat.service`. At startup an already-running chat unit wins over the
+file; an unreadable/invalid file or an id no longer in the registry falls
+back to the default (logged, never fatal). A failed save is reported in
+`detail` but does not fail the switch. Vision mode stops *every*
+registered chat unit.
+
+### Register a new chat model on the host
+
+1. Put the GGUF in `/opt/models/`.
+2. Install a llama.cpp unit: the packaged `llama-chat.service` (installed
+   to `/lib/systemd/system/` but never enabled) is preconfigured for
+   `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`; for another
+   GGUF copy it to a new name and adjust, or override `LLAMA_BIND_ADDR`,
+   `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` by setting the variables in
+   `/etc/vllm/chat.env` (its `EnvironmentFile=` settings win over the
+   unit's `Environment=` defaults regardless of order). `LLAMA_BIND_ADDR` defaults to `10.7.226.30`;
+   verify it equals the address `vllm-chat.service` listens on `:8001`
+   (`ip a`). The key is shared: the unit copies `VLLM_API_KEY` from
+   `/etc/vllm/chat.env` into `LLAMA_API_KEY` inside its own `sh -c`
+   environment and hands it to docker with a value-less `-e LLAMA_API_KEY`,
+   so the key never shows up in `ps`/`/proc/<pid>/cmdline` or `docker
+   inspect`'s command line. The container also runs with
+   `--security-opt no-new-privileges --cap-drop ALL --read-only --tmpfs
+   /tmp` (not yet verified against the real host; if llama.cpp fails to
+   start, relax those flags in the unit). Then `systemctl daemon-reload`.
+3. In `/etc/searchengine/gpu-control.env` set
+   `GPU_CONTROL_DEFAULT_CHAT_MODEL=<vllm served model name>` and add
+   `<alias>=llama-chat.service` to `GPU_CONTROL_CHAT_MODELS`. Ids must equal
+   the served name (vLLM) or `--alias` (llama.cpp).
+4. `systemctl restart searchengine-gpu-control`.
+5. In searchengine's admin Chat page add the model to the chat-model list
+   with **Model == the alias**.
+
+### The Huihui vLLM unit (`vllm-chat-huihui.service`)
+
+The package also ships `vllm-chat-huihui.service`, a second vLLM unit for
+the safetensors model `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
+(Apache-2.0, bf16, ~55 GB, architecture `Qwen3_5ForConditionalGeneration`)
+on the same `:8001`, never enabled. Verified live on `gpu.mo-sys.de`
+through gpu-control's chat-model switch: completion, native `tool_calls`
+and parsed reasoning all work. One-time setup:
+
+1. Pre-download the weights as the user the unit's vLLM reads its cache
+   from: `hf download huihui-ai/Huihui-Qwen3.6-27B-abliterated`. The unit
+   does not download; with `TimeoutStartSec=1800` a missing model would
+   otherwise sit fetching ~55 GB inside the switch window.
+2. Check the bind address with `ip a`. The unit binds
+   `${VLLM_BIND_ADDR}` (default `10.7.226.30`, this host's private-LAN
+   address). It must equal the address `vllm-chat.service` listens on
+   `:8001`, and `GPU_CONTROL_VLLM_READY_URL` (default
+   `http://10.7.226.30:8001/v1/models`) must use the same host. Override
+   with `VLLM_BIND_ADDR=...` in `/etc/vllm/chat.env`: that file is the
+   unit's `EnvironmentFile=`, and systemd lets `EnvironmentFile=` settings
+   override `Environment=` lines regardless of order, so a variable there
+   always wins over the unit's default (and over an `Environment=` line in
+   a drop-in); a stale `VLLM_BIND_ADDR` left in that shared file silently
+   wins too.
+3. Register it in `/etc/searchengine/gpu-control.env`:
+   `GPU_CONTROL_CHAT_MODELS=huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service`
+   (comma-separate it from other entries), and raise
+   `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` to `600`.
+4. `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
+5. In searchengine's admin Chat page add a model row with **Model ==
+   `huihui-ai/Huihui-Qwen3.6-27B-abliterated`** (the unit's
+   `--served-model-name`).
+
+Why the flags: `--max-num-seqs 64` is **required**. This hybrid
+Gated-DeltaNet architecture otherwise fails under vLLM 0.35 with
+`max_num_seqs (1024) exceeds available Mamba cache blocks (884)`.
+`--language-model-only` skips the vision tower; `--enable-auto-tool-choice
+--tool-call-parser qwen3_coder` gives native `tool_calls`, and
+`--reasoning-parser qwen3` splits reasoning out of the content.
+`--gpu-memory-utilization 0.7` leaves room beside `vllm-embed.service`
+(0.2). The key is shared: vLLM reads `VLLM_API_KEY` from
+`/etc/vllm/chat.env` (the unit's `EnvironmentFile`).
+
+### Single-instance drop-in (`vllm-chat.service.d/conflicts.conf`)
+
+`vllm-chat.service` is host-local, so this repo cannot edit it. The
+package installs a drop-in to
+`/lib/systemd/system/vllm-chat.service.d/conflicts.conf`
+(`Conflicts=llama-chat.service vllm-chat-huihui.service`). That path is
+right even though the base unit lives elsewhere (typically
+`/etc/systemd/system/`): systemd merges `<unit>.d/*.conf` drop-ins from
+every unit search directory by unit name, the vendor directory
+`/lib/systemd/system` is where this package already puts its units, and
+files there are package-owned (removed on upgrade/purge, never confused
+with the operator's own `/etc` edits, which still take priority). After
+install run `systemctl daemon-reload` (postinst does) and confirm with
+`systemctl show vllm-chat.service -p Conflicts`. Without the drop-in the
+shipped units still stop `vllm-chat.service` when they start, and
+gpu-control stops every other registered unit itself; the drop-in only
+makes a manual `systemctl start vllm-chat` stop the alternatives too.
+
+Readiness reuses `GPU_CONTROL_VLLM_READY_URL` (`/v1/models`). llama.cpp
+serves it, but only `/health` is confirmed unauthenticated; if readiness
+never succeeds against llama.cpp, point the URL at `.../health`.
+
 ## Install
 
 1. Build/obtain `searchengine-gpu-control_<version>_amd64.deb` (see the
@@ -126,7 +314,7 @@ own package -- see that file's own doc comment for why).
 4. `systemctl restart searchengine-gpu-control` once the token is set.
 5. Enter the **same** token value into searchengine's own admin UI
    (Chat -> Settings -> "GPU mode (Vision)" -> Control endpoint token),
-   along with Control endpoint URL = `http://10.7.226.11:8002` (this
+   along with Control endpoint URL = `http://10.7.226.30:8002` (this
    host's private-LAN address).
 
 postinst enables and attempts to start the service automatically, same as
@@ -136,7 +324,7 @@ unlike the other services, this one has no safe zero-config default.
 ## Firewall
 
 **No change needed to `packaging/firewall/gpu-mo-sys-de.sh`.** This
-service binds `10.7.226.11:8002` explicitly (never `0.0.0.0`), and that
+service binds `10.7.226.30:8002` explicitly (never `0.0.0.0`), and that
 script's existing ruleset already accepts the whole `10.7.226.0/24`
 private subnet unconditionally -- see `CLAUDE.md`'s "Keep firewall rules
 in sync" section, whose own trigger is a *public*-interface bind-address
@@ -146,7 +334,8 @@ change, which this isn't.
 
 See `gpu-control.env`'s own inline comments for the full list
 (`GPU_CONTROL_TOKEN`, `GPU_CONTROL_LISTEN_ADDR`,
-`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS`,
+`GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` (raise to ~600 for heavy models),
 `GPU_CONTROL_COMFY_READY_URL`, `GPU_CONTROL_VLLM_READY_URL`,
-`GPU_CONTROL_VLLM_API_KEY`) -- also documented in
+`GPU_CONTROL_VLLM_API_KEY`, `GPU_CONTROL_DEFAULT_CHAT_MODEL`,
+`GPU_CONTROL_CHAT_MODELS`, `GPU_CONTROL_STATE_FILE`) -- also documented in
 `docs/manual/environment-variables.md`.

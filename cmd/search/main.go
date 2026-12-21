@@ -93,6 +93,14 @@ func main() {
 	// live without a restart.
 	bootstrap.PollRefresh(ctx, gpuModeCachePollInterval, func() { gpuModeService.RefreshCache(ctx) })
 
+	chatService := application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
+	// Every turn uses the one chat model an administrator activated (read
+	// from the shared DB; switched via cmd/admin) ...
+	chatService.SetActiveChatModelStore(repo)
+	// ... and self-heals the GPU host's single chat backend if it serves
+	// another one.
+	chatService.SetChatModelEnsurer(gpuModeService)
+
 	handler := restapi.New(restapi.Config{
 		Search:               searchSvc,
 		OpSettings:           opSettings,
@@ -109,7 +117,7 @@ func main() {
 		EmbeddingRepo:        repo,
 		Embedders:            embedders,
 		InternalVisionAPIKey: internalVisionAPIKey,
-		Chat:                 application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey}),
+		Chat:                 chatService,
 		GPUModeService:       gpuModeService,
 	})
 

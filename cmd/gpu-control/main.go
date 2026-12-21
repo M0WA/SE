@@ -12,15 +12,17 @@
 // X-Internal-Token (GPU_CONTROL_TOKEN, generated once and stored in both
 // this host's /etc/searchengine/gpu-control.env and searchengine's own
 // admin-configured GPU mode settings). Binds the private-LAN interface
-// explicitly (GPU_CONTROL_LISTEN_ADDR, default 10.7.226.11:8002), never
+// explicitly (GPU_CONTROL_LISTEN_ADDR, default 10.7.226.30:8002), never
 // 0.0.0.0 -- see packaging/gpu-control/README.md for the full deployment
 // picture, including why no firewall change is needed.
 //
-// Unit names (chatUnit/comfyUnit below) are compile-time constants, never
-// taken from a request body -- the only thing POST /gpu/api/mode ever
-// selects is which of exactly two known transitions to run, executed via
-// a fixed systemctl argv with no shell involved (see controller.go's
-// realUnitRunner).
+// Unit names come only from compile-time constants (vllm-chat.service,
+// comfyui.service) and the operator's own env config
+// (GPU_CONTROL_CHAT_MODELS), never from a request body -- POST
+// /gpu/api/mode selects one of two known transitions and POST
+// /gpu/api/chat-model selects a registry key, executed via a fixed
+// systemctl argv with no shell involved (see controller.go's
+// realUnitRunner). Only one chat backend runs at a time.
 package main
 
 import (
@@ -37,12 +39,20 @@ const (
 	chatUnit  = "vllm-chat.service"
 	comfyUnit = "comfyui.service"
 
-	defaultListenAddr    = "10.7.226.11:8002"
+	defaultStateFile = "/var/lib/searchengine-gpu-control/state.json"
+
+	defaultListenAddr    = "10.7.226.30:8002"
 	defaultSwitchTimeout = 300 * time.Second
 	defaultPollInterval  = 2 * time.Second
+	// defaultDeadGrace and deadPolls: waitReady aborts early once a target
+	// unit has been failed/inactive for deadPolls consecutive polls, but only
+	// after defaultDeadGrace since the start (a unit may briefly be
+	// activating).
+	defaultDeadGrace = 10 * time.Second
+	deadPolls        = 2
 
 	defaultComfyReadyURL = "http://127.0.0.1:8188/system_stats"
-	defaultVLLMReadyURL  = "http://10.7.226.11:8001/v1/models"
+	defaultVLLMReadyURL  = "http://10.7.226.30:8001/v1/models"
 )
 
 func main() {
@@ -55,9 +65,21 @@ func main() {
 	comfyReadyURL := bootstrap.GetEnv("GPU_CONTROL_COMFY_READY_URL", defaultComfyReadyURL)
 	vllmReadyURL := bootstrap.GetEnv("GPU_CONTROL_VLLM_READY_URL", defaultVLLMReadyURL)
 	vllmAPIKey := bootstrap.GetEnv("GPU_CONTROL_VLLM_API_KEY", "")
+	registry, err := buildRegistry(
+		bootstrap.GetEnv("GPU_CONTROL_CHAT_MODELS", ""),
+		bootstrap.GetEnv("GPU_CONTROL_DEFAULT_CHAT_MODEL", ""))
+	if err != nil {
+		log.Fatalf("invalid chat model config: %v", err)
+	}
+	var state stateStore
+	if len(registry) > 0 {
+		state = fileStateStore{path: bootstrap.GetEnv("GPU_CONTROL_STATE_FILE", defaultStateFile)}
+	}
 
 	c := NewController(ControllerConfig{
 		ChatUnit:      chatUnit,
+		ChatModels:    registry,
+		State:         state,
 		ComfyUnit:     comfyUnit,
 		ComfyReadyURL: comfyReadyURL,
 		VLLMReadyURL:  vllmReadyURL,

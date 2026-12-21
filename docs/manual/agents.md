@@ -43,6 +43,7 @@ A fresh install seeds six ready-to-use starter agents the first time the agents 
 
 > **Worth knowing:**
 > - An empty MCP-server scope isn't "unrestricted" -- it gets no global tools at all. See agent-detail's MCP-servers section.
+> - An agent's MCP-server scope also decides whether it can delegate: include the mcp-agent server in it for the model to get ask_agent/ask_agents, and its sub-agents are then selected by agent id or name (see [MCP servers](mcp-servers.md)).
 > - Deleting an agent set as a chat endpoint's default doesn't clear that setting -- default_agent_id just stops matching, and turns fall back to no specialization.
 > - Image analyst's two tools (vision_similarity/vision_caption) each independently report themselves unavailable if their own Vision setting isn't enabled/configured -- scoping the mcp-vision server alone isn't enough on its own.
 

@@ -17,7 +17,7 @@ type GPUModeSettings struct {
 	// admin deliberately turns it on, regardless of anything else here.
 	Enabled bool
 	// ControlBaseURL is the GPU-side control service's own base URL, e.g.
-	// http://10.7.226.11:8002 -- reached over the private LAN only, never
+	// http://10.7.226.30:8002 -- reached over the private LAN only, never
 	// the public internet (see netguard.ConfiguredEndpointURLAllowed).
 	ControlBaseURL string
 	// ControlAPIKey authenticates to the control service (sent as the
@@ -53,6 +53,11 @@ type GPUModeStatus struct {
 	Since      time.Time
 	ExpiresAt  time.Time
 	Detail     string
+	// ChatModel is the served model id of the chat backend gpu-control
+	// reports as selected/active (the id registered in its
+	// GPU_CONTROL_CHAT_MODELS). Empty when gpu-control has no chat-model
+	// registry configured, or is an older build that predates it.
+	ChatModel string
 }
 
 // VisionGenerateOptions carries POST /vision/api/generate's caller-

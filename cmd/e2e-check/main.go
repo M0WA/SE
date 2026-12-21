@@ -13,6 +13,20 @@
 // misconfiguration, and unexpected public network exposure (a curated
 // port scan -- see checkNoUnexpectedOpenPorts) -- the class of bug a
 // mocked test never exercises.
+//
+// By default (-all-models) every model-dependent check (chat, web/datetime/
+// sandbox/files tools, agents, mcp-agent, vision) runs once for EACH
+// configured chat model: the built-in Default entry first, then every
+// enabled admin allow-list row by position. Each model is activated as the
+// instance's one active chat model via PUT /admin/api/chat-active-model
+// (the GPU host reloads its backend, 30-60s, chat 503s for every real user
+// meanwhile), its checks are reported as "[<model name>] <check>", and the
+// originally active model is ALWAYS restored and verified at the end, even
+// after a failure or panic (see models.go). A model whose switch fails
+// counts as one failed check and the run continues with the next. Auth,
+// admin CRUD, search and account checks never reach the model and run once.
+// -all-models=false runs everything once against whichever model is active
+// and never switches; so does a deployment without GPU mode (logged).
 // Deliberately does NOT trigger a real crawl job: that mutates the live
 // index against a real seed URL with no clean undo, too invasive even as
 // an opt-in check.
@@ -85,6 +99,7 @@ const (
 	// is accepted by validation but can never connect.
 	unreachableBaseURL = "http://127.0.0.1:1"
 	smokeTestMessage   = "e2e-check smoke test"
+	pingPrompt         = "Reply with exactly the single word: PONG"
 	similaritySearch   = "Similarity search"
 	contentTypePNG     = "image/png"
 	// notConfiguredSubstring matches both authRelatedErrorSubstrings
@@ -99,6 +114,7 @@ func main() {
 	credsPath := flag.String("creds", "cmd/e2e-check/credentials.json", "path to a JSON credentials file for -host (see credentials.example.json)")
 	includeSlow := flag.Bool("include-slow", false, "also run slow/known-heavy checks (sandbox package install, image OCR) that can take minutes")
 	includeVisionGenerate := flag.Bool("include-vision-generate", false, "also run a real Vision-mode generation round trip -- switches the shared GPU to Vision mode itself (taking chat offline for every real user until the generation finishes and it switches back), unlike every other vision check here, which is validation-only and never triggers this live")
+	allModels := flag.Bool("all-models", true, "run every model-dependent check (chat, web/datetime/sandbox/files tools, agents, mcp-agent, vision) once for EACH configured chat model -- the built-in Default entry first, then every enabled admin allow-list row by position -- by activating it via PUT /admin/api/chat-active-model (the GPU host stops the current chat backend and loads that model, 30-60s each way, chat 503s for every real user meanwhile) and always restoring the originally active model at the end, even on failure; model-independent checks (auth, admin CRUD, search, account) run once. -all-models=false runs everything once against whichever model is active right now, never switching. Falls back to that single run on its own when GPU mode / model switching is not available")
 	// 290s: nginx's own proxy_read_timeout is 300s
 	// (packaging/nginx/searchengine.conf) -- close enough to give a real,
 	// slow-but-legitimate turn the same headroom nginx itself grants (one
@@ -131,40 +147,35 @@ func main() {
 		http: &http.Client{Jar: jar, Timeout: *timeout},
 	}
 
-	var passed, failed, skipped int
-	run := func(checks []check) {
-		p, f, s := runChecks(checks)
-		passed += p
-		failed += f
-		skipped += s
-	}
+	total := &tally{}
+	run := func(checks []check) { total.add(runTally(checks)) }
+	adminLogin := func() error { return c.checkLogin(creds.AdminUser, creds.AdminPassword)() }
+	userLogin := func() error { return c.checkLogin(creds.TestUser, creds.TestUserPassword)() }
+	hasUser := creds.TestUser != ""
 
-	// Phase 1: admin session, checks whose shape is known upfront.
-	phase1 := []check{
+	// Checks are split by whether they depend on WHICH chat model answers:
+	//   - "once" checks (auth, admin CRUD, search, account, validation,
+	//     contracts) never reach the model and run a single time;
+	//   - "per-model" checks (every chat turn and every tool the model has to
+	//     call: chat/web/datetime/sandbox/files/agents/mcp-agent/vision) run
+	//     once for every chat model under test (see modelPlan), or once
+	//     against the active model with -all-models=false.
+
+	// Phase 1: admin session, model-independent checks.
+	adminOnce := []check{
 		{"healthz", c.checkHealthz},
 		{"admin login", c.checkLogin(creds.AdminUser, creds.AdminPassword)},
 		{"session role (admin)", c.checkSessionRole("admin")},
-		{"plain chat (no tools)", c.checkPlainChat},
-		{"chat: math answer is numerically correct", c.checkMathChat},
-		{"web-search-gated chat", c.checkWebSearchChat},
-		{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
-		{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
-		{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
-		{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
-		{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
-		{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
-		{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
 		{"chat: over-length message rejected", c.checkChatValidationBoundary},
+		{"chat model selection: not user-selectable", c.checkChatModelNotUserSelectable},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
+		{"chat model switching: public status exposes in_progress, never chat_model", c.checkChatModelSwitchStatusContract},
 		{"vision generate: empty prompt rejected", c.checkVisionGenerateValidatesEmptyPrompt},
 		{"vision generate: invalid aspect_ratio rejected", c.checkVisionGenerateValidatesAspectRatio},
 		{"vision generate: out-of-bounds duration_seconds rejected", c.checkVisionGenerateValidatesDuration},
 		{"vision generate: out-of-bounds megapixels rejected", c.checkVisionGenerateValidatesMegapixels},
 		{"vision result: missing job_id rejected", c.checkVisionResultRequiresJobID},
 		{"vision asset: missing job_id rejected", c.checkVisionAssetRequiresJobID},
-		{"always-on MCP tool (datetime)", c.checkDatetimeTool},
-		{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
-		{"sandbox MCP tool (run_go)", c.checkGoSandbox},
 		{"search: plain query", c.checkSearchPlain},
 		{"search: site: operator", c.checkSearchSiteOperator},
 		{"search: sort order", c.checkSearchSort},
@@ -172,25 +183,27 @@ func main() {
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
 	}
-	if *includeSlow {
-		phase1 = append(phase1, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
-	}
-	run(phase1)
+	run(adminOnce)
 
 	// Phase 2: still admin, but built from what phase 1 already proved is
 	// a live, logged-in session -- lists every agent and every MCP server
 	// this deployment actually has configured, rather than assuming
 	// fixed names, then exercises each one plus a few scratch-row CRUD
-	// smoke tests.
-	run(c.buildAgentChecks())
-	run(c.buildMCPConnectivityChecks())
+	// smoke tests. The agent/MCP-functionality checks are per-model; MCP
+	// connectivity (list tools) is model-independent and runs once, before
+	// the per-model functionality checks that reuse the tools it discovered.
+	agentChecks := c.buildAgentChecks()
+	mcpConnectivity, mcpFunctionality := c.buildMCPConnectivityChecks()
+	run(mcpConnectivity)
 	run(c.buildAdminReadOnlyChecks())
 	run([]check{
 		{"admin: comfyui proxy authenticates to gpu-control", c.checkAdminComfyProxyAuth},
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
+		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
+		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
-		{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation},
+		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
@@ -204,31 +217,82 @@ func main() {
 				c.checkVisionGenerateRealRoundTripAndIsolation(creds.TestUser, creds.TestUserPassword)},
 		})
 	}
-	run([]check{
-		// Last admin-session check on purpose -- see checkLogout's own doc
-		// comment for why.
-		{"auth: logout clears session", c.checkLogout},
-	})
 
-	// Phase 3: "user login" switches the one shared cookie jar over to
-	// the regular test user, so every check from here on runs as that
-	// user instead -- no admin-only check may appear later in this list.
-	if creds.TestUser != "" {
-		phase3 := []check{
+	// Which chat models to run the per-model checks against (still admin).
+	plan, planErr := c.discoverModels(*allModels)
+	if planErr != nil {
+		// Reported as one failed check; the run falls back to the active model.
+		run([]check{{"all-models: discover chat models", func() error { return planErr }}})
+	}
+	fmt.Println(plan.summary())
+
+	// Phase 3a: regular test user, model-independent checks that must run
+	// before the per-model ones (the pinned chat they all attach files to).
+	// "user login" switches the one shared cookie jar over to the test
+	// user, so every check from here until the next explicit admin login
+	// runs as that user.
+	if hasUser {
+		run([]check{
 			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
+			{"security: user forbidden from the admin active-model endpoint", c.checkUserForbiddenFromActiveModel},
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
+			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
+			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
+			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
+		})
+	}
+
+	// Phase 3b: the per-model checks, once per chat model under test. Each
+	// round re-logs the admin in (activating a model and the admin-session
+	// checks need it), then the regular user.
+	perModel := func(label string) tally {
+		var t tally
+		if err := adminLogin(); err != nil {
+			t.add(runTally(labelChecks(label, []check{{"admin login", func() error { return err }}})))
+			return t
+		}
+		adminModel := []check{
+			{"plain chat (no tools)", c.checkPlainChat},
+			{"chat: math answer is numerically correct", c.checkMathChat},
+			{"web-search-gated chat", c.checkWebSearchChat},
+			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
+			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
+			{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
+			{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
+			{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
+			{"multi-turn: graceful close (no spurious tools)", c.checkGracefulClose},
+			{"out-of-scope question: hedges instead of guessing", c.checkOutOfScopeHonesty},
+			{"always-on MCP tool (datetime)", c.checkDatetimeTool},
+			{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
+			{"sandbox MCP tool (run_go)", c.checkGoSandbox},
+		}
+		if *includeSlow {
+			adminModel = append(adminModel, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
+		}
+		adminModel = append(adminModel, agentChecks...)
+		adminModel = append(adminModel, mcpFunctionality...)
+		adminModel = append(adminModel, check{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation})
+		t.add(runTally(labelChecks(label, adminModel)))
+		if !hasUser {
+			return t
+		}
+		if err := userLogin(); err != nil {
+			t.add(runTally(labelChecks(label, []check{{"user login", func() error { return err }}})))
+			return t
+		}
+		userModel := []check{
 			{"mcp-files tool (attach + read)", c.checkFilesTool},
 			{"binary file (PDF) processed via run_python file_ids", c.checkBinaryFileViaSandbox},
-			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"mcp-files tool: write_file", c.checkWriteFile},
 			{"mcp-files tool: write_file with a large generated document (CV/resume)", c.checkWriteFileLargeGeneratedContent},
-			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
-			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
-			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
+			{"mcp-agent tool: ask_agent", c.checkAgentAsk},
+			{"mcp-agent tool: ask_agents parallel + order", c.checkAgentsParallel},
+			{"mcp-agent: task cap (more than 5 tasks)", c.checkAgentsTaskCap},
+			{"mcp-agent: depth limit (sub-agent has no agent tools)", c.checkAgentDepthLimit},
 			{"file attach + vision similarity (Image analyst agent)", c.checkImageVision},
 			{"file attach + vision caption (Image analyst agent)", c.checkVisionCaption},
 			{"image URL + vision similarity (Image analyst agent)", c.checkImageVisionByURL},
@@ -236,7 +300,7 @@ func main() {
 			{"security: image_url SSRF (blocked address) rejected", c.checkImageURLSSRFRejected},
 		}
 		if *includeSlow {
-			phase3 = append(phase3,
+			userModel = append(userModel,
 				check{"sandbox MCP tool: file_ids reads an uploaded PDF", c.checkSandboxFilePDF},
 				check{"sandbox file_ids (python+go): PDF, formatted, embedded image, multi-page", c.checkSandboxFilePDFBothLanguages},
 				check{"sandbox file_ids (python+go): DOCX, formatted, embedded image", c.checkSandboxFileDOCXBothLanguages},
@@ -244,15 +308,30 @@ func main() {
 				check{"sandbox file_ids (python+go): TXT", c.checkSandboxFileTXTBothLanguages},
 			)
 		}
-		phase3 = append(phase3,
-			check{"persistent chat: delete (cascades files)", c.checkChatDelete},
-			check{"persistent chat: delete fork", c.checkChatForkDelete},
-		)
-		run(phase3)
+		t.add(runTally(labelChecks(label, userModel)))
+		return t
+	}
+	total.add(c.runForModels(plan, adminLogin, perModel))
+
+	// Phase 4: the admin session ends (logout is the last admin-session
+	// check on purpose, see checkLogout's own doc comment), then the user's
+	// remaining model-independent checks and cleanup.
+	if err := adminLogin(); err != nil {
+		run([]check{{"admin login (before logout check)", func() error { return err }}})
+	}
+	run([]check{{"auth: logout clears session", c.checkLogout}})
+	if hasUser {
+		run([]check{
+			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
+			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
+			{"persistent chat: delete (cascades files)", c.checkChatDelete},
+			{"persistent chat: delete fork", c.checkChatForkDelete},
+		})
+		c.removeScratchAgentServer(creds.AdminUser, creds.AdminPassword)
 	}
 
-	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", passed, failed, skipped, passed+failed+skipped, *host)
-	if failed > 0 {
+	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", total.passed, total.failed, total.skipped, total.sum(), *host)
+	if total.failed > 0 {
 		os.Exit(1)
 	}
 }
@@ -345,6 +424,9 @@ type client struct {
 	// be re-read at that point.
 	maxFileUploadKB     int
 	maxDocumentUploadKB int
+	// agentServer is ensured once as admin (ensureAgentServer), used by the
+	// mcp-agent checks in the regular-user phase and cleaned up at the end.
+	agentServer agentServerState
 }
 
 // freshClient shares nothing with c -- its own empty cookie jar -- for a
@@ -704,9 +786,10 @@ func (c *client) checkUserForbiddenFromAdmin() error {
 // (checkWrongPasswordRejected/checkUnauthenticatedRejected above), and
 // had zero coverage in this suite despite being a real, user-facing
 // feature (every chat/search page's own logout button). Deliberately the
-// LAST admin-session check run: phase3 immediately re-authenticates as
-// the test user via its own "user login" check right after, so nothing
-// later is stranded without a session.
+// LAST admin-session check run (after the per-model loop and the restore
+// of the original active model, which both need admin): the final user
+// phase immediately re-authenticates as the test user via its own "user
+// login" check right after, so nothing later is stranded without a session.
 func (c *client) checkLogout() error {
 	if _, err := c.postJSON(pathLogout, nil, nil); err != nil {
 		return err
@@ -721,14 +804,16 @@ func (c *client) checkLogout() error {
 	return nil
 }
 
+type toolResult struct {
+	ToolName string `json:"tool_name"`
+	Output   string `json:"output"`
+	Err      string `json:"err"`
+}
+
 type chatResponse struct {
-	Answer      string `json:"answer"`
-	ToolResults []struct {
-		ToolName string `json:"tool_name"`
-		Output   string `json:"output"`
-		Err      string `json:"err"`
-	} `json:"tool_results"`
-	TokenUsage struct {
+	Answer      string       `json:"answer"`
+	ToolResults []toolResult `json:"tool_results"`
+	TokenUsage  struct {
 		AgentPromptTokens int `json:"agent_prompt_tokens"`
 	} `json:"token_usage"`
 }
@@ -777,7 +862,7 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 // exact class of bug an earlier incident this tool exists to prevent
 // caused: a partial PATCH silently zeroing base_url/model/enabled).
 func (c *client) checkPlainChat() error {
-	out, err := c.chatOnce("Reply with exactly the single word: PONG", chatOptions{})
+	out, err := c.chatOnce(pingPrompt, chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1393,6 +1478,66 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 			return fmt.Errorf("expected non-empty asset bytes")
 		}
 		return nil
+	}
+}
+
+// checkChatModelSwitchStatusContract is the read-only public half of the
+// chat-model reload feature (an administrator's activation, see
+// checkAdminActiveModelContract; gpu-control's own /gpu/api/chat-model is
+// internal and unreachable from here): with GPU mode enabled, the public
+// GET /vision/api/mode must carry a boolean in_progress -- the field the
+// chat page and handleChat's availability gate read while a backend
+// reload is running -- and must not leak the gpu-control-only chat_model
+// field. Disabled deployments (404) are a skip. Never triggers a switch.
+func (c *client) checkChatModelSwitchStatusContract() error {
+	status, body, err := c.getJSONRaw(pathVisionMode)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusNotFound {
+		return skip("GPU mode is not enabled on this deployment")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 or 404 from GET /vision/api/mode, got %d: %s", status, truncate(body, 200))
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return fmt.Errorf("decoding response body %q: %w", truncate(body, 200), err)
+	}
+	if _, ok := parsed["in_progress"].(bool); !ok {
+		return fmt.Errorf("expected a boolean in_progress field, got %s", truncate(body, 200))
+	}
+	if _, leaked := parsed["chat_model"]; leaked {
+		return fmt.Errorf("public /vision/api/mode must not expose chat_model, got %s", truncate(body, 200))
+	}
+	return nil
+}
+
+// chatTurnUntilServed sends one plain chat turn (the instance has ONE
+// active chat model, so there is nothing to select) and retries while the
+// server answers 503 gpu_mode_unavailable (a backend reload in progress, or
+// one just finished failing), up to a 6 minute deadline -- a llama.cpp load
+// takes 30-60s, plus the stop of the old backend. Any other non-200 status
+// is an immediate error.
+func (c *client) chatTurnUntilServed() error {
+	deadline := time.Now().Add(6 * time.Minute)
+	for {
+		status, body, err := c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+			"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
+		})
+		if err != nil {
+			return err
+		}
+		if status == http.StatusOK {
+			return nil
+		}
+		if status != http.StatusServiceUnavailable || !strings.Contains(string(body), "gpu_mode_unavailable") {
+			return fmt.Errorf("POST /chat: expected 200 or 503 gpu_mode_unavailable, got %d: %s", status, truncate(body, 200))
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out waiting for chat to be served again (last: %s)", truncate(body, 200))
+		}
+		time.Sleep(5 * time.Second)
 	}
 }
 
@@ -2100,7 +2245,7 @@ func (c *client) buildAgentChecks() []check {
 				if !a.Enabled {
 					return skip("disabled")
 				}
-				out, err := c.chatOnce("Reply with exactly the single word: PONG", chatOptions{agentID: a.ID})
+				out, err := c.chatOnce(pingPrompt, chatOptions{agentID: a.ID})
 				if err != nil {
 					return err
 				}
@@ -2174,20 +2319,24 @@ func (c *client) listServerTools(s mcpServerResponse) ([]mcpServerToolInfo, erro
 // reached and does it list tools at all) and functionality (does
 // actually CALLING one of those tools, through a real chat turn, work).
 // Connectivity alone -- the old behavior -- can't tell a genuinely
-// broken tool handler from a healthy one; only a real call can.
-func (c *client) buildMCPConnectivityChecks() []check {
+// broken tool handler from a healthy one; only a real call can. The two
+// kinds are returned separately because only the functionality checks go
+// through the chat model (run once per model under test, see
+// runForModels); connectivity is model-independent and must run first,
+// since each functionality check reuses the tools its server's own
+// connectivity check discovered.
+func (c *client) buildMCPConnectivityChecks() (connectivity, functionality []check) {
 	var servers []mcpServerResponse
 	if _, err := c.getJSON(pathAdminMCPServers, &servers); err != nil {
-		return []check{{"mcp servers: list", func() error { return err }}}
+		return []check{{"mcp servers: list", func() error { return err }}}, nil
 	}
 	if len(servers) == 0 {
-		return []check{{"mcp servers: list", func() error { return skip("no MCP servers configured on this deployment") }}}
+		return []check{{"mcp servers: list", func() error { return skip("no MCP servers configured on this deployment") }}}, nil
 	}
-	checks := make([]check, 0, len(servers)*2)
 	for _, s := range servers {
 		s := s
 		var tools []mcpServerToolInfo
-		checks = append(checks, check{
+		connectivity = append(connectivity, check{
 			name: fmt.Sprintf("mcp connectivity: %s", s.Name),
 			run: func() error {
 				if !s.Enabled {
@@ -2201,7 +2350,7 @@ func (c *client) buildMCPConnectivityChecks() []check {
 				return nil
 			},
 		})
-		checks = append(checks, check{
+		functionality = append(functionality, check{
 			name: fmt.Sprintf("mcp functionality: %s", s.Name),
 			run: func() error {
 				if !s.Enabled {
@@ -2228,7 +2377,7 @@ func (c *client) buildMCPConnectivityChecks() []check {
 			},
 		})
 	}
-	return checks
+	return connectivity, functionality
 }
 
 // mutatingToolNameSubstrings flags a tool name as likely to have a real,
@@ -3562,4 +3711,319 @@ func (c *client) checkAccountPasswordRoundTrip(username, originalPassword string
 		}
 		return nil
 	}
+}
+
+const (
+	pathAdminChatModels     = "/admin/api/chat-models"
+	pathAdminChatEndpoint   = "/admin/api/chat-endpoint"
+	pathAdminActiveModel    = "/admin/api/chat-active-model"
+	pathPublicChatModelList = "/chat/models" // removed route: must stay a 404
+	// noSuchChatModel is an id that is in no allow-list.
+	noSuchChatModel = "e2e-check-no-such-model"
+)
+
+// activeModelWaitTimeout/activeModelPollInterval bound waitActiveModelIdle:
+// a healthy llama.cpp load is 30-60s each way, so 6 minutes is generous
+// without hanging a whole run on a wedged GPU host. Variables (not
+// constants) only so the orchestration tests can shorten them.
+var (
+	activeModelWaitTimeout  = 6 * time.Minute
+	activeModelPollInterval = 3 * time.Second
+)
+
+type adminChatModel struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Model    string `json:"model"`
+	Enabled  bool   `json:"enabled"`
+	Position int    `json:"position"`
+}
+
+// activeModelStatus mirrors GET/PUT /admin/api/chat-active-model's body.
+type activeModelStatus struct {
+	ActiveModelID string `json:"active_model_id"`
+	ActiveModel   string `json:"active_model"`
+	DefaultModel  string `json:"default_model"`
+	ServingModel  string `json:"serving_model"`
+	InProgress    bool   `json:"in_progress"`
+	TargetModelID string `json:"target_model_id"`
+	TargetModel   string `json:"target_model"`
+	Detail        string `json:"detail"`
+	LastError     string `json:"last_error"`
+}
+
+// checkChatModelNotUserSelectable proves the chat model is NOT a per-user
+// choice: the removed public picker route GET /chat/models is a 404, and a
+// stray model_id on POST /chat is ignored (never the old "unknown model_id"
+// 400). Never reaches the model beyond a 200/503 answer; a 503 (chat
+// disabled/unconfigured, GPU in Vision mode, or a reload in progress) is a
+// skip for the second half.
+func (c *client) checkChatModelNotUserSelectable() error {
+	status, body, err := c.getJSONRaw(pathPublicChatModelList)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("expected 404 from the removed %s, got %d: %s", pathPublicChatModelList, status, truncate(body, 200))
+	}
+	status, body, err = c.doJSONRaw(http.MethodPost, "/chat", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": smokeTestMessage}},
+		"model_id": noSuchChatModel,
+	})
+	if err != nil {
+		return err
+	}
+	if status == http.StatusServiceUnavailable {
+		return skip("chat unavailable (503)")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected POST /chat to ignore a stray model_id (200), got %d: %s", status, truncate(body, 200))
+	}
+	return nil
+}
+
+// getActiveModel reads GET /admin/api/chat-active-model.
+func (c *client) getActiveModel() (activeModelStatus, error) {
+	var st activeModelStatus
+	_, err := c.getJSON(pathAdminActiveModel, &st)
+	return st, err
+}
+
+// putActiveModel sends PUT /admin/api/chat-active-model and returns the raw
+// status code + body (callers assert on 200/202/400/409 themselves).
+func (c *client) putActiveModel(modelID string) (int, []byte, error) {
+	return c.doJSONRaw(http.MethodPut, pathAdminActiveModel, map[string]any{"model_id": modelID})
+}
+
+// waitNotInProgress polls the admin status until no switch is running and
+// returns that status, without judging last_error (which can be a stale
+// failure from an earlier switch).
+func (c *client) waitNotInProgress() (activeModelStatus, error) {
+	deadline := time.Now().Add(activeModelWaitTimeout)
+	for {
+		st, err := c.getActiveModel()
+		if err != nil {
+			return st, err
+		}
+		if !st.InProgress {
+			return st, nil
+		}
+		if time.Now().After(deadline) {
+			return st, fmt.Errorf("timed out after %s waiting for the switch to %q (detail: %s)", activeModelWaitTimeout, st.TargetModelID, st.Detail)
+		}
+		time.Sleep(activeModelPollInterval)
+	}
+}
+
+// waitActiveModelIdle waits for the switch this caller just started: a
+// non-empty last_error once idle is the failure (the service clears it when
+// a switch begins, records it and keeps the old id when gpu-control fails or
+// rolls back).
+func (c *client) waitActiveModelIdle() (activeModelStatus, error) {
+	st, err := c.waitNotInProgress()
+	if err != nil {
+		return st, err
+	}
+	if st.LastError != "" {
+		return st, fmt.Errorf("active-model switch failed: %s", st.LastError)
+	}
+	return st, nil
+}
+
+// checkAdminActiveModelContract is the read-mostly, never-reloading half of
+// the active-model feature: GET answers 200 with the typed status, a PUT of
+// an unknown id is a 400, and a PUT of the CURRENT active id is a 200 no-op
+// that leaves the status unchanged (it can never start a reload). 503 (chat
+// endpoint not configured) is a skip.
+func (c *client) checkAdminActiveModelContract() error {
+	status, body, err := c.getJSONRaw(pathAdminActiveModel)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusServiceUnavailable {
+		return skip("chat endpoint not configured")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathAdminActiveModel, status, truncate(body, 200))
+	}
+	var before activeModelStatus
+	if err := json.Unmarshal(body, &before); err != nil {
+		return fmt.Errorf("decoding response body %q: %w", truncate(body, 200), err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return err
+	}
+	for _, k := range []string{"active_model_id", "active_model", "default_model", "serving_model", "target_model_id", "target_model", "detail", "last_error"} {
+		if _, ok := raw[k].(string); !ok {
+			return fmt.Errorf("expected a string %s field, got %s", k, truncate(body, 200))
+		}
+	}
+	if _, ok := raw["in_progress"].(bool); !ok {
+		return fmt.Errorf("expected a boolean in_progress field, got %s", truncate(body, 200))
+	}
+	if before.InProgress {
+		return skip("a switch is already running; not probing PUT")
+	}
+
+	status, body, err = c.putActiveModel(noSuchChatModel)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for an unknown model_id, got %d: %s", status, truncate(body, 200))
+	}
+
+	status, body, err = c.putActiveModel(before.ActiveModelID)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 (no-op) for the already-active model_id %q, got %d: %s", before.ActiveModelID, status, truncate(body, 200))
+	}
+	after, err := c.getActiveModel()
+	if err != nil {
+		return err
+	}
+	if after.ActiveModelID != before.ActiveModelID || after.InProgress {
+		return fmt.Errorf("a no-op PUT changed the status: before %+v, after %+v", before, after)
+	}
+	return nil
+}
+
+// checkUserForbiddenFromActiveModel proves a regular user cannot read or
+// change the instance-wide chat model: GET and PUT are both 403 (admin only).
+// Must run after "user login".
+func (c *client) checkUserForbiddenFromActiveModel() error {
+	status, body, err := c.getJSONRaw(pathAdminActiveModel)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("expected %d from GET %s as a regular user, got %d: %s", http.StatusForbidden, pathAdminActiveModel, status, truncate(body, 200))
+	}
+	status, body, err = c.putActiveModel("")
+	if err != nil {
+		return err
+	}
+	if status != http.StatusForbidden {
+		return fmt.Errorf("expected %d from PUT %s as a regular user, got %d: %s", http.StatusForbidden, pathAdminActiveModel, status, truncate(body, 200))
+	}
+	return nil
+}
+
+// checkActiveRowGuarded proves the 409 guard on the allow-list row that is
+// the active chat model right now (rowID, just activated by the all-models
+// loop): it can be neither deleted nor disabled until another model is
+// activated. Never changes anything -- both requests are rejected.
+func (c *client) checkActiveRowGuarded(rowID string) func() error {
+	return func() error {
+		if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
+			return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
+		}
+		// PATCH replaces every editable field, so send the row's own.
+		var rows []adminChatModel
+		if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
+			return err
+		}
+		var row adminChatModel
+		for _, m := range rows {
+			if m.ID == rowID {
+				row = m
+			}
+		}
+		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
+			map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
+		if err != nil {
+			return err
+		}
+		if status != http.StatusConflict {
+			return fmt.Errorf("expected 409 disabling the active chat model row, got %d: %s", status, truncate(body, 200))
+		}
+		return nil
+	}
+}
+
+// activateAndWait PUTs the active model: 202 means the reload started (wait
+// for it), 200 means nothing to reload (already serving, or no GPU host).
+func (c *client) activateAndWait(modelID string) error {
+	status, body, err := c.putActiveModel(modelID)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusOK:
+		return nil
+	case http.StatusAccepted:
+		_, err := c.waitActiveModelIdle()
+		return err
+	default:
+		return fmt.Errorf("expected 200 or 202 from PUT %s, got %d: %s", pathAdminActiveModel, status, truncate(body, 200))
+	}
+}
+
+// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
+// admin list, duplicate upstream id rejected, delete, second delete 404. The
+// row reuses the chat endpoint's own model as its upstream id (GET
+// /admin/api/chat-endpoint's model), and is never activated, so it can never
+// reload the live GPU host.
+func (c *client) checkAdminChatModelCRUD() error {
+	var endpoint struct {
+		Model string `json:"model"`
+	}
+	if _, err := c.getJSON(pathAdminChatEndpoint, &endpoint); err != nil {
+		return err
+	}
+	upstream := endpoint.Model
+	if upstream == "" {
+		upstream = "e2e-check-scratch-model"
+	}
+	body := map[string]any{"name": scratchName, "model": upstream, "enabled": true, "position": 999}
+	var created adminChatModel
+	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+		return err
+	}
+	if created.ID == "" {
+		return fmt.Errorf("expected a minted id, got %+v", created)
+	}
+	deleted := false
+	defer func() {
+		if !deleted {
+			_, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID)
+		}
+	}()
+
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return err
+	}
+	if !containsChatModel(all, created.ID) {
+		return fmt.Errorf("created model %q not in the admin list", created.ID)
+	}
+
+	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
+	}
+
+	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
+		return err
+	}
+	deleted = true
+	if st, _ := c.deleteRequest(pathAdminChatModels + "/" + created.ID); st != http.StatusNotFound {
+		return fmt.Errorf("expected 404 on a second delete, got %d", st)
+	}
+	return nil
+}
+
+func containsChatModel(models []adminChatModel, id string) bool {
+	for _, m := range models {
+		if m.ID == id {
+			return true
+		}
+	}
+	return false
 }

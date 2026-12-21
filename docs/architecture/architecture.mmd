@@ -6,6 +6,8 @@ flowchart LR
       EmbedAPI["vLLM: Qwen3-VL-Embedding-8B<br/>pooling/embed mode, :8000"]
       ChatAPI["vLLM: Qwen2.5-72B-Instruct-FP8<br/>chat/generate mode, :8001"]
       ComfyUI["ComfyUI + LTX-2.5<br/>image/video generation, :8188<br/>(Vision mode only, mutually<br/>exclusive with ChatAPI)"]
+      LlamaChat["llama.cpp: GGUF chat model (docker)<br/>llama-chat.service, :8001<br/>(alternative to ChatAPI, never both)"]
+      VllmHuihui["vLLM: Huihui-Qwen3.6-27B-abliterated<br/>vllm-chat-huihui.service, :8001<br/>(alternative to ChatAPI, never both)"]
       GPUControl["cmd/gpu-control<br/>root, private LAN, :8002"]
     end
     SearXNG["SearXNG metasearch<br/>127.0.0.1:8888"]
@@ -24,12 +26,13 @@ flowchart LR
     MCPSandbox["cmd/mcp-sandbox<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPFiles["cmd/mcp-files<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPVision["cmd/mcp-vision<br/>spawned stdio subprocess<br/>(not a service)"]
+    MCPAgent["cmd/mcp-agent<br/>spawned stdio subprocess<br/>(not a service)"]
   end
 
   subgraph Core["Core: domain + ports + application"]
     Domain["internal/domain<br/>BM25, hybrid ranking, PageRank,<br/>tokenizer, fuzzy match, settings"]
     Ports["internal/ports<br/>33 interfaces"]
-    App["internal/application<br/>hybridSearchService, crawlLoop,<br/>*Job, ChatService, scheduler"]
+    App["internal/application<br/>hybridSearchService, crawlLoop,<br/>*Job, ChatService,<br/>ActiveChatModelService (admin), scheduler"]
   end
 
   subgraph Adapters["Adapters (internal/adapters/*)"]
@@ -85,7 +88,7 @@ flowchart LR
   App --> HashEmbed
   App --> HTTPEmbed
   App --> HTTPChat
-  App --> HTTPGPUMode
+  App -->|"GPU control: search ensure/self-heal,<br/>admin active-model switch"| HTTPGPUMode
   HTTPEmbed --> Netguard
   HTTPChat --> Netguard
   HTTPGPUMode --> Netguard
@@ -99,12 +102,14 @@ flowchart LR
   MCPClient -.->|"spawns as child process"| MCPSandbox
   MCPClient -.->|"spawns as child process"| MCPFiles
   MCPClient -.->|"spawns as child process"| MCPVision
+  MCPClient -.->|"spawns as child process"| MCPAgent
   MCPWeb -->|"web_search tool"| SearXNG
   MCPSandbox --> DockerSandbox
   DockerSandbox -.->|"docker CLI"| Docker
   MCPSandbox -->|"HTTP, per-turn bearer token<br/>/account/api/files (file_ids)"| Search
   MCPFiles -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
   MCPVision -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
+  MCPAgent -->|"HTTP, per-turn bearer token<br/>/account/api/agent/run"| Search
   MCPVision -->|"HTTP, X-Internal-API-Key<br/>/search/api/vision-similarity"| Search
 
   RestAPI -->|"HTTPS, hand-signed SigV4, netguard-checked<br/>per-request creds, never stored"| S3
@@ -114,6 +119,10 @@ flowchart LR
   GPUBox -.->|"vLLM /metrics +<br/>DCGM GPU exporter"| IONOSMon
 
   GPUControl -.->|"systemctl stop/start"| ChatAPI
+  GPUControl -.->|"systemctl stop/start<br/>(chat model reload)"| LlamaChat
+  GPUControl -.->|"HTTP GET, Bearer<br/>readiness poll"| LlamaChat
+  GPUControl -.->|"systemctl stop/start<br/>(chat model reload)"| VllmHuihui
+  GPUControl -.->|"HTTP GET, Bearer<br/>readiness poll"| VllmHuihui
   GPUControl -.->|"systemctl stop/start"| ComfyUI
   GPUControl -.->|"HTTP: /prompt /history /view<br/>(generate + raw UI proxy)"| ComfyUI
   GPUControl -.->|"HTTP GET, Bearer<br/>vLLM readiness poll"| ChatAPI

@@ -181,3 +181,11 @@ func TestAllDialects_UpsertGPUModeSettingsSQLNonEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestAllDialects_UpsertActiveChatModelSQLNonEmpty(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		if sqlrepo.NewDialect(driver).UpsertActiveChatModelSQL() == "" {
+			t.Errorf("expected an upsert-active-chat-model statement for %s", driver)
+		}
+	}
+}

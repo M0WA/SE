@@ -368,7 +368,7 @@ func TestChatService_LeakedToolCallOnFirstResponseNudgedIntoRealCall(t *testing.
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "search for golang release notes"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -405,7 +405,7 @@ func TestChatService_LeakedToolCallDeclinedByModelAnswersNormally(t *testing.T) 
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})

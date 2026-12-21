@@ -176,6 +176,26 @@ test('patchJSON sends a JSON PATCH body with the right headers', async () => {
   assert.deepEqual(JSON.parse(gotOpts.body), { max_pages: 5 });
 });
 
+test('putJSON sends a JSON PUT body with the right headers and parses the reply', async () => {
+  const { putJSON } = load();
+  let gotOpts;
+  global.fetch = async (url, opts) => {
+    gotOpts = opts;
+    return { ok: true, json: async () => ({ accepted: true }) };
+  };
+  const result = await putJSON('/admin/api/chat-active-model', { model_id: 'fast' });
+  assert.deepEqual(result, { accepted: true });
+  assert.equal(gotOpts.method, 'PUT');
+  assert.equal(gotOpts.headers['Content-Type'], 'application/json');
+  assert.deepEqual(JSON.parse(gotOpts.body), { model_id: 'fast' });
+});
+
+test('putJSON throws the server text on a non-ok response', async () => {
+  const { putJSON } = load();
+  global.fetch = async () => ({ ok: false, status: 409, text: async () => 'a chat model switch is already in progress\n' });
+  await assert.rejects(() => putJSON('/x', {}), /a chat model switch is already in progress/);
+});
+
 test('deleteRequest issues a plain DELETE', async () => {
   const { deleteRequest } = load();
   let gotOpts;

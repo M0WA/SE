@@ -1719,6 +1719,60 @@ test('sendChatMessage renders the server error text on a non-ok response', async
   assert.equal(document.getElementById('chat-messages').children.length, 1);
 });
 
+test('sendChatMessage explains a 503 gpu_mode_unavailable while an admin switches the chat model', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', mode: 'chat', in_progress: true });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.getElementById('chat-status').textContent,
+    'The chat model is being switched by an administrator; this takes about a minute. Try again shortly.');
+});
+
+test('sendChatMessage reports the detail of a failed chat model switch', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: false, detail: 'restored old' });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.getElementById('chat-status').textContent, 'Switching the chat model failed: restored old');
+});
+
+test('sendChatMessage treats a failed switch with no detail like a switch in progress', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: false });
+  global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.match(document.getElementById('chat-status').textContent, /being switched by an administrator/);
+});
+
+test('sendChatMessage prints other 503 bodies verbatim (plain text and other JSON)', async () => {
+  for (const body of ['chat endpoint not configured', '{"error":"other"}', 'null']) {
+    global.fetch = async () => ({ ok: false, status: 503, text: async () => body });
+    const { sendChatMessage } = loadFixture();
+    await sendChatMessage('q');
+    assert.equal(document.getElementById('chat-status').textContent, 'Chat failed: ' + body);
+  }
+});
+
+test('sendChatMessage does not parse a non-503 body as a gpu notice', async () => {
+  const body = JSON.stringify({ error: 'gpu_mode_unavailable', in_progress: true });
+  global.fetch = async () => ({ ok: false, status: 502, text: async () => body });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  assert.equal(document.getElementById('chat-status').textContent, 'Chat failed: ' + body);
+});
+
+test('the chat page has no model picker and the /chat body carries no model_id', async () => {
+  let gotBody;
+  global.fetch = async (url, opts) => {
+    if (url === '/chat') gotBody = JSON.parse(opts.body);
+    return { ok: true, json: async () => ({ answer: 'answer' }) };
+  };
+  const { sendChatMessage } = loadFixture();
+  assert.equal(document.getElementById('chat-model-select'), null);
+  await sendChatMessage('q');
+  assert.ok(gotBody && !('model_id' in gotBody));
+});
+
 test('sendChatMessage renders a generic failure message when fetch throws', async () => {
   global.fetch = async () => { throw new Error('boom'); };
   const { sendChatMessage } = loadFixture();

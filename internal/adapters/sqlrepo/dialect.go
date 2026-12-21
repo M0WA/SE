@@ -12,6 +12,7 @@ type Dialect interface {
 	UpsertChatEndpointSQL() string
 	UpsertChatVisionSettingsSQL() string
 	UpsertGPUModeSettingsSQL() string
+	UpsertActiveChatModelSQL() string
 	// SeedContentDedupLockSQL atomically inserts content_dedup_lock's
 	// sentinel row (id=1, in_progress=false) if missing -- a
 	// SELECT-then-INSERT would race the same way CreateSchemaSQL's doc
@@ -74,6 +75,13 @@ func (sqliteDialect) UpsertGPUModeSettingsSQL() string {
 	          enabled=excluded.enabled, control_base_url=excluded.control_base_url,
 	          control_api_key=excluded.control_api_key, switch_timeout_seconds=excluded.switch_timeout_seconds,
 	          updated_at=excluded.updated_at`
+}
+func (sqliteDialect) UpsertActiveChatModelSQL() string {
+	return `INSERT INTO chat_active_model (id, model_id, target_id, switching_since, last_error, last_error_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+	        ON CONFLICT(id) DO UPDATE SET
+	          model_id=excluded.model_id, target_id=excluded.target_id,
+	          switching_since=excluded.switching_since, last_error=excluded.last_error,
+	          last_error_at=excluded.last_error_at, updated_at=excluded.updated_at`
 }
 func (sqliteDialect) SeedContentDedupLockSQL() string {
 	return `INSERT OR IGNORE INTO content_dedup_lock (id, in_progress) VALUES (1, false)`
@@ -207,6 +215,21 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			idle_revert_minutes INTEGER NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL
 		)`,
+		// chat_active_model holds the single instance-wide
+		// domain.ActiveChatModel row (id = chatActiveModelRowID): the chat
+		// model an administrator activated, plus the "switching" marker
+		// cmd/search consults per turn. Its own table (not a chat_endpoint
+		// column) so SetChatEndpoint's upsert can never clobber it and no
+		// ALTER migration is needed.
+		`CREATE TABLE IF NOT EXISTS chat_active_model (
+			id TEXT PRIMARY KEY,
+			model_id TEXT NOT NULL DEFAULT '',
+			target_id TEXT NOT NULL DEFAULT '',
+			switching_since TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_error_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
 		// mcp_servers lists admin-configured MCP server connections
 		// (domain.MCPServer) -- grows like embedding_http_endpoints, unlike
 		// chat_endpoint's sentinel row. Replaces the old chat_hooks table
@@ -229,6 +252,12 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
 			system_prompt TEXT NOT NULL DEFAULT '', mcp_server_ids TEXT NOT NULL DEFAULT '[]',
 			enabled BOOLEAN NOT NULL DEFAULT true
+		)`,
+		// chat_models is the admin-curated allow-list of upstream model ids an
+		// administrator may activate (see domain.ChatModel).
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0
 		)`,
 		// content_dedup_lock is a single sentinel row (id=1) whose
 		// in_progress flag TryAcquireContentDedupLock/ReleaseContentDedupLock
@@ -401,6 +430,13 @@ func (mysqlDialect) UpsertGPUModeSettingsSQL() string {
 	          control_api_key=VALUES(control_api_key), switch_timeout_seconds=VALUES(switch_timeout_seconds),
 	          updated_at=VALUES(updated_at)`
 }
+func (mysqlDialect) UpsertActiveChatModelSQL() string {
+	return `INSERT INTO chat_active_model (id, model_id, target_id, switching_since, last_error, last_error_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+	        ON DUPLICATE KEY UPDATE
+	          model_id=VALUES(model_id), target_id=VALUES(target_id),
+	          switching_since=VALUES(switching_since), last_error=VALUES(last_error),
+	          last_error_at=VALUES(last_error_at), updated_at=VALUES(updated_at)`
+}
 func (mysqlDialect) SeedContentDedupLockSQL() string {
 	return `INSERT IGNORE INTO content_dedup_lock (id, in_progress) VALUES (1, false)`
 }
@@ -518,6 +554,16 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			idle_revert_minutes INT NOT NULL DEFAULT 0,
 			updated_at VARCHAR(64) NOT NULL
 		) ENGINE=InnoDB`,
+		// See the sqlite dialect's chat_active_model comment.
+		`CREATE TABLE IF NOT EXISTS chat_active_model (
+			id VARCHAR(20) PRIMARY KEY,
+			model_id VARCHAR(20) NOT NULL DEFAULT '',
+			target_id VARCHAR(20) NOT NULL DEFAULT '',
+			switching_since VARCHAR(64) NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL,
+			last_error_at VARCHAR(64) NOT NULL DEFAULT '',
+			updated_at VARCHAR(64) NOT NULL
+		) ENGINE=InnoDB`,
 		// See the sqlite dialect's mcp_servers comment.
 		`CREATE TABLE IF NOT EXISTS mcp_servers (
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, transport VARCHAR(20) NOT NULL,
@@ -530,6 +576,11 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, description TEXT NOT NULL,
 			system_prompt TEXT NOT NULL, mcp_server_ids TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true
+		) ENGINE=InnoDB`,
+		// See the sqlite dialect's chat_models comment.
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, model VARCHAR(255) NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's content_dedup_lock comment.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
@@ -668,6 +719,13 @@ func (postgresDialect) UpsertGPUModeSettingsSQL() string {
 	          control_api_key=EXCLUDED.control_api_key, switch_timeout_seconds=EXCLUDED.switch_timeout_seconds,
 	          updated_at=EXCLUDED.updated_at`
 }
+func (postgresDialect) UpsertActiveChatModelSQL() string {
+	return `INSERT INTO chat_active_model (id, model_id, target_id, switching_since, last_error, last_error_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
+	        ON CONFLICT (id) DO UPDATE SET
+	          model_id=EXCLUDED.model_id, target_id=EXCLUDED.target_id,
+	          switching_since=EXCLUDED.switching_since, last_error=EXCLUDED.last_error,
+	          last_error_at=EXCLUDED.last_error_at, updated_at=EXCLUDED.updated_at`
+}
 func (postgresDialect) SeedContentDedupLockSQL() string {
 	return `INSERT INTO content_dedup_lock (id, in_progress) VALUES (1, false) ON CONFLICT (id) DO NOTHING`
 }
@@ -777,6 +835,16 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			idle_revert_minutes INT NOT NULL DEFAULT 0,
 			updated_at TEXT NOT NULL
 		)`,
+		// See the sqlite dialect's chat_active_model comment.
+		`CREATE TABLE IF NOT EXISTS chat_active_model (
+			id TEXT PRIMARY KEY,
+			model_id TEXT NOT NULL DEFAULT '',
+			target_id TEXT NOT NULL DEFAULT '',
+			switching_since TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
+			last_error_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
 		// See the sqlite dialect's mcp_servers comment.
 		`CREATE TABLE IF NOT EXISTS mcp_servers (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, transport TEXT NOT NULL,
@@ -790,6 +858,11 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
 			system_prompt TEXT NOT NULL DEFAULT '', mcp_server_ids TEXT NOT NULL DEFAULT '[]',
 			enabled BOOLEAN NOT NULL DEFAULT true
+		)`,
+		// See the sqlite dialect's chat_models comment.
+		`CREATE TABLE IF NOT EXISTS chat_models (
+			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0
 		)`,
 		// See the sqlite dialect's content_dedup_lock comment.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (

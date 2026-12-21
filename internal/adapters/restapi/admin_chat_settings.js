@@ -164,6 +164,287 @@
 
   saveChatSettingsBtn.addEventListener('click', saveChatEndpoint);
 
+  // ---- Active model: the one chat model every user talks to (admin-only switch) ----
+  const activeModelSelectEl = document.getElementById('active-model-select');
+  const applyActiveModelBtn = document.getElementById('apply-active-model-btn');
+  const activeModelStatusEl = document.getElementById('active-model-status');
+  const activeModelErrorEl = document.getElementById('active-model-error');
+
+  // chatModelsCache is the last list loadChatModels fetched (every row, enabled or not).
+  let chatModelsCache = [];
+  // activeStatus is the last GET /admin/api/chat-active-model body, null until one loaded.
+  let activeStatus = null;
+  let activeModelPollTimer = null;
+  // activeModelDirty: the admin picked something not applied yet -- a re-render must keep it.
+  let activeModelDirty = false;
+
+  function chatModelLabel(id) {
+    const row = chatModelsCache.find((m) => m.id === id);
+    return row ? row.name : id;
+  }
+
+  function activeModelName(id, st) {
+    if (id === '') return st.default_model ? 'Default (' + st.default_model + ')' : 'Default';
+    return chatModelLabel(id);
+  }
+
+  function addActiveModelOption(value, text, disabled) {
+    const opt = document.createElement('option');
+    opt.value = value;
+    opt.textContent = text;
+    opt.disabled = !!disabled;
+    activeModelSelectEl.appendChild(opt);
+  }
+
+  // renderActiveModelSelect rebuilds the dropdown: Default, then every enabled row. Names are
+  // admin-typed, so they only ever go in via textContent. A selected id that is no longer an
+  // enabled row gets a disabled "(removed)" option so the select never shows a wrong value.
+  function renderActiveModelSelect(st) {
+    const keep = activeModelDirty ? activeModelSelectEl.value : null;
+    clear(activeModelSelectEl);
+    addActiveModelOption('', activeModelName('', st));
+    const enabled = chatModelsCache.filter((m) => m.enabled);
+    for (const m of enabled) addActiveModelOption(m.id, m.name);
+    let want = st.in_progress ? st.target_model_id : st.active_model_id;
+    if (keep !== null) want = keep;
+    want = want || '';
+    if (want !== '' && !enabled.some((m) => m.id === want)) {
+      addActiveModelOption(want, want + ' (removed)', true);
+    }
+    activeModelSelectEl.value = want;
+  }
+
+  // renderActiveModelStatus fills the status line (what is active/being switched to) and, for a
+  // finished failed switch, the error line.
+  function renderActiveModelStatus(st, prefix) {
+    activeModelStatusEl.style.color = 'var(--ink-muted)';
+    activeModelErrorEl.textContent = '';
+    if (st.in_progress) {
+      const detail = st.detail ? ' ' + st.detail : '';
+      activeModelStatusEl.textContent = 'Switching to ' + activeModelName(st.target_model_id || '', st) + '…' + detail;
+      return;
+    }
+    let text = (prefix || '') + 'Active: ' + activeModelName(st.active_model_id || '', st);
+    if (st.serving_model) {
+      text += ' (serving ' + st.serving_model + ')';
+      if (st.active_model && st.serving_model !== st.active_model) {
+        text += ' -- the GPU host reports a different model; it is reloaded on the next chat turn';
+      }
+    }
+    activeModelStatusEl.textContent = text;
+    if (st.last_error) activeModelErrorEl.textContent = 'Last switch failed: ' + st.last_error;
+  }
+
+  // renderActiveModel draws the whole section from activeStatus; controls stay disabled while a
+  // switch runs (the server would answer 409 anyway).
+  function renderActiveModel(prefix) {
+    const st = activeStatus;
+    renderActiveModelSelect(st);
+    renderActiveModelStatus(st, prefix);
+    activeModelSelectEl.disabled = !!st.in_progress;
+    if (st.in_progress) setButtonLoading(applyActiveModelBtn, true, 'Switching…');
+    else setButtonLoading(applyActiveModelBtn, false);
+  }
+
+  // handleActiveModelStatus stores st, redraws, and keeps polling every 2s while it reports a
+  // running switch. prefix is a one-off note shown in front of the status line.
+  function handleActiveModelStatus(st, prefix) {
+    activeStatus = st;
+    renderActiveModel(prefix);
+    activeModelPollTimer = pollWhileInProgress(!!st.in_progress, activeModelPollTimer, () => {
+      activeModelPollTimer = null;
+      void loadActiveModel();
+    });
+  }
+
+  async function loadActiveModel() {
+    const prev = activeStatus;
+    try {
+      const st = await getJSON('/admin/api/chat-active-model');
+      const finished = prev && prev.in_progress && !st.in_progress && !st.last_error;
+      handleActiveModelStatus(st, finished ? 'Active model switched. ' : '');
+    } catch (err) {
+      activeModelPollTimer = pollWhileInProgress(false, activeModelPollTimer, null);
+      activeModelSelectEl.disabled = false;
+      setButtonLoading(applyActiveModelBtn, false);
+      activeModelStatusEl.style.color = 'var(--accent)';
+      activeModelStatusEl.textContent = 'Could not load active model: ' + err.message;
+    }
+  }
+
+  async function applyActiveModel() {
+    const value = activeModelSelectEl.value;
+    activeModelErrorEl.textContent = '';
+    if (activeStatus && !activeStatus.in_progress && value === (activeStatus.active_model_id || '')) {
+      activeModelDirty = false;
+      activeModelStatusEl.textContent = 'Already active: ' + activeModelName(value, activeStatus);
+      return;
+    }
+    setButtonLoading(applyActiveModelBtn, true, 'Switching…');
+    activeModelSelectEl.disabled = true;
+    try {
+      const st = await putJSON('/admin/api/chat-active-model', { model_id: value });
+      activeModelDirty = false;
+      handleActiveModelStatus(st, st.in_progress ? '' : 'Active model switched. ');
+    } catch (err) {
+      // Resync from the server (a 409 means a switch is already running), then show why.
+      activeModelDirty = false;
+      await loadActiveModel();
+      activeModelErrorEl.textContent = 'Could not switch: ' + err.message;
+    }
+  }
+
+  activeModelSelectEl.addEventListener('change', () => { activeModelDirty = true; });
+  applyActiveModelBtn.addEventListener('click', applyActiveModel);
+
+  const chatModelsStatusEl = document.getElementById('chat-models-status');
+  const chatModelsTableEl = document.getElementById('chat-models-table');
+  const chatModelNewNameEl = document.getElementById('chat-model-new-name');
+  const chatModelNewModelEl = document.getElementById('chat-model-new-model');
+  const chatModelNewPositionEl = document.getElementById('chat-model-new-position');
+  const addChatModelBtn = document.getElementById('add-chat-model-btn');
+  const chatModelAddStatusEl = document.getElementById('chat-model-add-status');
+
+  function setChatModelsError(msg) {
+    chatModelsStatusEl.style.color = 'var(--accent)';
+    chatModelsStatusEl.textContent = msg;
+  }
+
+  // deleteChatModelRequest is a local DELETE helper: admin.js's deleteRequest always parses a JSON
+  // body, but this endpoint answers 204 No Content.
+  async function deleteChatModelRequest(url) {
+    await checkResponse(await fetch(url, { method: 'DELETE' }));
+  }
+
+  function chatModelBody(m) {
+    return { name: m.name, model: m.model, enabled: m.enabled, position: m.position };
+  }
+
+  // saveChatModelRow PATCHes one row (full replace) from its inline inputs, then reloads the list.
+  async function saveChatModelRow(m, inputs) {
+    chatModelsStatusEl.textContent = '';
+    try {
+      await patchJSON('/admin/api/chat-models/' + encodeURIComponent(m.id), chatModelBody({
+        name: inputs.name.value,
+        model: inputs.model.value,
+        enabled: inputs.enabled.checked,
+        position: Number.parseInt(inputs.position.value, 10) || 0,
+      }));
+      await loadChatModels();
+    } catch (err) {
+      // Resync the row from the server so a failed toggle doesn't look saved, then re-show the error
+      // (a successful reload clears the status line).
+      await loadChatModels();
+      setChatModelsError('Could not save "' + m.name + '": ' + err.message);
+    }
+  }
+
+  async function deleteChatModel(m) {
+    if (!window.confirm('Remove the "' + m.name + '" model from the list?')) return;
+    chatModelsStatusEl.textContent = '';
+    try {
+      await deleteChatModelRequest('/admin/api/chat-models/' + encodeURIComponent(m.id));
+      await loadChatModels();
+    } catch (err) {
+      setChatModelsError('Could not delete "' + m.name + '": ' + err.message);
+    }
+  }
+
+  function chatModelInput(type, value, label) {
+    const el = document.createElement('input');
+    el.type = type;
+    el.className = 'field';
+    el.value = value;
+    el.setAttribute('aria-label', label);
+    return el;
+  }
+
+  function chatModelRowCells(m) {
+    const inputs = {
+      name: chatModelInput('text', m.name, 'Display name'),
+      model: chatModelInput('text', m.model, 'Model id'),
+      enabled: chatModelInput('checkbox', '', 'Enabled'),
+      position: chatModelInput('number', String(m.position || 0), 'Position'),
+    };
+    inputs.enabled.className = '';
+    inputs.enabled.checked = !!m.enabled;
+    // Toggling Enabled saves immediately, along with any other pending edits in this row.
+    inputs.enabled.addEventListener('change', () => saveChatModelRow(m, inputs));
+    const cell = (el) => {
+      const td = document.createElement('td');
+      td.appendChild(el);
+      return td;
+    };
+    const actions = document.createElement('td');
+    actions.className = 'actions';
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'text-button';
+    saveBtn.textContent = 'Save';
+    saveBtn.addEventListener('click', () => saveChatModelRow(m, inputs));
+    actions.appendChild(saveBtn);
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'text-button';
+    setIconLabel(delBtn, 'delete', 'Delete');
+    delBtn.addEventListener('click', () => deleteChatModel(m));
+    actions.appendChild(delBtn);
+    return [cell(inputs.name), cell(inputs.model), cell(inputs.enabled), cell(inputs.position), actions];
+  }
+
+  function renderChatModels(models) {
+    clear(chatModelsTableEl);
+    if (models.length === 0) {
+      chatModelsStatusEl.style.color = 'var(--ink-muted)';
+      chatModelsStatusEl.textContent = 'No selectable models yet -- the instance uses the endpoint\'s own model.';
+      return;
+    }
+    chatModelsTableEl.appendChild(buildTable(
+      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'position' }, { label: '' }],
+      models,
+      chatModelRowCells,
+    ));
+  }
+
+  async function loadChatModels() {
+    try {
+      const models = await getJSON('/admin/api/chat-models');
+      chatModelsStatusEl.textContent = '';
+      chatModelsCache = Array.isArray(models) ? models : [];
+      renderChatModels(chatModelsCache);
+    } catch (err) {
+      chatModelsCache = [];
+      clear(chatModelsTableEl);
+      setChatModelsError('Could not load models: ' + err.message);
+    }
+    // The Active model dropdown lists these rows, so it follows every change to them.
+    await loadActiveModel();
+  }
+
+  async function addChatModel() {
+    setButtonLoading(addChatModelBtn, true, 'Adding…');
+    chatModelAddStatusEl.textContent = '';
+    try {
+      await postJSON('/admin/api/chat-models', {
+        name: chatModelNewNameEl.value,
+        model: chatModelNewModelEl.value,
+        enabled: true,
+        position: Number.parseInt(chatModelNewPositionEl.value, 10) || 0,
+      });
+      chatModelNewNameEl.value = '';
+      chatModelNewModelEl.value = '';
+      chatModelNewPositionEl.value = '0';
+      await loadChatModels();
+    } catch (err) {
+      chatModelAddStatusEl.style.color = 'var(--accent)';
+      chatModelAddStatusEl.textContent = 'Could not add: ' + err.message;
+    } finally {
+      setButtonLoading(addChatModelBtn, false);
+    }
+  }
+
+  addChatModelBtn.addEventListener('click', addChatModel);
+
   // loadEmbeddingProviderOptions populates "Embedding provider" from every configured HTTP
   // embedding endpoint, mirroring loadAgentOptions' pattern -- best-effort: a failure just leaves
   // the built-in "(none)" option.
@@ -288,6 +569,7 @@
   renderAdminNav();
   wireSignOut();
   void loadChatEndpoint();
+  void loadChatModels();
   void loadChatVision();
   void loadGPUModeSettings();
 
@@ -297,5 +579,7 @@
       applyChatEndpoint, loadChatEndpoint, saveChatEndpoint, renderTokenUsageDonut, loadAgentOptions,
       applyChatVision, loadChatVision, saveChatVision, loadEmbeddingProviderOptions,
       applyGPUModeSettings, loadGPUModeSettings, saveGPUModeSettings,
+      renderChatModels, loadChatModels, addChatModel, deleteChatModel, saveChatModelRow,
+      loadActiveModel, applyActiveModel, renderActiveModel,
     };
   }
