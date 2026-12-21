@@ -646,6 +646,35 @@
     return nested;
   }
 
+  // normalizeThinking keeps only well-formed {round, text} entries from a job result's (or an
+  // imported export's) "thinking" array: non-empty string text, positive integer round (defaults
+  // to the entry's position). Anything else is dropped rather than rendered.
+  function normalizeThinking(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    raw.forEach((t, i) => {
+      if (!t || typeof t.text !== 'string' || t.text.trim() === '') return;
+      out.push({ round: Number.isInteger(t.round) && t.round > 0 ? t.round : i + 1, text: t.text });
+    });
+    return out;
+  }
+
+  // buildThinkingBlock builds one folded "Thinking" block: the same closed-by-default <details>
+  // look as a tool result (.chat-hook-result), so it never clutters the answer. The model's
+  // reasoning is untrusted output, so it only ever goes in through textContent. It is display
+  // only: it is never part of the history sent back to the model (see toWireHistory).
+  function buildThinkingBlock(entry, total) {
+    const details = document.createElement('details');
+    details.className = 'chat-hook-result chat-thinking';
+    const summary = document.createElement('summary');
+    summary.textContent = total > 1 ? 'Thinking (step ' + entry.round + ')' : 'Thinking';
+    details.appendChild(summary);
+    const pre = document.createElement('pre');
+    pre.textContent = entry.text;
+    details.appendChild(pre);
+    return details;
+  }
+
   // renderChatMessage appends one {role, content} turn to #chat-messages. User/assistant are
   // told apart by alignment/tint, not a label. Assistant text is rendered as markdown (escaped
   // first); user text is shown as plain text, since typed markdown isn't meant to be
@@ -653,11 +682,17 @@
   // since the client resends full history but the backend silently drops the oldest messages to
   // fit budget, without this note a user couldn't tell the answer was generated on a partial
   // conversation. toolResults (assistant-only) is one closed-by-default <details> per MCP tool
-  // call, keeping raw output/error available without cluttering the answer. Token usage is NOT
-  // rendered here -- see renderTokenUsage's persistent summary instead.
-  function renderChatMessage(role, content, contextTrimmed, toolResults) {
+  // call, keeping raw output/error available without cluttering the answer. thinking
+  // (assistant-only, display-only) is one closed-by-default <details> per model reasoning step,
+  // shown above the answer. Token usage is NOT rendered here -- see renderTokenUsage's
+  // persistent summary instead.
+  function renderChatMessage(role, content, contextTrimmed, toolResults, thinking) {
     const msg = document.createElement('div');
     msg.className = role === 'user' ? 'chat-msg chat-msg-user' : 'chat-msg chat-msg-assistant';
+
+    if (role === 'assistant' && Array.isArray(thinking) && thinking.length > 0) {
+      for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
+    }
 
     const bubble = document.createElement('div');
     bubble.className = 'chat-msg-bubble';
@@ -808,7 +843,7 @@
       if (m.role === 'user') {
         renderChatMessage('user', m.content);
       } else if (m.role === 'assistant') {
-        renderChatMessage('assistant', m.content, m.context_trimmed, m.tool_results);
+        renderChatMessage('assistant', m.content, m.context_trimmed, m.tool_results, m.thinking);
       }
     }
     chatStatus.textContent = '';
@@ -933,10 +968,11 @@
 
   // pinnedChatBody is the PATCH/POST body for a tab's server-side row. thinking is null (follow
   // the model) or a boolean; sampling is null (follow the model) or only the overridden keys.
-  // PATCH is a full replace, so what is absent here is cleared on the server.
+  // PATCH is a full replace, so what is absent here is cleared on the server. History goes out as
+  // plain {role, content} (toWireHistory): the UI-only tool_results and thinking never reach the server.
   function pinnedChatBody(tab) {
     return {
-      title: tab.title, agent_id: tab.agentId || '', history: tab.history,
+      title: tab.title, agent_id: tab.agentId || '', history: toWireHistory(tab.history),
       thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
     };
   }
@@ -1070,6 +1106,7 @@
         content: m.content,
         context_trimmed: !!m.context_trimmed,
         tool_results: Array.isArray(m.tool_results) ? m.tool_results : [],
+        thinking: normalizeThinking(m.thinking),
       }));
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
     const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id : '';
@@ -1297,8 +1334,8 @@
   // (most-recently-updated first, per ListChats) -- only for a confirmed role=user session.
   // Chats are pinned by default: with no existing pinned chats yet, the default tab is pinned in
   // place instead of staying session-only. History round-trips only {role, content};
-  // context_trimmed/tool_results are UI-only and never stored, so a reloaded turn's tool-result
-  // folds simply don't reappear.
+  // context_trimmed/tool_results/thinking are UI-only and never stored, so a reloaded turn's
+  // tool-result and Thinking folds simply don't reappear.
   async function loadPersistedChats() {
     try {
       const resp = await fetch('/account/api/chats');
@@ -1312,7 +1349,7 @@
       for (const c of chats) {
         tabs.push(makeTab({
           title: c.title,
-          history: (c.history || []).map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [] })),
+          history: (c.history || []).map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [], thinking: [] })),
           agentId: c.agent_id || '',
           persisted: true,
           chatId: c.id,
@@ -1729,6 +1766,7 @@
     const message = {
       role: 'assistant', content: typeof data.answer === 'string' ? data.answer : '',
       context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
+      thinking: normalizeThinking(data.thinking),
     };
     const h = tab.history;
     let appended = false;
@@ -1739,6 +1777,7 @@
     } else if (h.length === job.base + 1 && h[h.length - 1].role === 'assistant' && h[h.length - 1].content === message.content) {
       h[h.length - 1].context_trimmed = message.context_trimmed;
       h[h.length - 1].tool_results = message.tool_results;
+      h[h.length - 1].thinking = message.thinking;
       patched = true;
     }
     tab.tokenUsage = data.token_usage;
@@ -1747,7 +1786,7 @@
     if (appended || patched) void resyncPersistedChat(tab);
     if (tab.id === activeTabId) {
       if (appended) {
-        renderChatMessage('assistant', message.content, message.context_trimmed, message.tool_results);
+        renderChatMessage('assistant', message.content, message.context_trimmed, message.tool_results, message.thinking);
         renderTokenUsage(tab.tokenUsage);
       } else {
         renderActiveTab();
@@ -2033,7 +2072,7 @@
           }
           tab = makeTab({
             title: (typeof entry.title === 'string' && entry.title ? entry.title : 'Chat') + ' (recovered)',
-            history: snapshot.map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [] })),
+            history: snapshot.map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [], thinking: [] })),
           });
           tabs.push(tab);
           renderTabs();
@@ -2579,7 +2618,8 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
-      tabs, makeTab, activeTab, renderChatMessage, renderActiveTab, renderTabs,
+      tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, buildThinkingBlock,
+      renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,
       pinIconSVG, updateAttachAvailability, refreshTabFileState,

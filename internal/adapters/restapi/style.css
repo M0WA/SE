@@ -1282,6 +1282,21 @@ button:focus-visible {
   margin-left: 0;
 }
 
+/* .chat-thinking is the folded "Thinking" block above an answer (the model's
+   reasoning, display-only -- never sent back as context). It carries
+   .chat-hook-result too, so it gets the same closed-by-default fold look as a
+   tool result; here only a muted italic summary and a bounded, scrollable
+   body for a long chain of thought are added. */
+.chat-thinking summary {
+  font-style: italic;
+}
+
+.chat-thinking pre {
+  max-height: 20rem;
+  overflow-y: auto;
+  color: var(--ink-muted);
+}
+
 /* .chat-token-usage: a persistent running-total badge next to the Web
    checkbox (see #chat-token-usage in index.html), not per-turn like the
    answer itself -- reuses the .hint/.hint-bubble pattern (see above) so

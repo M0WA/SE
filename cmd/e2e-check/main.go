@@ -248,6 +248,7 @@ func main() {
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
 			{"persistent chat: thinking + sampling round trip, cleared by PATCH", c.checkAccountChatSettingsRoundTrip},
+			{"chat thinking: shaped result, kept out of the answer and of the next turn", c.checkChatThinkingResult},
 			{"chat jobs: the server saves a pinned chat (answer, cancel, request_id replay, 409 busy)", c.checkChatJobPinnedPersistence},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
@@ -822,9 +823,16 @@ type toolResult struct {
 	Err      string `json:"err"`
 }
 
+// thinkingBlock is one entry of a finished chat job's "thinking" array.
+type thinkingBlock struct {
+	Round int    `json:"round"`
+	Text  string `json:"text"`
+}
+
 type chatResponse struct {
-	Answer      string       `json:"answer"`
-	ToolResults []toolResult `json:"tool_results"`
+	Answer      string          `json:"answer"`
+	ToolResults []toolResult    `json:"tool_results"`
+	Thinking    []thinkingBlock `json:"thinking"`
 	TokenUsage  struct {
 		AgentPromptTokens int `json:"agent_prompt_tokens"`
 	} `json:"token_usage"`
@@ -846,6 +854,8 @@ type chatOptions struct {
 	// itself on each call (the server then also keeps that pinned chat's
 	// saved history up to date while the turn runs).
 	history []map[string]string
+	// thinking, when non-nil, is sent as the request's thinking toggle.
+	thinking *bool
 }
 
 // chatOnce POSTs a single-turn (or, with opts.history, multi-turn)
@@ -864,6 +874,9 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	}
 	if opts.chatID != "" {
 		body["chat_id"] = opts.chatID
+	}
+	if opts.thinking != nil {
+		body["thinking"] = *opts.thinking
 	}
 	status, respBody, err := c.chatRaw(body)
 	if err != nil {

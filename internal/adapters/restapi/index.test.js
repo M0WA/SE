@@ -963,8 +963,8 @@ test('serializeTab/deserializeTab round trip a tab\'s title and history', () => 
   // deserializeTab normalizes every entry with context_trimmed/tool_results defaults, even a
   // plain user turn that never had them.
   assert.deepEqual(parsed.history, [
-    { role: 'user', content: 'hi', context_trimmed: false, tool_results: [] },
-    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', output: 'x' }] },
+    { role: 'user', content: 'hi', context_trimmed: false, tool_results: [], thinking: [] },
+    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', output: 'x' }], thinking: [] },
   ]);
 });
 
@@ -1109,7 +1109,7 @@ test('sendChatMessage on success appends both turns to history and renders the a
   const history = activeTab().history;
   assert.equal(history.length, 2);
   assert.deepEqual(history[0], { role: 'user', content: 'what is the answer?' });
-  assert.deepEqual(history[1], { role: 'assistant', content: 'The answer is 42.', context_trimmed: undefined, tool_results: [] });
+  assert.deepEqual(history[1], { role: 'assistant', content: 'The answer is 42.', context_trimmed: undefined, tool_results: [], thinking: [] });
 
   const messages = document.getElementById('chat-messages').children;
   assert.equal(messages.length, 2);
@@ -1194,6 +1194,169 @@ test('sendChatMessage renders a folded, closed <details> per tool result', async
   assert.equal(results[1].querySelector('summary').textContent, 'broken_tool');
   assert.equal(results[1].querySelector('pre').textContent, 'server timed out');
   assert.equal(results[1].classList.contains('chat-hook-result-error'), true);
+});
+
+// --- Thinking blocks: the model's reasoning, shown folded like a tool result but display-only ---
+
+test('sendChatMessage renders each thinking entry as a folded, closed Thinking block above the answer', async () => {
+  mockChatJobFetch({ result: {
+    answer: 'answer',
+    thinking: [{ round: 1, text: 'first thought\nline two' }, { round: 2, text: 'second thought' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x' }],
+  } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  const assistantMsg = document.getElementById('chat-messages').children[1];
+  const blocks = assistantMsg.querySelectorAll('.chat-thinking');
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].tagName, 'DETAILS');
+  assert.equal(blocks[0].open, false);
+  assert.ok(blocks[0].classList.contains('chat-hook-result'), 'same container style as a tool result');
+  assert.equal(blocks[0].querySelector('summary').textContent, 'Thinking (step 1)');
+  assert.equal(blocks[0].querySelector('pre').textContent, 'first thought\nline two');
+  assert.equal(blocks[1].querySelector('summary').textContent, 'Thinking (step 2)');
+  // Thinking comes before the answer bubble; the tool result folds come after it.
+  const kids = Array.from(assistantMsg.children);
+  const bubbleIdx = kids.findIndex((el) => el.classList.contains('chat-msg-bubble'));
+  assert.equal(kids.indexOf(blocks[0]), 0);
+  assert.equal(kids.indexOf(blocks[1]), 1);
+  assert.ok(bubbleIdx > 1);
+  assert.ok(kids.indexOf(assistantMsg.querySelector('.chat-hook-result:not(.chat-thinking)')) > bubbleIdx);
+});
+
+test('a single thinking entry is labeled plain Thinking', async () => {
+  mockChatJobFetch({ result: { answer: 'a', thinking: [{ round: 1, text: 'hmm' }] } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  const assistantMsg = document.getElementById('chat-messages').children[1];
+  assert.equal(assistantMsg.querySelector('.chat-thinking summary').textContent, 'Thinking');
+});
+
+test('no Thinking block is rendered when the job result carries no (or only blank) thinking', async () => {
+  mockChatJobFetch({ result: { answer: 'a', thinking: [{ round: 1, text: '   ' }, null, { round: 2 }] } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  await sendChatMessage('q2');
+  const msgs = document.getElementById('chat-messages').children;
+  assert.equal(msgs[1].querySelector('.chat-thinking'), null);
+  assert.equal(msgs[3].querySelector('.chat-thinking'), null);
+});
+
+test('thinking text is untrusted: shown via textContent, never parsed as HTML', async () => {
+  const evil = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
+  mockChatJobFetch({ result: { answer: 'a', thinking: [{ round: 1, text: evil }] } });
+  const { sendChatMessage } = loadFixture();
+  await sendChatMessage('q');
+  const block = document.getElementById('chat-messages').children[1].querySelector('.chat-thinking');
+  assert.equal(block.querySelector('pre').textContent, evil);
+  assert.equal(block.querySelector('img'), null);
+  assert.equal(block.querySelector('script'), null);
+  assert.equal(block.querySelectorAll('*').length, 2, 'only summary and pre');
+  assert.equal(window.__pwned, undefined);
+});
+
+test('normalizeThinking drops malformed entries and defaults a bad round to its position', () => {
+  const { normalizeThinking } = loadFixture();
+  assert.deepEqual(normalizeThinking(undefined), []);
+  assert.deepEqual(normalizeThinking('nope'), []);
+  assert.deepEqual(normalizeThinking([{ round: 3, text: 'a' }, { round: 0, text: 'b' }, { round: 'x', text: 'c' }, { text: 5 }, null]),
+    [{ round: 3, text: 'a' }, { round: 2, text: 'b' }, { round: 3, text: 'c' }]);
+});
+
+test('renderChatMessage ignores thinking for a user turn and for a non-array value', () => {
+  const { renderChatMessage } = loadFixture();
+  const user = renderChatMessage('user', 'hi', false, [], [{ round: 1, text: 'x' }]);
+  assert.equal(user.querySelector('.chat-thinking'), null);
+  const asst = renderChatMessage('assistant', 'hi', false, [], 'nope');
+  assert.equal(asst.querySelector('.chat-thinking'), null);
+});
+
+test('thinking is never sent back: not in the next POST /chat messages, nor in a pinned chat PATCH', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'answer one', thinking: [{ round: 1, text: 'SECRET-THOUGHT' }] } });
+  const { sendChatMessage, activeTab } = loadFixture();
+  const tab = pinned(activeTab());
+  await sendChatMessage('q1');
+  assert.equal(tab.history[1].thinking[0].text, 'SECRET-THOUGHT', 'kept in memory for display');
+  await sendChatMessage('q2');
+  const bodies = mock.calls.filter((c) => c.url === '/chat').map((c) => c.body);
+  assert.equal(bodies.length, 2);
+  for (const b of bodies) {
+    assert.ok(!b.includes('SECRET-THOUGHT'));
+    assert.ok(!b.includes('thinking": [') && !b.includes('"round"'));
+  }
+  assert.deepEqual(JSON.parse(bodies[1]).messages, [
+    { role: 'user', content: 'q1' }, { role: 'assistant', content: 'answer one' }, { role: 'user', content: 'q2' },
+  ]);
+  await until(() => mock.calls.some((c) => c.method === 'PATCH'));
+  for (const c of mock.calls.filter((x) => x.method === 'PATCH')) {
+    assert.ok(!c.body.includes('SECRET-THOUGHT'));
+    assert.ok(!c.body.includes('tool_results'));
+    for (const m of JSON.parse(c.body).history) assert.deepEqual(Object.keys(m).sort(), ['content', 'role']);
+  }
+});
+
+test('switching tabs replays the Thinking block from the stored history', async () => {
+  mockChatJobFetch({ result: { answer: 'a', thinking: [{ round: 1, text: 'replayed thought' }] } });
+  const { sendChatMessage, newChatTab, switchTab, tabs } = loadFixture();
+  await sendChatMessage('q');
+  const firstId = tabs[0].id;
+  newChatTab();
+  assert.equal(document.getElementById('chat-messages').querySelector('.chat-thinking'), null);
+  switchTab(firstId);
+  const block = document.getElementById('chat-messages').querySelector('.chat-thinking');
+  assert.equal(block.querySelector('pre').textContent, 'replayed thought');
+  assert.equal(block.open, false);
+});
+
+test('export keeps thinking like tool results, import sanitizes it', () => {
+  const { serializeTab, deserializeTab } = loadFixture();
+  const tab = { id: 1, title: 'T', history: [
+    { role: 'assistant', content: 'a', thinking: [{ round: 1, text: 'kept' }] },
+  ], tokenUsage: null };
+  assert.equal(deserializeTab(serializeTab(tab)).history[0].thinking[0].text, 'kept');
+  const hostile = deserializeTab(JSON.stringify({ history: [{ role: 'assistant', content: 'a', thinking: 'junk' }] }));
+  assert.deepEqual(hostile.history[0].thinking, []);
+});
+
+test('a resumed pinned job that finishes shows its Thinking block, and fills it into an already-saved answer', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'already saved', thinking: [{ round: 1, text: 'resumed thought' }] } });
+  mock.jobs.set('s1', { request: {}, polls: 0 });
+  const original = global.fetch;
+  global.fetch = async (url, init) => (url === '/chat/jobs' ? { ok: false, status: 500, text: async () => 'down' } : original(url, init));
+  const { activeTab, resumeChatJobs } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    s1: { chatId: 'c1', title: 'T', startedAt: Date.now(), base: 1 },
+  }));
+  const tab = pinned(activeTab());
+  tab.history = [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'already saved', context_trimmed: false, tool_results: [], thinking: [] }];
+  await resumeChatJobs();
+  assert.equal(tab.history[1].thinking[0].text, 'resumed thought');
+  assert.equal(document.querySelector('#chat-messages .chat-thinking pre').textContent, 'resumed thought');
+});
+
+test('a recovered unpinned tab shows the Thinking block of its resumed job', async () => {
+  const mock = mockChatJobFetch({
+    result: { answer: 'hello back', thinking: [{ round: 1, text: 'recovered thought' }] },
+    jobList: [{ job_id: 'u1', status: 'running', started_at: new Date().toISOString() }],
+  });
+  mock.jobs.set('u1', { request: {}, polls: 0 });
+  const { tabs, resumeChatJobs, switchTab } = loadFixture();
+  window.localStorage.setItem('se-chat-jobs', JSON.stringify({
+    u1: { chatId: null, title: 'Scratch', startedAt: Date.now(), base: 1, snapshot: [{ role: 'user', content: 'hello?' }] },
+  }));
+  await resumeChatJobs();
+  assert.equal(tabs[1].history[1].thinking[0].text, 'recovered thought');
+  switchTab(tabs[1].id);
+  assert.equal(document.querySelector('#chat-messages .chat-thinking pre').textContent, 'recovered thought');
+});
+
+test('loadPersistedChats gives reloaded history entries an empty thinking list (never stored)', async () => {
+  global.fetch = async (url) => (url === '/account/api/chats'
+    ? { ok: true, json: async () => [{ id: 'c1', title: 'x', history: [{ role: 'assistant', content: 'a' }] }] }
+    : { ok: true, json: async () => [] });
+  const { loadPersistedChats, tabs } = loadFixture();
+  await loadPersistedChats();
+  assert.deepEqual(tabs[0].history[0].thinking, []);
 });
 
 test('sendChatMessage renders a download link for a successful write_file tool result', async () => {

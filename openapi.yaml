@@ -4046,7 +4046,42 @@ components:
             discovered from an admin-configured MCP server, in call order.
             Omitted when no server is configured/enabled or none was invoked.
           items: { $ref: "#/components/schemas/ToolCallResult" }
+        thinking:
+          type: array
+          description: >-
+            The model's reasoning ("thinking") text for this turn, one block
+            per upstream completion that returned any, in order -- for the
+            chat UI to show collapsed like a tool result. Present only when
+            the backend split reasoning out of the answer (llama.cpp and
+            older vLLM "reasoning_content", newer vLLM "reasoning"), which in
+            practice means the chat's thinking toggle was on; omitted
+            otherwise. Display-only: never part of the answer, never counted
+            in token_usage or context trimming, never persisted into a
+            pinned chat's history (the page shows it for the live reply
+            only, like tool_results), never sent back to the model in later
+            turns or tool rounds, and never handed to a parent agent by
+            /account/api/agent/run. Reachable only through the job's own
+            owner (GET /chat/jobs/{id}).
+          items: { $ref: "#/components/schemas/ChatThinkingBlock" }
         token_usage: { $ref: "#/components/schemas/ChatTokenUsage" }
+
+    ChatThinkingBlock:
+      type: object
+      required: [round, text]
+      properties:
+        round:
+          type: integer
+          minimum: 1
+          description: >-
+            1-based position of the upstream completion within the turn that
+            produced this text. Every completion counts (tool rounds,
+            tool-call retries, the forced final answer), whether or not it
+            returned reasoning, so gaps show completions without any.
+        text:
+          type: string
+          description: >-
+            The reasoning text, capped at 64 KiB per block (cut at a
+            character boundary, with a "... [truncated, N bytes total]" note).
 
     ChatTokenUsage:
       type: object

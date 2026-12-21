@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -709,6 +710,80 @@ func (c *client) checkChatOptionsContract() error {
 	}
 	if status2 != http.StatusOK {
 		return fmt.Errorf("a max_tokens above the ceiling (%d) must be clamped, got %d: %s", *ceiling, status2, truncate(body2, 200))
+	}
+	return nil
+}
+
+// checkChatThinkingResult proves the done job's optional "thinking" array on
+// a live thinking-capable model: every block is well-formed (round >= 1,
+// strictly increasing, non-empty text), none of it leaks into the answer,
+// and a follow-up turn built from the first answer alone (as the page
+// resends it: role/content only) still works. Whether the model returns any
+// reasoning is up to the backend, so an absent array is not a failure: the
+// follow-up turn is still checked and the check then skips with a clear
+// message instead of passing silently. Skips when chat is unavailable
+// or the active model has no thinking switch. That the thinking text never
+// reaches the next upstream request is proven by the Go end-to-end test
+// (test/chat_thinking_e2e_test.go), which can see that request; a live
+// check cannot.
+func (c *client) checkChatThinkingResult() error {
+	status, raw, err := c.getJSONRaw(pathChatOptions)
+	if err != nil {
+		return err
+	}
+	if status == http.StatusServiceUnavailable {
+		return skip("chat unavailable (503)")
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathChatOptions, status, truncate(raw, 200))
+	}
+	var opts struct {
+		Thinking struct {
+			Supported bool `json:"supported"`
+		} `json:"thinking"`
+	}
+	if err := json.Unmarshal(raw, &opts); err != nil {
+		return fmt.Errorf("decoding %s: %w", pathChatOptions, err)
+	}
+	if !opts.Thinking.Supported {
+		return skip("the active model has no thinking switch")
+	}
+	on := true
+	first, err := c.chatOnce(pingPrompt, chatOptions{thinking: &on})
+	if err != nil {
+		return err
+	}
+	if first.Answer == "" {
+		return fmt.Errorf("got an empty answer")
+	}
+	prevRound := 0
+	for i, b := range first.Thinking {
+		if b.Round <= prevRound {
+			return fmt.Errorf("thinking[%d].round = %d, want > %d (blocks are ordered by completion)", i, b.Round, prevRound)
+		}
+		prevRound = b.Round
+		if strings.TrimSpace(b.Text) == "" {
+			return fmt.Errorf("thinking[%d] has no text", i)
+		}
+		if len(b.Text) >= 40 && strings.Contains(first.Answer, b.Text) {
+			return fmt.Errorf("thinking[%d] text also appears verbatim in the answer", i)
+		}
+	}
+	second, err := c.chatOnce("Say OK.", chatOptions{
+		thinking: &on,
+		history:  []map[string]string{{"role": "user", "content": pingPrompt}, {"role": "assistant", "content": first.Answer}},
+	})
+	if err != nil {
+		return fmt.Errorf("follow-up turn: %w", err)
+	}
+	if second.Answer == "" {
+		return fmt.Errorf("the follow-up turn got an empty answer")
+	}
+	if len(first.Thinking) == 0 {
+		// Whether the backend returns reasoning is its own call (llama.cpp
+		// only with the switch on, vLLM only with a reasoning parser), so
+		// this is a skip, not a failure -- but a visible one.
+		return skip("the model returned no reasoning for a thinking-enabled turn (backend does not expose it); the follow-up turn still worked")
 	}
 	return nil
 }

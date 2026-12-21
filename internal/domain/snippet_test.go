@@ -172,3 +172,95 @@ func TestSnippet_NoMatchLongCJKTextTruncatesOnBoundary(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestSnippet_MergesOverlappingCJKBigrams(t *testing.T) {
+	text := "他每天都说普通话，而且说得很好。"
+	// Terms only (no phrase), as a bigram-tokenised query arrives.
+	got := domain.Snippet(text, nil, []string{"普通", "通话"}, 200)
+	if got != "他每天都说<mark>普通话</mark>，而且说得很好。" {
+		t.Errorf("overlapping bigrams must form one mark, got %q", got)
+	}
+	// Three overlapping bigrams of a four-character word.
+	got = domain.Snippet("学习语言很有趣", nil, []string{"学习", "习语", "语言"}, 200)
+	if got != "<mark>学习语言</mark>很有趣" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_MergesAdjacentMatches(t *testing.T) {
+	got := domain.Snippet("日本語のテキスト", nil, []string{"日本", "語の"}, 200)
+	if got != "<mark>日本語の</mark>テキスト" {
+		t.Errorf("touching matches must merge, got %q", got)
+	}
+	// Matches separated by one character stay separate.
+	got = domain.Snippet("日本と語の", nil, []string{"日本", "語の"}, 200)
+	if got != "<mark>日本</mark>と<mark>語の</mark>" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_MergesThaiOverlaps(t *testing.T) {
+	got := domain.Snippet("ฉันชอบภาษาไทยมาก", nil, []string{"ภาษา", "าษาไ", "ษาไท"}, 200)
+	if got != "ฉันชอบ<mark>ภาษาไท</mark>ยมาก" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_MergesMixedScriptsAndPhraseWithTerms(t *testing.T) {
+	got := domain.Snippet("Go言語 is fun", nil, []string{"go", "言語", "fun"}, 200)
+	if got != "<mark>Go言語</mark> is <mark>fun</mark>" {
+		t.Errorf("got %q", got)
+	}
+	// A term overlapping the end of a phrase extends its mark instead of nesting.
+	got = domain.Snippet("the raft consensus algorithm works", []string{"raft consensus"}, []string{"consensus algorithm"}, 200)
+	if got != "the <mark>raft consensus algorithm</mark> works" {
+		t.Errorf("got %q", got)
+	}
+	// A term fully inside a phrase adds no extra tags.
+	got = domain.Snippet("the raft consensus algorithm", []string{"raft consensus algorithm"}, []string{"consensus", "raft"}, 200)
+	if got != "the <mark>raft consensus algorithm</mark>" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_LatinHighlightingUnchanged(t *testing.T) {
+	got := domain.Snippet("Cats and dogs and CATS again", nil, []string{"cats", "dogs"}, 200)
+	if got != "<mark>Cats</mark> and <mark>dogs</mark> and <mark>CATS</mark> again" {
+		t.Errorf("got %q", got)
+	}
+	got = domain.Snippet("a quick brown fox", []string{"quick brown"}, []string{"fox"}, 200)
+	if got != "a <mark>quick brown</mark> <mark>fox</mark>" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_HighlightKeepsEverythingElseEscaped(t *testing.T) {
+	// Markup around, inside and between matches stays escaped; only the
+	// literal <mark> tags are real markup.
+	got := domain.Snippet(`<b>普通</b>话 & <script>通话</script>`, nil, []string{"普通", "通话"}, 200)
+	want := `&lt;b&gt;<mark>普通</mark>&lt;/b&gt;话 &amp; &lt;script&gt;<mark>通话</mark>&lt;/script&gt;`
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	// A match containing an HTML metacharacter is escaped inside the mark and
+	// "AT&T" now highlights; a term that looks like part of an entity ("amp")
+	// can no longer split "&amp;".
+	got = domain.Snippet("AT&T and a&b", nil, []string{"at&t", "amp"}, 200)
+	if got != "<mark>AT&amp;T</mark> and a&amp;b" {
+		t.Errorf("got %q", got)
+	}
+	got = domain.Snippet(`x "<mark>" y 普通话`, nil, []string{"普通", "通话", "mark"}, 200)
+	if strings.Contains(got, "<mark>\"") || !strings.Contains(got, `&lt;<mark>mark</mark>&gt;`) || !strings.HasSuffix(got, "<mark>普通话</mark>") {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSnippet_MergedHighlightWindowsValidUTF8(t *testing.T) {
+	text := strings.Repeat("字", 50) + "普通话" + strings.Repeat("字", 50)
+	for max := 70; max < 120; max++ {
+		got := domain.Snippet(text, nil, []string{"普通", "通话"}, max)
+		if !utf8.ValidString(got) || !strings.Contains(got, "<mark>普通话</mark>") {
+			t.Fatalf("max=%d: %q", max, got)
+		}
+	}
+}
