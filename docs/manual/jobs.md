@@ -37,4 +37,4 @@ The Crawl page's form always creates the same kind of record regardless of inter
 > - A job's page-list defaults to sorting by fetched time, most recent first — most useful while a crawl is in progress or just finished.
 
 ---
-← [Schedule detail](schedule-detail.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [Search debug](search-debug.md) →
+← [Schedule detail](schedule-detail.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [Search index](search-index.md) →

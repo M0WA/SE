@@ -73,12 +73,24 @@ const maxChatRequestIDLen = 64
 
 type chatResponse struct {
 	Answer string `json:"answer"`
+	// EmptyAnswer is true when the model returned an empty answer even after
+	// the server's retries (answer is then ""). The chat UI shows a
+	// display-only notice for it; nothing is appended to the pinned chat.
+	// Omitted (reads false) otherwise.
+	EmptyAnswer bool `json:"empty_answer,omitempty"`
 	// ContextTrimmed is true when older messages were dropped server-side
 	// to fit the token budget -- omitted (reads false) when nothing was trimmed.
 	ContextTrimmed bool `json:"context_trimmed,omitempty"`
 	// ToolResults carries one entry per tool call the model made this turn
 	// -- omitted when no MCP servers are configured or none was called.
 	ToolResults []toolCallResultResponse `json:"tool_results,omitempty"`
+	// Thinking carries the model's reasoning text (one block per upstream
+	// completion that produced any), for the chat UI to show collapsed like a
+	// tool result -- omitted when thinking is off or the backend returned
+	// none. Display-only: it is never persisted, never part of the next
+	// turn's request or the model's context, and is only ever returned to the
+	// job's own owner (jobs are owner-scoped).
+	Thinking []thinkingBlockResponse `json:"thinking,omitempty"`
 	// TokenUsage is this turn's estimated context breakdown -- always
 	// present, so the chat UI can show it for every answer.
 	TokenUsage chatTokenUsageResponse `json:"token_usage"`
@@ -101,6 +113,18 @@ type toolCallResultResponse struct {
 	Arguments string `json:"arguments,omitempty"`
 	Output    string `json:"output,omitempty"`
 	Err       string `json:"err,omitempty"`
+}
+
+// thinkingBlockResponse is the wire shape of one domain.ReasoningBlock.
+type thinkingBlockResponse struct {
+	Round int    `json:"round"`
+	Text  string `json:"text"`
+}
+
+func toThinkingBlockResponses(blocks []domain.ReasoningBlock) []thinkingBlockResponse {
+	return mapSlice(blocks, func(b domain.ReasoningBlock) thinkingBlockResponse {
+		return thinkingBlockResponse{Round: b.Round, Text: b.Text}
+	})
 }
 
 // toToolCallResultResponses' empty-input case returns a zero-length
@@ -409,8 +433,9 @@ const chatPersistTimeout = 10 * time.Second
 // BEFORE the job is marked done, so "done" implies saved; if another writer
 // changed it meanwhile the append is skipped and the page's own full-history
 // resync is authoritative; (3) on error, cancel or timeout nothing is
-// appended -- the user message stays saved. Persisted history is role/content
-// only, so tool_results/context_trimmed reach the page through the job
+// appended -- the user message stays saved; likewise nothing is appended when
+// the answer is empty (result.EmptyAnswer). Persisted history is role/content
+// only, so tool_results/thinking/context_trimmed reach the page through the job
 // result alone.
 func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts application.ChatOptions, userID, chatID string, persist bool) {
 	defer job.cancel()
@@ -432,11 +457,14 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 		return
 	}
 	resp := chatResponse{
-		Answer: result.Answer, ContextTrimmed: result.ContextTrimmed,
+		Answer: result.Answer, EmptyAnswer: result.EmptyAnswer, ContextTrimmed: result.ContextTrimmed,
 		ToolResults: toToolCallResultResponses(result.ToolResults),
+		Thinking:    toThinkingBlockResponses(result.Thinking),
 		TokenUsage:  chatTokenUsageResponse(result.TokenUsage),
 	}
-	if persist && h.chatJobs.isRunning(job) {
+	// An empty answer is never stored: the history must not gain an empty
+	// assistant message (the page shows a display-only notice instead).
+	if persist && result.Answer != "" && h.chatJobs.isRunning(job) {
 		ctx, cancel := context.WithTimeout(context.Background(), chatPersistTimeout)
 		applied, perr := h.chats.AppendChatMessageIfHistoryUnchanged(ctx, userID, chatID, messages,
 			domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: result.Answer})

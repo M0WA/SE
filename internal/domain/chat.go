@@ -25,6 +25,31 @@ type ChatMessage struct {
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Reasoning is the model's own "thinking" text for this completion, as
+	// the upstream server split it out of the answer (reasoning_content /
+	// reasoning). It is display-only metadata: json:"-" keeps it out of
+	// every persisted history and request body, and the httpchat wire
+	// shape for outgoing messages has no field for it, so it can never be
+	// sent back to a model as context. ChatService moves it onto
+	// ChatResult.Thinking and clears it before the message is reused.
+	Reasoning string `json:"-"`
+}
+
+// MaxReasoningBytes caps one completion's Reasoning text (see
+// ChatMessage.Reasoning), so a runaway model cannot bloat a chat job's
+// result. Longer text is cut at a rune boundary with a truncation note.
+const MaxReasoningBytes = 64 << 10
+
+// ReasoningBlock is one completion's thinking text, kept apart from the
+// conversation: shown by the chat UI in a collapsed block (like a tool
+// result) and never part of any model prompt or token budget.
+type ReasoningBlock struct {
+	// Round is the 1-based position of the upstream completion within this
+	// turn that produced Text (every Complete call counts, whether or not it
+	// produced reasoning: tool rounds, leaked-tool-call retries and the
+	// forced final answer), so blocks are ordered and gaps are visible.
+	Round int
+	Text  string
 }
 
 // ToolCall is one tool invocation the model requested via native

@@ -201,9 +201,9 @@ func (r *Repository) enableANNForProvider(ctx context.Context, provider string, 
 // lockstep for a row that predates this EnableANN run.
 func (r *Repository) backfillVectorColumn(ctx context.Context, provider string, shards int, bounds []int) error {
 	col0 := vectorColumnNameFor(provider, 0, shards)
-	query := r.ph(`SELECT de.doc_id, de.embedding FROM document_embeddings de
+	query := `SELECT de.doc_id, de.embedding FROM document_embeddings de
 	               JOIN documents d ON d.id = de.doc_id
-	               WHERE de.provider = %s AND d.`+col0+` IS NULL`, 1)
+	               WHERE de.provider = ? AND d.` + col0 + ` IS NULL`
 	rows, err := r.db.QueryContext(ctx, query, provider)
 	if err != nil {
 		return fmt.Errorf("finding rows needing a %s backfill: %w", col0, err)
@@ -228,13 +228,9 @@ func (r *Repository) backfillVectorColumn(ctx context.Context, provider string, 
 
 	setClauses := make([]string, shards)
 	for shard := 0; shard < shards; shard++ {
-		setClauses[shard] = vectorColumnNameFor(provider, shard, shards) + " = %s::halfvec"
+		setClauses[shard] = vectorColumnNameFor(provider, shard, shards) + " = ?::halfvec"
 	}
-	positions := make([]int, shards+1)
-	for i := range positions {
-		positions[i] = i + 1
-	}
-	updateSQL := r.ph(`UPDATE documents SET `+strings.Join(setClauses, ", ")+` WHERE id = %s`, positions...)
+	updateSQL := `UPDATE documents SET ` + strings.Join(setClauses, ", ") + ` WHERE id = ?`
 
 	wantDims := bounds[shards]
 	for _, ie := range pending {
@@ -470,7 +466,7 @@ func (r *Repository) TopSemanticMatches(ctx context.Context, queryVec []float32,
 	// invariant and will flag topSemanticMatchesQuery's provider-derived
 	// column name below as tainted; verified false positive, dismissed
 	// with this reasoning on the corresponding CodeQL alert.
-	query, args, err := topSemanticMatchesQuery(r, provider, shards, queryVec, limit)
+	query, args, err := topSemanticMatchesQuery(provider, shards, queryVec, limit)
 	if err != nil {
 		return nil, false, err
 	}
@@ -491,33 +487,36 @@ func (r *Repository) TopSemanticMatches(ctx context.Context, queryVec []float32,
 // "ORDER BY <col> <=> query LIMIT n" query unchanged; multiple shards
 // become a UNION of one such per-shard candidate-id subquery, joined back
 // to documents/document_embeddings for each candidate's full vector.
-func topSemanticMatchesQuery(r *Repository, provider string, shards int, queryVec []float32, limit int) (string, []interface{}, error) {
+func topSemanticMatchesQuery(provider string, shards int, queryVec []float32, limit int) (string, []interface{}, error) {
+	// The provider id becomes part of a column name (SQL cannot bind an
+	// identifier), so re-check the format every real id already has (see
+	// vectorColumnNameFor) right where it is used, not only at the callers.
+	if !domain.EmbeddingEndpointIDPattern.MatchString(provider) {
+		return "", nil, fmt.Errorf("invalid embedding provider id %q", provider)
+	}
 	if shards <= 1 {
 		col := vectorColumnNameFor(provider, 0, 1)
-		query := r.ph(`SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
-		               FROM documents d JOIN document_embeddings de ON de.doc_id = d.id AND de.provider = %s
-		               WHERE d.`+col+` IS NOT NULL
-		               ORDER BY d.`+col+` <=> %s::halfvec LIMIT %s`, 1, 2, 3)
+		query := `SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
+		               FROM documents d JOIN document_embeddings de ON de.doc_id = d.id AND de.provider = ?
+		               WHERE d.` + col + ` IS NOT NULL
+		               ORDER BY d.` + col + ` <=> ?::halfvec LIMIT ?`
 		return query, []interface{}{provider, formatPgVectorLiteral(queryVec), limit}, nil
 	}
 
 	bounds := vectorShardBounds(len(queryVec), shards)
 	subqueries := make([]string, shards)
 	args := make([]interface{}, 0, shards+2)
-	pos := 1
 	for shard := 0; shard < shards; shard++ {
 		col := vectorColumnNameFor(provider, shard, shards)
-		subqueries[shard] = fmt.Sprintf(`(SELECT d.id AS doc_id FROM documents d WHERE d.%s IS NOT NULL ORDER BY d.%s <=> %s::halfvec LIMIT %s)`,
-			col, col, r.dialect.Placeholder(pos), r.dialect.Placeholder(pos+1))
+		subqueries[shard] = fmt.Sprintf(`(SELECT d.id AS doc_id FROM documents d WHERE d.%s IS NOT NULL ORDER BY d.%s <=> ?::halfvec LIMIT ?)`, col, col)
 		args = append(args, formatPgVectorLiteral(queryVec[bounds[shard]:bounds[shard+1]]), limit)
-		pos += 2
 	}
 	query := fmt.Sprintf(`WITH candidates AS (%s)
 	SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank
 	FROM (SELECT DISTINCT doc_id FROM candidates) c
 	JOIN documents d ON d.id = c.doc_id
-	JOIN document_embeddings de ON de.doc_id = d.id AND de.provider = %s`,
-		strings.Join(subqueries, " UNION "), r.dialect.Placeholder(pos))
+	JOIN document_embeddings de ON de.doc_id = d.id AND de.provider = ?`,
+		strings.Join(subqueries, " UNION "))
 	args = append(args, provider)
 	return query, args, nil
 }

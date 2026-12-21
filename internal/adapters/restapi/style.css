@@ -1198,6 +1198,13 @@ button:focus-visible {
   text-decoration-color: var(--rule-strong);
 }
 
+/* .chat-msg-notice is the display-only "model returned no answer" bubble: the same muted,
+   italic, monochrome language as .chat-context-note, in the assistant bubble's own box. */
+.chat-msg-assistant .chat-msg-notice {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
 .chat-context-note {
   margin-top: 0.5rem;
   color: var(--ink-muted);
@@ -1280,6 +1287,21 @@ button:focus-visible {
 .chat-hook-response {
   margin-top: 0.4rem;
   margin-left: 0;
+}
+
+/* .chat-thinking is the folded "Thinking" block above an answer (the model's
+   reasoning, display-only -- never sent back as context). It carries
+   .chat-hook-result too, so it gets the same closed-by-default fold look as a
+   tool result; here only a muted italic summary and a bounded, scrollable
+   body for a long chain of thought are added. */
+.chat-thinking summary {
+  font-style: italic;
+}
+
+.chat-thinking pre {
+  max-height: 20rem;
+  overflow-y: auto;
+  color: var(--ink-muted);
 }
 
 /* .chat-token-usage: a persistent running-total badge next to the Web
@@ -1945,6 +1967,38 @@ details.group summary:hover .gh { color: var(--accent); }
   min-height: 1.2em;
   margin-bottom: 0.75rem;
 }
+
+/* .index-notice: a short, inline "this needs action" note (the Search index
+   page's out-of-date banner, repeated on Overview). Danger-tinted left rule,
+   no icon, so it stays monochrome-friendly in both palettes. */
+.index-notice {
+  border-left: 3px solid var(--danger);
+  background: var(--danger-soft);
+  padding: 0.6rem 0.9rem;
+  margin: 0 0 1rem;
+  font-size: 0.92rem;
+}
+
+.index-notice[hidden] { display: none; }
+
+.index-notice a { color: inherit; text-decoration: underline; }
+
+/* .progress-bar: a thin track with an accent fill, for a running
+   background job's processed/total share. */
+.progress-bar {
+  height: 0.5rem;
+  background: var(--rule);
+  border-radius: 0.25rem;
+  overflow: hidden;
+  margin: 0.5rem 0 0.75rem;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+#search-index-cancel-btn { margin-left: 1rem; }
 
 table {
   width: 100%;

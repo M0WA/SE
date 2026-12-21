@@ -652,8 +652,8 @@ func TestChatService_ToolRetries_SecondToolCallAlsoProcessed(t *testing.T) {
 // unsatisfied tool call -- including on the force-final-answer fallback
 // call below (see TestChatService_ForceFinalAnswer_* for the case where
 // that call actually produces real prose) -- so the end result is still an
-// empty answer, just reached via one extra completion call than the loop
-// alone accounts for.
+// empty answer, just reached via two extra completion calls than the loop
+// alone accounts for (the force-final call and the empty-answer retry).
 func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
 	completer := &fakeChatCompleter{response: toolCallMessage("call", "web_fetch", argsJSON("url", "https://example.com/never-satisfied"))}
@@ -674,8 +674,9 @@ func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
 
 	// maxHookFollowUpRounds loop iterations, plus the initial completion
 	// before the loop, plus one force-final-answer call once the loop's
-	// last response is still an unsatisfied tool call.
-	wantCalls := maxHookFollowUpRounds + 2
+	// last response is still an unsatisfied tool call, plus the one
+	// empty-answer retry that call's still-empty answer triggers.
+	wantCalls := maxHookFollowUpRounds + 3
 	if len(completer.allCalls) != wantCalls {
 		t.Fatalf("expected exactly %d completion calls, got %d", wantCalls, len(completer.allCalls))
 	}
@@ -684,6 +685,9 @@ func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
 	}
 	if result.Answer != "" {
 		t.Fatalf("expected an empty answer (the force-final call got the same unsatisfied tool call again), got %q", result.Answer)
+	}
+	if !result.EmptyAnswer {
+		t.Fatal("expected EmptyAnswer to be set")
 	}
 	// The force-final call must offer no tools, so the model can't request
 	// yet another one.

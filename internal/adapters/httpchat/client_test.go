@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"searchengine/internal/adapters/httpchat"
 	"searchengine/internal/domain"
@@ -858,5 +860,106 @@ func TestComplete_NaNSamplingFailsEncoding(t *testing.T) {
 		[]domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "encoding request") {
 		t.Errorf("want an encoding error, got %v", err)
+	}
+}
+
+// reasoningServer answers every completion with one choice whose message is
+// message, and records the raw request bodies it receives.
+func reasoningServer(t *testing.T, message map[string]interface{}, bodies *[]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := new(strings.Builder)
+		_, _ = io.Copy(buf, r.Body)
+		if bodies != nil {
+			*bodies = append(*bodies, buf.String())
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"choices": []map[string]interface{}{{"message": message}}})
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func completeReasoning(t *testing.T, message map[string]interface{}) domain.ChatMessage {
+	t.Helper()
+	srv := reasoningServer(t, message, nil)
+	msg, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"},
+		[]domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return msg
+}
+
+func TestComplete_ParsesReasoningFieldNames(t *testing.T) {
+	cases := []struct {
+		name    string
+		message map[string]interface{}
+		want    string
+	}{
+		{"reasoning_content (llama.cpp, older vLLM)", map[string]interface{}{"content": "a", "reasoning_content": "think A"}, "think A"},
+		{"reasoning (newer vLLM)", map[string]interface{}{"content": "a", "reasoning": "think B"}, "think B"},
+		{"both: reasoning_content wins", map[string]interface{}{"content": "a", "reasoning_content": "think A", "reasoning": "think B"}, "think A"},
+		{"empty reasoning_content falls back to reasoning", map[string]interface{}{"content": "a", "reasoning_content": "", "reasoning": "think B"}, "think B"},
+		{"null reasoning_content falls back to reasoning", map[string]interface{}{"content": "a", "reasoning_content": nil, "reasoning": "think B"}, "think B"},
+		{"non-string reasoning_content is ignored, reasoning used", map[string]interface{}{"content": "a", "reasoning_content": []string{"x"}, "reasoning": "think B"}, "think B"},
+		{"non-string reasoning is ignored, not an error", map[string]interface{}{"content": "a", "reasoning": map[string]interface{}{"k": 1}}, ""},
+		{"numeric reasoning is ignored, not an error", map[string]interface{}{"content": "a", "reasoning_content": 7}, ""},
+		{"absent", map[string]interface{}{"content": "a"}, ""},
+		{"empty string", map[string]interface{}{"content": "a", "reasoning_content": ""}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			msg := completeReasoning(t, tc.message)
+			if msg.Reasoning != tc.want {
+				t.Errorf("Reasoning = %q, want %q", msg.Reasoning, tc.want)
+			}
+			if msg.Content != "a" {
+				t.Errorf("Content = %q, want a (reasoning must not leak into it)", msg.Content)
+			}
+		})
+	}
+}
+
+func TestComplete_ReasoningKeepsToolCalls(t *testing.T) {
+	msg := completeReasoning(t, map[string]interface{}{
+		"content": "", "reasoning": "I should search",
+		"tool_calls": []map[string]interface{}{{"id": "c1", "type": "function", "function": map[string]interface{}{"name": "web_search", "arguments": `{"q":"x"}`}}},
+	})
+	if msg.Reasoning != "I should search" || len(msg.ToolCalls) != 1 || msg.ToolCalls[0].Name != "web_search" {
+		t.Errorf("got %+v", msg)
+	}
+}
+
+func TestComplete_ReasoningCappedAtRuneBoundary(t *testing.T) {
+	// 3-byte runes so that the cap lands inside one.
+	long := strings.Repeat("思", domain.MaxReasoningBytes) // 3x the cap in bytes
+	msg := completeReasoning(t, map[string]interface{}{"content": "a", "reasoning_content": long})
+	if !utf8.ValidString(msg.Reasoning) {
+		t.Fatal("truncated reasoning is not valid UTF-8")
+	}
+	if !strings.Contains(msg.Reasoning, "truncated") {
+		t.Errorf("missing truncation marker: ...%q", msg.Reasoning[len(msg.Reasoning)-60:])
+	}
+	if len(msg.Reasoning) > domain.MaxReasoningBytes+100 {
+		t.Errorf("len = %d, want about %d", len(msg.Reasoning), domain.MaxReasoningBytes)
+	}
+	short := strings.Repeat("x", domain.MaxReasoningBytes)
+	if got := completeReasoning(t, map[string]interface{}{"content": "a", "reasoning": short}).Reasoning; got != short {
+		t.Error("reasoning at exactly the cap must pass through untouched")
+	}
+}
+
+func TestComplete_NeverSendsReasoningUpstream(t *testing.T) {
+	var bodies []string
+	srv := reasoningServer(t, map[string]interface{}{"content": "a"}, &bodies)
+	// Even a message that (by a bug elsewhere) carries Reasoning must not
+	// put it on the wire.
+	_, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"},
+		[]domain.ChatMessage{{Role: domain.ChatRoleAssistant, Content: "ans", Reasoning: "SECRET-THOUGHT"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 1 || strings.Contains(bodies[0], "SECRET-THOUGHT") || strings.Contains(bodies[0], "reasoning") {
+		t.Errorf("request body leaks reasoning: %v", bodies)
 	}
 }

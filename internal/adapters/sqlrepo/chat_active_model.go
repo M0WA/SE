@@ -19,7 +19,7 @@ const chatActiveModelColumns = "model_id, target_id, switching_since, last_error
 // GetActiveChatModel returns the single active-chat-model row, or the zero
 // value (and a nil error) when none has been written yet.
 func (r *Repository) GetActiveChatModel(ctx context.Context) (domain.ActiveChatModel, error) {
-	query := r.ph(`SELECT `+chatActiveModelColumns+` FROM chat_active_model WHERE id = %s`, 1)
+	query := `SELECT ` + chatActiveModelColumns + ` FROM chat_active_model WHERE id = ?`
 	var a domain.ActiveChatModel
 	var since, errAt, updatedAt string
 	err := r.db.QueryRowContext(ctx, query, chatActiveModelRowID).Scan(

@@ -22,7 +22,7 @@ Shows EmbeddingTitleWeight as a fraction 0-1: at 0, semantic similarity comes fr
 
 ## Recompute embeddings
 
-Re-embeds every stored document's text against every enabled provider. It doesn't re-crawl -- the indexed text is unchanged -- just recomputes vectors. Needed after enabling a new provider, or changing an enabled provider's model or dimensions, since existing vectors were computed against the old configuration. NOT needed just to switch which enabled provider is active for search: both stay current on every crawl regardless, so flipping the weight on Settings takes effect instantly.
+Re-embeds every stored document's text against every enabled provider. It doesn't re-crawl -- the indexed text is unchanged -- just recomputes vectors. Needed after enabling a new provider, or changing an enabled provider's model or dimensions, since existing vectors were computed against the old configuration. The built-in hash provider is built on the search tokenizer, so a tokenizer change makes its vectors stale; the "Rebuild search index" job on [Search index](search-index.md) refreshes them together with the search terms. NOT needed just to switch which enabled provider is active for search: both stay current on every crawl regardless, so flipping the weight on Settings takes effect instantly.
 
 ## Recompute status and trigger
 

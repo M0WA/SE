@@ -4,6 +4,9 @@ import "strconv"
 
 type Dialect interface {
 	Name() string
+	// Placeholder is the dialect's syntax for the argPosition'th (1-based)
+	// bind parameter. Only bind.go's rewriter calls it: every query is
+	// written with bare "?" placeholders and rewritten there.
 	Placeholder(argPosition int) string
 	UpsertDocumentSQL() string
 	UpsertDocumentEmbeddingSQL() string
@@ -19,6 +22,12 @@ type Dialect interface {
 	// comment describes, so this is one insert-or-noop statement per dialect.
 	SeedContentDedupLockSQL() string
 	CreateSchemaSQL() []string
+	// RowLockSuffix is appended to a single-row SELECT inside a
+	// transaction to lock that row until commit (" FOR UPDATE" on
+	// Postgres/MySQL). SQLite has no row locks -- its single-connection
+	// pool and database-wide write lock already serialize writers -- so it
+	// returns "".
+	RowLockSuffix() string
 }
 
 type sqliteDialect struct{}
@@ -26,15 +35,19 @@ type sqliteDialect struct{}
 func (sqliteDialect) Name() string             { return "sqlite" }
 func (sqliteDialect) Placeholder(_ int) string { return "?" }
 func (sqliteDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash)
-	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
+	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	        ON CONFLICT(id) DO UPDATE SET
 	          url=excluded.url, title=excluded.title, text=excluded.text,
 	          doc_length=excluded.doc_length, embedding=excluded.embedding,
 	          norm_embedding=excluded.norm_embedding, pagerank=excluded.pagerank,
 	          host=excluded.host, version=excluded.version, crawled_at=excluded.crawled_at,
-	          content_hash=excluded.content_hash, simhash=excluded.simhash`
+	          content_hash=excluded.content_hash, simhash=excluded.simhash,
+	          tokenizer_version=excluded.tokenizer_version, index_vocabulary=excluded.index_vocabulary`
 }
+
+// RowLockSuffix: see Dialect.RowLockSuffix.
+func (sqliteDialect) RowLockSuffix() string { return "" }
 func (sqliteDialect) UpsertDocumentEmbeddingSQL() string {
 	return `INSERT INTO document_embeddings (doc_id, provider, embedding, norm_embedding) VALUES (?, ?, ?, ?)
 	        ON CONFLICT(doc_id, provider) DO UPDATE SET
@@ -98,7 +111,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			pagerank REAL NOT NULL DEFAULT 0,
 			host TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1,
 			crawled_at TEXT NOT NULL DEFAULT '',
-			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT ''
+			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT '',
+			tokenizer_version INTEGER NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
 		)`,
 		// documents.url has existed since this table's first release, so
 		// (unlike links.to_id below) this index needs no ALTER-based
@@ -394,15 +408,19 @@ type mysqlDialect struct{}
 func (mysqlDialect) Name() string             { return "mysql" }
 func (mysqlDialect) Placeholder(_ int) string { return "?" }
 func (mysqlDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash)
-	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
+	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE
 	          url=VALUES(url), title=VALUES(title), text=VALUES(text),
 	          doc_length=VALUES(doc_length), embedding=VALUES(embedding),
 	          norm_embedding=VALUES(norm_embedding), pagerank=VALUES(pagerank),
 	          host=VALUES(host), version=VALUES(version), crawled_at=VALUES(crawled_at),
-	          content_hash=VALUES(content_hash), simhash=VALUES(simhash)`
+	          content_hash=VALUES(content_hash), simhash=VALUES(simhash),
+	          tokenizer_version=VALUES(tokenizer_version), index_vocabulary=VALUES(index_vocabulary)`
 }
+
+// RowLockSuffix: see Dialect.RowLockSuffix.
+func (mysqlDialect) RowLockSuffix() string { return " FOR UPDATE" }
 func (mysqlDialect) UpsertDocumentEmbeddingSQL() string {
 	return `INSERT INTO document_embeddings (doc_id, provider, embedding, norm_embedding) VALUES (?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE embedding=VALUES(embedding), norm_embedding=VALUES(norm_embedding)`
@@ -464,7 +482,8 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			pagerank DOUBLE NOT NULL DEFAULT 0,
 			host VARCHAR(255) NOT NULL DEFAULT '', version INT NOT NULL DEFAULT 1,
 			crawled_at VARCHAR(64) NOT NULL DEFAULT '',
-			content_hash VARCHAR(64) NOT NULL DEFAULT '', simhash VARCHAR(16) NOT NULL DEFAULT ''
+			content_hash VARCHAR(64) NOT NULL DEFAULT '', simhash VARCHAR(16) NOT NULL DEFAULT '',
+			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's idx_documents_url comment. url is TEXT
 		// (unbounded) in MySQL, unlike VARCHAR(n) columns elsewhere in this
@@ -476,7 +495,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		// on already-indexed hosts.
 		`CREATE INDEX idx_documents_url ON documents(url(255))`,
 		`CREATE TABLE IF NOT EXISTS postings (
-			term VARCHAR(128) NOT NULL, doc_id VARCHAR(64) NOT NULL,
+			term VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, doc_id VARCHAR(64) NOT NULL,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id),
 			FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE
 		) ENGINE=InnoDB`,
@@ -693,15 +712,19 @@ func (postgresDialect) Placeholder(pos int) string {
 	return "$" + strconv.Itoa(pos)
 }
 func (postgresDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash)
-	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
+	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 	        ON CONFLICT (id) DO UPDATE SET
 	          url=EXCLUDED.url, title=EXCLUDED.title, text=EXCLUDED.text,
 	          doc_length=EXCLUDED.doc_length, embedding=EXCLUDED.embedding,
 	          norm_embedding=EXCLUDED.norm_embedding, pagerank=EXCLUDED.pagerank,
 	          host=EXCLUDED.host, version=EXCLUDED.version, crawled_at=EXCLUDED.crawled_at,
-	          content_hash=EXCLUDED.content_hash, simhash=EXCLUDED.simhash`
+	          content_hash=EXCLUDED.content_hash, simhash=EXCLUDED.simhash,
+	          tokenizer_version=EXCLUDED.tokenizer_version, index_vocabulary=EXCLUDED.index_vocabulary`
 }
+
+// RowLockSuffix: see Dialect.RowLockSuffix.
+func (postgresDialect) RowLockSuffix() string { return " FOR UPDATE" }
 func (postgresDialect) UpsertDocumentEmbeddingSQL() string {
 	return `INSERT INTO document_embeddings (doc_id, provider, embedding, norm_embedding) VALUES ($1, $2, $3, $4)
 	        ON CONFLICT (doc_id, provider) DO UPDATE SET
@@ -765,7 +788,8 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			pagerank DOUBLE PRECISION NOT NULL DEFAULT 0,
 			host TEXT NOT NULL DEFAULT '', version INT NOT NULL DEFAULT 1,
 			crawled_at TEXT NOT NULL DEFAULT '',
-			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT ''
+			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT '',
+			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
 		)`,
 		// See the sqlite dialect's idx_documents_url comment.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,

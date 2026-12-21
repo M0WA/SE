@@ -79,7 +79,25 @@ paths:
         Blends BM25 and semantic (embedding cosine-similarity) scoring.
         Query syntax supports `+required`, `-excluded`, `"exact phrase"`,
         `-"excluded phrase"`, `site:host`, and `-site:host` terms,
-        combinable in one query.
+        combinable in one query. The query is NFKC-normalized and
+        lowercased first (fullwidth `＋ － ＂` and the ideographic space
+        work like their ASCII forms; typographic quotes open and close
+        phrases), and accents are NOT folded (`uber` does not find
+        `über`).
+
+        Any script is searchable. Space-separated scripts (Latin, Cyrillic,
+        Greek, Arabic, Hebrew, Devanagari, ...) are split into words of at
+        least 2 characters (stopwords dropped). Chinese, Japanese and
+        Korean text is indexed and queried as overlapping character
+        bigrams (a run of one character stays a single-character term, so
+        it only matches where that character stands alone); Thai, Lao,
+        Khmer and Myanmar as overlapping trigrams. Short and n-gram terms
+        are never spell-corrected. A non-blank query that reduces to
+        nothing searchable (single letters, stopwords, symbols, only
+        `-exclusions`) is a 400 with the text "query has no searchable
+        terms: use words of at least 2 characters ...". Documents indexed
+        by an older tokenizer only match after the admin "Rebuild search
+        index" job (`/admin/api/search-index`) has processed them.
       parameters:
         - name: q
           in: query
@@ -214,8 +232,9 @@ paths:
         the request's messages (a full replace of the saved history, same as
         PATCH /account/api/chats/{id}), and when the turn succeeds it appends
         the assistant message -- only if the saved history still ends at that
-        request's last message (a concurrent PATCH wins). An error, a Stop or
-        a timeout leaves just the user message saved.
+        request's last message (a concurrent PATCH wins). An error, a Stop, a
+        timeout or an empty answer (ChatResponse.empty_answer) leaves just
+        the user message saved.
 
         Jobs live in the memory of the search-server process: they are lost
         when it restarts (GET then answers 404), results are kept for 30
@@ -1211,7 +1230,9 @@ paths:
           schema: { type: integer, default: 0 }
         - name: search
           in: query
-          description: Case-insensitive substring filter on the term.
+          description: >-
+            Substring filter on the term, normalized like indexed text
+            (NFKC + lowercase; accents are not folded).
           schema: { type: string }
         - name: sort
           in: query
@@ -1629,6 +1650,78 @@ paths:
                 properties: { started: { type: boolean } }
         "409":
           description: A recompute is already running (triggered by this or another admin-server instance).
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/search-index:
+    get:
+      tags: [admin]
+      summary: Search index tokenizer status and the last/current rebuild run
+      description: >-
+        Whether any documents were indexed by an older tokenizer than this
+        binary's (`outdated`), and the live or last "Rebuild search index"
+        run. Counts update live during a run (checkpointed every 50
+        documents). 500 when the outdated-document count query fails.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SearchIndexStatus" }
+        "500":
+          description: The outdated-document count query failed.
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/search-index/rebuild:
+    post:
+      tags: [admin]
+      summary: Rebuild the search index with the current tokenizer in the background
+      description: >-
+        Re-tokenizes every document still on an older tokenizer version
+        (postings and doc_length; also refreshes the local `hash` embedding,
+        which is built on the tokenizer), one document per short
+        transaction, in id order. Returns immediately (202); progress via
+        GET `/admin/api/search-index`. Always a fresh pass over what is
+        still outdated; with nothing outdated it finishes at once. A run
+        interrupted by an admin-server restart resumes from its checkpoint
+        at startup. A run whose heartbeat is older than 5 minutes (its
+        process died) is taken over instead of returning 409.
+      responses:
+        "202":
+          description: Accepted -- the rebuild has started
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { started: { type: boolean } }
+        "409":
+          description: A rebuild with a live heartbeat is already running.
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /admin/api/search-index/cancel:
+    post:
+      tags: [admin]
+      summary: Ask the running search index rebuild to stop
+      description: >-
+        Takes effect at the next batch boundary (at most 50 documents away);
+        documents already rebuilt stay rebuilt and a later rebuild continues
+        with the rest. A run whose heartbeat is stale is finished
+        immediately (`in_progress=false`, `canceled=true`).
+      responses:
+        "202":
+          description: Accepted -- the cancel request was recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { cancel_requested: { type: boolean } }
+        "409":
+          description: No rebuild is in progress.
+          content:
+            text/plain: { schema: { type: string } }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/content-dedup:
@@ -2552,12 +2645,16 @@ paths:
   /admin/api/database/clear-content:
     post:
       tags: [admin]
-      summary: Permanently delete every crawled document and crawl job
+      summary: Permanently delete every crawled document and what is derived from it
       description: >-
         Deletes documents (cascading to postings/links/document_versions/
-        document_embeddings), document_aliases, and crawl_jobs (cascading
-        to crawl_job_pages) -- the admin database page's "Clear content"
-        button. Every settings table is left untouched. Irreversible.
+        document_embeddings), document_aliases, the per-page crawl logs
+        (crawl_job_pages), finished document-upload jobs, and the runtime
+        status rows that describe that content (PageRank, embedding
+        recompute, content dedup and search-index rebuild status) -- the
+        admin database page's "Clear content" button. Crawl jobs themselves
+        (their rows and counters), queued or running upload jobs, schedules
+        and every configuration row are left untouched. Irreversible.
       responses:
         "200":
           description: OK
@@ -3466,6 +3563,51 @@ components:
         max_pagerank: { type: number }
         avg_pagerank: { type: number }
 
+    SearchIndexStatus:
+      type: object
+      required: [tokenizer_version, total_docs, outdated_documents, outdated, in_progress, stale, cancel_requested, canceled, total, documents, failed, skipped, hash_embeddings, hash_enabled, started_at, last_run_at, completed_version, duration_ms, last_error]
+      properties:
+        tokenizer_version:
+          type: integer
+          description: The tokenizer version this binary indexes new documents with (1 was the legacy ASCII/German regexp tokenizer).
+        total_docs: { type: integer, description: "Current corpus size, from CorpusStats." }
+        outdated_documents:
+          type: integer
+          description: Documents still indexed by an older tokenizer version.
+        outdated:
+          type: boolean
+          description: outdated_documents > 0 (an empty corpus is not outdated).
+        in_progress:
+          type: boolean
+          description: The persisted run flag, whichever admin or restart started the run.
+        stale:
+          type: boolean
+          description: >-
+            in_progress with a heartbeat older than 5 minutes -- the process
+            running it died; a new rebuild takes it over, cancel finishes it.
+        cancel_requested: { type: boolean, description: "A cancel was requested and the worker has not honored it yet." }
+        canceled: { type: boolean, description: "The most recent run ended because an admin cancelled it." }
+        total: { type: integer, description: "Documents outdated when the run started (kept across a resume)." }
+        documents: { type: integer, description: "Documents rebuilt so far (live, checkpointed per batch; final after the run)." }
+        failed: { type: integer, description: "Documents whose rebuild or hash re-embedding errored (logged, skipped, retried by the next run)." }
+        skipped: { type: integer, description: "Documents found already current or deleted meanwhile." }
+        hash_embeddings: { type: integer, description: "Local hash vectors refreshed." }
+        hash_enabled:
+          type: boolean
+          description: >-
+            Whether the local hash embedder is enabled. When it is not, its
+            stored vectors stay stale until "Recompute embeddings" is run
+            after enabling it.
+        started_at: { type: string, format: date-time, nullable: true, description: "When the current or last run began; null before the first." }
+        last_run_at: { type: string, format: date-time, nullable: true, description: "When the most recent run finished; null before the first." }
+        completed_version:
+          type: integer
+          description: >-
+            Tokenizer version the whole index was last verified to be at
+            (set only when a run ended with nothing outdated left); 0
+            before that.
+        duration_ms: { type: integer, format: int64, description: "Duration of the last finished run." }
+        last_error: { type: string, description: "Why the last run could not even list or count documents; empty otherwise." }
     EmbeddingRecomputeStatus:
       type: object
       properties:
@@ -3892,6 +4034,13 @@ components:
       type: object
       properties:
         answer: { type: string }
+        empty_answer:
+          type: boolean
+          description: >-
+            True when the model returned an empty answer even after the server
+            retried once more (answer is then ""). Omitted (reads as false)
+            otherwise. The chat UI shows a display-only notice for it; the
+            empty answer is never appended to a pinned chat's saved history.
         context_trimmed:
           type: boolean
           description: >-
@@ -3909,7 +4058,42 @@ components:
             discovered from an admin-configured MCP server, in call order.
             Omitted when no server is configured/enabled or none was invoked.
           items: { $ref: "#/components/schemas/ToolCallResult" }
+        thinking:
+          type: array
+          description: >-
+            The model's reasoning ("thinking") text for this turn, one block
+            per upstream completion that returned any, in order -- for the
+            chat UI to show collapsed like a tool result. Present only when
+            the backend split reasoning out of the answer (llama.cpp and
+            older vLLM "reasoning_content", newer vLLM "reasoning"), which in
+            practice means the chat's thinking toggle was on; omitted
+            otherwise. Display-only: never part of the answer, never counted
+            in token_usage or context trimming, never persisted into a
+            pinned chat's history (the page shows it for the live reply
+            only, like tool_results), never sent back to the model in later
+            turns or tool rounds, and never handed to a parent agent by
+            /account/api/agent/run. Reachable only through the job's own
+            owner (GET /chat/jobs/{id}).
+          items: { $ref: "#/components/schemas/ChatThinkingBlock" }
         token_usage: { $ref: "#/components/schemas/ChatTokenUsage" }
+
+    ChatThinkingBlock:
+      type: object
+      required: [round, text]
+      properties:
+        round:
+          type: integer
+          minimum: 1
+          description: >-
+            1-based position of the upstream completion within the turn that
+            produced this text. Every completion counts (tool rounds,
+            tool-call retries, the forced final answer), whether or not it
+            returned reasoning, so gaps show completions without any.
+        text:
+          type: string
+          description: >-
+            The reasoning text, capped at 64 KiB per block (cut at a
+            character boundary, with a "... [truncated, N bytes total]" note).
 
     ChatTokenUsage:
       type: object

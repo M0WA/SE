@@ -156,6 +156,10 @@ type ChatOptions struct {
 // ChatResult is one completed chat turn's answer.
 type ChatResult struct {
 	Answer string
+	// EmptyAnswer is true when the model returned an empty answer even
+	// after the force-final-answer fallback and one more retry (Answer is
+	// then ""). Lets the caller show a notice instead of an empty reply.
+	EmptyAnswer bool
 	// ContextTrimmed reports whether trimToBudget dropped older messages to
 	// fit MaxContextTokens -- without it, the stateless client has no way
 	// to know the model didn't see the whole conversation.
@@ -163,6 +167,13 @@ type ChatResult struct {
 	// ToolResults is one entry per tool call this turn, in call order --
 	// empty when s.mcpTools is nil or none were invoked.
 	ToolResults []domain.ToolCallResult
+	// Thinking is the model's split-out reasoning text, one block per
+	// upstream completion that returned any, in order -- empty when thinking
+	// is off, the backend returns none, or this was a sub-agent run. Display
+	// only: it is never fed back to the model (not into a follow-up round,
+	// not into later turns' history), never counted in TokenUsage or by
+	// trimToBudget, and never passed to a parent agent.
+	Thinking []domain.ReasoningBlock
 	// TokenUsage breaks down the estimated size sent to the model this
 	// turn, so the UI can show where the context budget went instead of
 	// one opaque total.
@@ -379,7 +390,10 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	tokenUsage.HistoryTokens = estimateTokens(messages[len(leading):])
 
 	tools := toolDefsFrom(discoveredTools)
-	assistantMsg, messages, err := s.completeDetectingLeakedToolCalls(ctx, endpoint, messages, tools)
+	// Every completion of the turn goes through recorder, which lifts the
+	// model's reasoning text off each message (see reasoningRecorder).
+	recorder := &reasoningRecorder{inner: s.completer, discard: opts.SubAgent}
+	assistantMsg, messages, err := completeDetectingLeakedToolCalls(ctx, recorder, endpoint, messages, tools)
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("chat: %w", err)
 	}
@@ -402,7 +416,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		followUp = append(followUp, assistantMsg)
 		followUp = append(followUp, toolResultMessages(roundResults)...)
 
-		nextMsg, updatedFollowUp, err := s.completeDetectingLeakedToolCalls(ctx, endpoint, followUp, tools)
+		nextMsg, updatedFollowUp, err := completeDetectingLeakedToolCalls(ctx, recorder, endpoint, followUp, tools)
 		if err != nil {
 			// Best-effort: keep the current assistantMsg (which may still
 			// carry unresolved tool calls) rather than fail the turn.
@@ -440,6 +454,10 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// plainly to answer with what it has, whenever the answer so far is
 	// either empty OR just that kind of unfinished narration
 	// (pendingToolCalls). Best-effort: failure just leaves answer as-is.
+	// retryMessages is what the empty-answer retry below resends: the
+	// force-final request when that ran (so the retry keeps its "answer now"
+	// instruction), otherwise the turn's own messages.
+	retryMessages := currentMessages
 	if (answer == "" || pendingToolCalls) && len(tools) > 0 {
 		forceFinal := make([]domain.ChatMessage, 0, len(currentMessages)+1)
 		forceFinal = append(forceFinal, currentMessages...)
@@ -447,14 +465,31 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			Role:    domain.ChatRoleSystem,
 			Content: "No more tool calls are available for this turn. Answer the user's question directly now, using only the information already gathered above.",
 		})
-		if finalMsg, err := s.completer.Complete(ctx, endpoint, forceFinal, nil); err == nil {
+		retryMessages = forceFinal
+		if finalMsg, err := recorder.Complete(ctx, endpoint, forceFinal, nil); err == nil {
 			answer = trimAnswer(finalMsg.Content)
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResult{}, ctxErr
 		}
 	}
 
-	return ChatResult{Answer: answer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, TokenUsage: tokenUsage}, nil
+	// Models (observed: a self-hosted abliterated one, roughly 1 in 10-20
+	// tool-heavy turns) sometimes return an empty message. When the answer
+	// is STILL empty here -- after the force-final fallback, or on a turn
+	// with no tools at all -- sample once more, tool-free, before giving up.
+	// A second empty result is reported via EmptyAnswer so the page can say
+	// so instead of rendering an empty reply box.
+	emptyAnswer := false
+	if answer == "" {
+		if retryMsg, err := recorder.Complete(ctx, endpoint, retryMessages, nil); err == nil {
+			answer = trimAnswer(retryMsg.Content)
+		} else if ctxErr := ctx.Err(); ctxErr != nil {
+			return ChatResult{}, ctxErr
+		}
+		emptyAnswer = answer == ""
+	}
+
+	return ChatResult{Answer: answer, EmptyAnswer: emptyAnswer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, Thinking: recorder.blocks, TokenUsage: tokenUsage}, nil
 }
 
 // Preflight reports, without any network call to the GPU host or the chat

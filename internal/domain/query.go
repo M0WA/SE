@@ -9,6 +9,10 @@ import (
 // token (`-"exact phrase"`), instead of splitting it in two.
 var queryTokenRe = regexp.MustCompile(`[+-]?"[^"]*"|\S+`)
 
+// quoteReplacer turns typographic quotes (iOS/macOS smart quotes, German
+// and French quotation marks) into the ASCII quote the phrase syntax needs.
+var quoteReplacer = strings.NewReplacer("\u201c", `"`, "\u201d", `"`, "\u201e", `"`, "\u201f", `"`, "\u00ab", `"`, "\u00bb", `"`)
+
 // sitePrefix is the "site:" operator prefix, matched case-insensitively
 // (e.g. "Site:Example.com" is equivalent to "site:example.com").
 const sitePrefix = "site:"
@@ -34,8 +38,16 @@ type ParsedQuery struct {
 
 // ParseQuery splits a raw query string into its structural pieces. Must run
 // before Tokenize, which would strip the +/-/"/site: syntax this depends on.
+//
+// The query is first run through NormalizeText (NFKC + lowercase), so
+// fullwidth operators (＋ － ＂), the ideographic space and compatibility
+// characters behave like their ASCII forms, and typographic quotes open and
+// close phrases. Phrases are normalized the same way document text is in
+// MatchesTokens, so a phrase matches literally -- which is also what makes
+// a spaceless CJK phrase work.
 func ParseQuery(raw string) ParsedQuery {
 	var parsed ParsedQuery
+	raw = quoteReplacer.Replace(NormalizeText(raw))
 	for _, tok := range queryTokenRe.FindAllString(raw, -1) {
 		var sign byte
 		body := tok
@@ -45,7 +57,7 @@ func ParseQuery(raw string) ParsedQuery {
 		}
 		switch {
 		case len(body) >= 2 && strings.HasPrefix(body, `"`) && strings.HasSuffix(body, `"`):
-			phrase := strings.ToLower(strings.TrimSpace(body[1 : len(body)-1]))
+			phrase := strings.TrimSpace(body[1 : len(body)-1])
 			if phrase != "" {
 				if sign == '-' {
 					parsed.ExcludedPhrases = append(parsed.ExcludedPhrases, phrase)
@@ -146,7 +158,8 @@ func (q ParsedQuery) Matches(title, text string) bool {
 
 // MatchesTokens is Matches' counterpart for a caller that already
 // tokenized title+text; pass nil tokens for a phrase-only query. Phrase
-// checks are a literal, case-insensitive substring match.
+// checks are a literal substring match on NormalizeText'd text (so
+// case-insensitive, and equal under NFKC).
 func (q ParsedQuery) MatchesTokens(tokens map[string]bool, title, text string) bool {
 	if !q.HasConstraints() {
 		return true
@@ -173,7 +186,7 @@ func (q ParsedQuery) MatchesTokens(tokens map[string]bool, title, text string) b
 	}
 
 	if len(q.Phrases) > 0 || len(q.ExcludedPhrases) > 0 {
-		haystack := strings.ToLower(title + " " + text)
+		haystack := NormalizeText(title + " " + text)
 		for _, phrase := range q.Phrases {
 			if !strings.Contains(haystack, phrase) {
 				return false

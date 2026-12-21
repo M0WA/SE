@@ -228,6 +228,28 @@ type EmbeddingRepository interface {
 	UpdateEmbedding(ctx context.Context, id string, embeddings map[string][]float32) error
 }
 
+// SearchIndexRepository is the narrow slice of *sqlrepo.Repository the admin
+// "Rebuild search index" job needs: find documents indexed by an older
+// tokenizer, rebuild one document's postings, and overwrite its local hash
+// embedding.
+type SearchIndexRepository interface {
+	// DocumentIDsNeedingReindex lists up to limit IDs that sort after
+	// afterID and have tokenizer_version < version, in id order (keyset
+	// paging -- never the whole corpus at once).
+	DocumentIDsNeedingReindex(ctx context.Context, afterID string, version, limit int) ([]string, error)
+	// CountDocumentsBelowTokenizerVersion counts documents indexed by a
+	// tokenizer older than version.
+	CountDocumentsBelowTokenizerVersion(ctx context.Context, version int) (int, error)
+	// ReindexDocument rebuilds one document's postings and doc_length with
+	// the current tokenizer in one transaction. found is false when the
+	// document no longer exists; skipped is true when it is already at
+	// version or newer. The returned Document carries ID/URL/Title/Text.
+	ReindexDocument(ctx context.Context, id string, titleWeight, version int) (doc domain.Document, skipped, found bool, err error)
+	// UpdateEmbedding overwrites one document's embedding for every
+	// provider in embeddings -- see EmbeddingRepository.
+	UpdateEmbedding(ctx context.Context, id string, embeddings map[string][]float32) error
+}
+
 // SessionStore backs the admin/search login system's session tokens, via a
 // shared "sessions" table so a login on one process is recognized by every
 // process serving the site. A session carries a role (RoleAdmin/RoleUser)
@@ -330,9 +352,12 @@ type AdminRepository interface {
 	// stays accurate over time.
 	ListDocumentAliasGroups(ctx context.Context, limit, offset int) (groups []domain.DocumentAliasGroup, total int, err error)
 	// ClearContent permanently deletes every crawled document (cascading to
-	// postings/links/versions/embeddings), every document_aliases row, and
-	// every crawl_jobs row -- everything the "Clear content" button offers,
-	// leaving every settings table untouched.
+	// postings/links/versions/embeddings), every document_aliases row, the
+	// per-page crawl logs (crawl_job_pages), finished document-upload jobs,
+	// and the runtime-status settings that describe that content
+	// (pagerank/embedding-recompute/content-dedup/search-reindex status) --
+	// everything the "Clear content" button offers. Crawl jobs themselves,
+	// queued/running upload jobs, schedules and every configuration row stay.
 	ClearContent(ctx context.Context) error
 	// ClearSettings permanently deletes every row of every settings table --
 	// crawled content is untouched. Deliberately does NOT reset any
@@ -526,6 +551,13 @@ const (
 	// SettingsKeyContentDedupStatus holds a domain.ContentDedupStatus, same
 	// runtime-status pattern as SettingsKeyPageRankStatus.
 	SettingsKeyContentDedupStatus = "content_dedup_status"
+	// SettingsKeySearchReindexStatus holds a domain.SearchReindexStatus,
+	// same runtime-status pattern as SettingsKeyPageRankStatus.
+	SettingsKeySearchReindexStatus = "search_reindex_status"
+	// SettingsKeySearchReindexCancel holds "true" while an admin has asked
+	// the running search index rebuild to stop; the worker checks it at
+	// every batch boundary and clears it.
+	SettingsKeySearchReindexCancel = "search_reindex_cancel"
 )
 
 // SettingsStore persists the admin-configurable tuning/operational/ranking

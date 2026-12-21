@@ -1,5 +1,7 @@
 package domain
 
+import "unicode/utf8"
+
 // levenshtein computes the classic edit distance between a and b. Pure,
 // no external dependency -- brute-force Wagner-Fischer DP is fast enough
 // at the vocabulary sizes this runs against (see NearestTerm).
@@ -49,6 +51,7 @@ func NearestTerm(target string, vocabulary []TermStat, maxDistance int) (term st
 	if maxDistance <= 0 {
 		return "", 0, false
 	}
+	targetLen := utf8.RuneCountInString(target)
 	bestDist := maxDistance + 1
 	var best TermStat
 	for _, v := range vocabulary {
@@ -56,8 +59,11 @@ func NearestTerm(target string, vocabulary []TermStat, maxDistance int) (term st
 			continue
 		}
 		// Length difference is a cheap lower bound -- skip the full DP
-		// when it alone already rules the term out.
-		if lenDiff := len(v.Term) - len(target); lenDiff > maxDistance || -lenDiff > maxDistance {
+		// when it alone already rules the term out. Measured in
+		// characters, matching levenshtein's own unit: a byte count would
+		// wrongly skip e.g. Cyrillic "приве" vs "привет" (2 bytes apart,
+		// 1 edit).
+		if lenDiff := utf8.RuneCountInString(v.Term) - targetLen; lenDiff > maxDistance || -lenDiff > maxDistance {
 			continue
 		}
 		d := levenshtein(target, v.Term)

@@ -23,10 +23,10 @@ func hashSessionToken(token string) string {
 // deletes expired sessions first, so the table doesn't grow unbounded.
 func (r *Repository) CreateSession(ctx context.Context, token string, expiresAt time.Time, role, userID string) error {
 	now := time.Now().UTC().Format(crawledAtLayout)
-	if _, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM sessions WHERE expires_at < %s`, 1), now); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < ?`, now); err != nil {
 		return fmt.Errorf("pruning expired sessions: %w", err)
 	}
-	insert := r.ph(`INSERT INTO sessions (token, expires_at, role, user_id) VALUES (%s, %s, %s, %s)`, 1, 2, 3, 4)
+	insert := `INSERT INTO sessions (token, expires_at, role, user_id) VALUES (?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insert, hashSessionToken(token), expiresAt.UTC().Format(crawledAtLayout), role, userID); err != nil {
 		return fmt.Errorf("creating session: %w", err)
 	}
@@ -39,7 +39,7 @@ func (r *Repository) CreateSession(ctx context.Context, token string, expiresAt 
 func (r *Repository) ValidSession(ctx context.Context, token string) (bool, string, string, error) {
 	hashed := hashSessionToken(token)
 	var expiresAtStr, role, userID string
-	err := r.db.QueryRowContext(ctx, r.ph(`SELECT expires_at, role, user_id FROM sessions WHERE token = %s`, 1), hashed).Scan(&expiresAtStr, &role, &userID)
+	err := r.db.QueryRowContext(ctx, `SELECT expires_at, role, user_id FROM sessions WHERE token = ?`, hashed).Scan(&expiresAtStr, &role, &userID)
 	if err == sql.ErrNoRows {
 		return false, "", "", nil
 	}
@@ -51,7 +51,7 @@ func (r *Repository) ValidSession(ctx context.Context, token string) (bool, stri
 		return false, "", "", nil
 	}
 	if time.Now().After(expiresAt) {
-		if _, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM sessions WHERE token = %s`, 1), hashed); err != nil {
+		if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, hashed); err != nil {
 			return false, "", "", fmt.Errorf("deleting expired session: %w", err)
 		}
 		return false, "", "", nil
@@ -63,7 +63,7 @@ func (r *Repository) ValidSession(ctx context.Context, token string) (bool, stri
 // Deleting a nonexistent token isn't an error -- signing out twice, or of
 // an already-expired session, is normal, not a fault.
 func (r *Repository) RevokeSession(ctx context.Context, token string) error {
-	if _, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM sessions WHERE token = %s`, 1), hashSessionToken(token)); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE token = ?`, hashSessionToken(token)); err != nil {
 		return fmt.Errorf("revoking session: %w", err)
 	}
 	return nil

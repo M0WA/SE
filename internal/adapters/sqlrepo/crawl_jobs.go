@@ -26,8 +26,7 @@ func (r *Repository) Create(ctx context.Context, req domain.CrawlJobRequest) (do
 		ID: domain.NewCrawlJobID(), Request: req, Status: domain.CrawlJobQueued,
 		CreatedAt: time.Now().UTC(),
 	}
-	insertSQL := r.ph(`INSERT INTO crawl_jobs (`+crawlJobColumns+`) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`,
-		1, 2, 3, 4, 5, 6, 7, 8)
+	insertSQL := `INSERT INTO crawl_jobs (` + crawlJobColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = r.db.ExecContext(ctx, insertSQL,
 		job.ID, string(reqJSON), string(job.Status), job.PagesCrawled, job.Error,
 		job.CreatedAt.Format(crawledAtLayout), nil, nil,
@@ -39,7 +38,7 @@ func (r *Repository) Create(ctx context.Context, req domain.CrawlJobRequest) (do
 }
 
 func (r *Repository) MarkRunning(ctx context.Context, id string) error {
-	updateSQL := r.ph(`UPDATE crawl_jobs SET status = %s, started_at = %s WHERE id = %s`, 1, 2, 3)
+	updateSQL := `UPDATE crawl_jobs SET status = ?, started_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.CrawlJobRunning), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking crawl job %s running: %w", id, err)
@@ -58,11 +57,10 @@ func (r *Repository) AppendPage(ctx context.Context, id string, ev domain.CrawlP
 	}
 	defer tx.Rollback()
 
-	insertSQL := r.ph(`INSERT INTO crawl_job_pages
+	insertSQL := `INSERT INTO crawl_job_pages
 	                    (job_id, url, status, title, error, doc_length, links_found, duration_ms, fetched_at)
-	                    SELECT %s, %s, %s, %s, %s, %s, %s, %s, %s
-	                    WHERE EXISTS (SELECT 1 FROM crawl_jobs WHERE id = %s)`,
-		1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+	                    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+	                    WHERE EXISTS (SELECT 1 FROM crawl_jobs WHERE id = ?)`
 	res, err := tx.ExecContext(ctx, insertSQL,
 		id, ev.URL, string(ev.Status), ev.Title, ev.Error, ev.DocLength, ev.LinksFound, ev.DurationMs,
 		ev.FetchedAt.UTC().Format(crawledAtLayout), id,
@@ -74,7 +72,7 @@ func (r *Repository) AppendPage(ctx context.Context, id string, ev domain.CrawlP
 		return tx.Commit() // job doesn't exist (evicted/never created) -- no-op, not an error
 	}
 	if ev.Status == domain.CrawlPageIndexed {
-		incSQL := r.ph(`UPDATE crawl_jobs SET pages_crawled = pages_crawled + 1 WHERE id = %s`, 1)
+		incSQL := `UPDATE crawl_jobs SET pages_crawled = pages_crawled + 1 WHERE id = ?`
 		if _, err := tx.ExecContext(ctx, incSQL, id); err != nil {
 			return fmt.Errorf("incrementing pages_crawled: %w", err)
 		}
@@ -83,7 +81,7 @@ func (r *Repository) AppendPage(ctx context.Context, id string, ev domain.CrawlP
 }
 
 func (r *Repository) MarkDone(ctx context.Context, id string) error {
-	updateSQL := r.ph(`UPDATE crawl_jobs SET status = %s, finished_at = %s WHERE id = %s`, 1, 2, 3)
+	updateSQL := `UPDATE crawl_jobs SET status = ?, finished_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.CrawlJobDone), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking crawl job %s done: %w", id, err)
@@ -92,7 +90,7 @@ func (r *Repository) MarkDone(ctx context.Context, id string) error {
 }
 
 func (r *Repository) MarkFailed(ctx context.Context, id string, failErr error) error {
-	updateSQL := r.ph(`UPDATE crawl_jobs SET status = %s, error = %s, finished_at = %s WHERE id = %s`, 1, 2, 3, 4)
+	updateSQL := `UPDATE crawl_jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.CrawlJobFailed), failErr.Error(), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking crawl job %s failed: %w", id, err)
@@ -101,7 +99,7 @@ func (r *Repository) MarkFailed(ctx context.Context, id string, failErr error) e
 }
 
 func (r *Repository) MarkCancelled(ctx context.Context, id string) error {
-	updateSQL := r.ph(`UPDATE crawl_jobs SET status = %s, finished_at = %s WHERE id = %s`, 1, 2, 3)
+	updateSQL := `UPDATE crawl_jobs SET status = ?, finished_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.CrawlJobCancelled), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking crawl job %s cancelled: %w", id, err)
@@ -113,7 +111,7 @@ func (r *Repository) MarkCancelled(ctx context.Context, id string) error {
 // auto-increment order). Returns domain.ErrCrawlJobNotFound if no job with
 // this ID exists.
 func (r *Repository) Get(ctx context.Context, id string) (domain.CrawlJob, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+crawlJobColumns+` FROM crawl_jobs WHERE id = %s`, 1), id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+crawlJobColumns+` FROM crawl_jobs WHERE id = ?`, id)
 	job, err := scanCrawlJob(row)
 	if err == sql.ErrNoRows {
 		return domain.CrawlJob{}, domain.ErrCrawlJobNotFound
@@ -122,9 +120,8 @@ func (r *Repository) Get(ctx context.Context, id string) (domain.CrawlJob, error
 		return domain.CrawlJob{}, fmt.Errorf("querying crawl job: %w", err)
 	}
 
-	rows, err := r.db.QueryContext(ctx, r.ph(
-		`SELECT url, status, title, error, doc_length, links_found, duration_ms, fetched_at
-		 FROM crawl_job_pages WHERE job_id = %s ORDER BY id ASC`, 1), id)
+	rows, err := r.db.QueryContext(ctx, `SELECT url, status, title, error, doc_length, links_found, duration_ms, fetched_at
+		 FROM crawl_job_pages WHERE job_id = ? ORDER BY id ASC`, id)
 	if err != nil {
 		return domain.CrawlJob{}, fmt.Errorf("querying crawl job pages: %w", err)
 	}
@@ -171,7 +168,7 @@ func (r *Repository) List(ctx context.Context) ([]domain.CrawlJobSummary, error)
 // crawl of the same seed before starting a new one (see
 // restapi.Handler.TriggerScheduledCrawl).
 func (r *Repository) ListActive(ctx context.Context) ([]domain.CrawlJobSummary, error) {
-	query := r.ph(`SELECT `+crawlJobColumns+` FROM crawl_jobs WHERE status = %s OR status = %s ORDER BY created_at DESC`, 1, 2)
+	query := `SELECT ` + crawlJobColumns + ` FROM crawl_jobs WHERE status = ? OR status = ? ORDER BY created_at DESC`
 	rows, err := r.db.QueryContext(ctx, query, string(domain.CrawlJobQueued), string(domain.CrawlJobRunning))
 	if err != nil {
 		return nil, fmt.Errorf("querying active crawl jobs: %w", err)
@@ -201,11 +198,11 @@ func (r *Repository) PruneCrawlJobs(ctx context.Context, maxRetained int) error 
 	if maxRetained <= 0 {
 		return nil
 	}
-	deleteSQL := r.ph(`DELETE FROM crawl_jobs WHERE id NOT IN (
+	deleteSQL := `DELETE FROM crawl_jobs WHERE id NOT IN (
 	                      SELECT id FROM (
-	                        SELECT id FROM crawl_jobs ORDER BY created_at DESC LIMIT %s
+	                        SELECT id FROM crawl_jobs ORDER BY created_at DESC LIMIT ?
 	                      ) AS keep
-	                    )`, 1)
+	                    )`
 	if _, err := r.db.ExecContext(ctx, deleteSQL, maxRetained); err != nil {
 		return fmt.Errorf("pruning crawl jobs: %w", err)
 	}
@@ -217,7 +214,7 @@ func (r *Repository) PruneCrawlJobs(ctx context.Context, maxRetained int) error 
 // Jobs page's "Clear ended jobs" button. Unlike PruneCrawlJobs, it always
 // leaves queued/running jobs alone regardless of count.
 func (r *Repository) DeleteEndedCrawlJobs(ctx context.Context) (int, error) {
-	deleteSQL := r.ph(`DELETE FROM crawl_jobs WHERE status IN (%s, %s, %s)`, 1, 2, 3)
+	deleteSQL := `DELETE FROM crawl_jobs WHERE status IN (?, ?, ?)`
 	res, err := r.db.ExecContext(ctx, deleteSQL,
 		string(domain.CrawlJobDone), string(domain.CrawlJobFailed), string(domain.CrawlJobCancelled))
 	if err != nil {

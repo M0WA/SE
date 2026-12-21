@@ -271,6 +271,7 @@ const ADMIN_NAV_GROUPS = [
     items: [
       { label: 'Crawler', href: '/admin/crawl' },
       { label: 'Jobs', href: '/admin/jobs' },
+      { label: 'Search index', href: '/admin/search-index' },
     ],
   },
   {

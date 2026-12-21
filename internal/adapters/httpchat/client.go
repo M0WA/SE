@@ -191,15 +191,41 @@ type chatCompletionRequest struct {
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
+// wireResponseMessage is an upstream assistant message including the
+// reasoning fields. It is deliberately separate from wireChatMessage, which
+// is also used for outgoing messages: reasoning is read from a response but
+// never written into a request. vLLM names the field "reasoning" since the
+// rename from "reasoning_content" (older vLLM, llama.cpp --jinja); accept
+// both, preferring reasoning_content when both are non-empty.
+type wireResponseMessage struct {
+	wireChatMessage
+	// Typed any, not string: a server that sends a non-string value (an
+	// object or array) must not fail the whole completion over a
+	// display-only field; anything but a string is simply ignored.
+	ReasoningContent any `json:"reasoning_content"`
+	Reasoning        any `json:"reasoning"`
+}
+
+func (w wireResponseMessage) toDomain() domain.ChatMessage {
+	m := fromWireMessage(w.wireChatMessage)
+	reasoning, _ := w.ReasoningContent.(string)
+	if reasoning == "" {
+		reasoning, _ = w.Reasoning.(string)
+	}
+	m.Reasoning = domain.TruncateWithNote(reasoning, domain.MaxReasoningBytes)
+	return m
+}
+
 type chatCompletionResponse struct {
 	Choices []struct {
-		Message wireChatMessage `json:"message"`
+		Message wireResponseMessage `json:"message"`
 	} `json:"choices"`
 }
 
 // Complete POSTs to {BaseURL}/chat/completions, parses an
 // OpenAI-compatible response, and returns the first choice's message
-// (content and/or tool_calls). A non-2xx status or empty choices is an error.
+// (content and/or tool_calls, plus the split-out reasoning text when the
+// server returns one). A non-2xx status or empty choices is an error.
 func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, completionTimeout(endpoint))
 	defer cancel()
@@ -259,7 +285,7 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 	if len(parsed.Choices) == 0 {
 		return domain.ChatMessage{}, fmt.Errorf("httpchat: chat completions endpoint returned no choices")
 	}
-	return fromWireMessage(parsed.Choices[0].Message), nil
+	return parsed.Choices[0].Message.toDomain(), nil
 }
 
 type modelInfo struct {

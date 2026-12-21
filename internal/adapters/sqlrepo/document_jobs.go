@@ -28,8 +28,7 @@ func (r *Repository) CreateDocumentJob(ctx context.Context, filename, contentTyp
 		Source: source, IndexVocabulary: indexVocabulary, Status: domain.DocumentJobQueued,
 		CreatedAt: time.Now().UTC(),
 	}
-	insertSQL := r.ph(`INSERT INTO document_jobs (`+documentJobColumns+`, data) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)`,
-		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)
+	insertSQL := `INSERT INTO document_jobs (` + documentJobColumns + `, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err := r.db.ExecContext(ctx, insertSQL,
 		job.ID, job.Filename, job.ContentType, job.Size, string(job.Source), job.IndexVocabulary,
 		string(job.Status), job.Error, job.DocID, job.CreatedAt.Format(crawledAtLayout), nil, nil, []byte{},
@@ -41,7 +40,7 @@ func (r *Repository) CreateDocumentJob(ctx context.Context, filename, contentTyp
 }
 
 func (r *Repository) MarkDocumentJobRunning(ctx context.Context, id string) error {
-	updateSQL := r.ph(`UPDATE document_jobs SET status = %s, started_at = %s WHERE id = %s`, 1, 2, 3)
+	updateSQL := `UPDATE document_jobs SET status = ?, started_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.DocumentJobRunning), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking document job %s running: %w", id, err)
@@ -50,7 +49,7 @@ func (r *Repository) MarkDocumentJobRunning(ctx context.Context, id string) erro
 }
 
 func (r *Repository) MarkDocumentJobDone(ctx context.Context, id, docID string, size int64) error {
-	updateSQL := r.ph(`UPDATE document_jobs SET status = %s, doc_id = %s, size = %s, finished_at = %s WHERE id = %s`, 1, 2, 3, 4, 5)
+	updateSQL := `UPDATE document_jobs SET status = ?, doc_id = ?, size = ?, finished_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.DocumentJobDone), docID, size, time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking document job %s done: %w", id, err)
@@ -59,7 +58,7 @@ func (r *Repository) MarkDocumentJobDone(ctx context.Context, id, docID string, 
 }
 
 func (r *Repository) MarkDocumentJobFailed(ctx context.Context, id string, failErr error) error {
-	updateSQL := r.ph(`UPDATE document_jobs SET status = %s, error = %s, finished_at = %s WHERE id = %s`, 1, 2, 3, 4)
+	updateSQL := `UPDATE document_jobs SET status = ?, error = ?, finished_at = ? WHERE id = ?`
 	_, err := r.db.ExecContext(ctx, updateSQL, string(domain.DocumentJobFailed), failErr.Error(), time.Now().UTC().Format(crawledAtLayout), id)
 	if err != nil {
 		return fmt.Errorf("marking document job %s failed: %w", id, err)
@@ -70,7 +69,7 @@ func (r *Repository) MarkDocumentJobFailed(ctx context.Context, id string, failE
 // GetDocumentJob returns domain.ErrDocumentJobNotFound if no job with this
 // ID exists.
 func (r *Repository) GetDocumentJob(ctx context.Context, id string) (domain.DocumentJob, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+documentJobColumns+` FROM document_jobs WHERE id = %s`, 1), id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+documentJobColumns+` FROM document_jobs WHERE id = ?`, id)
 	job, err := scanDocumentJob(row)
 	if err == sql.ErrNoRows {
 		return domain.DocumentJob{}, domain.ErrDocumentJobNotFound
@@ -117,7 +116,7 @@ func (r *Repository) DeleteDocumentJob(ctx context.Context, id string) error {
 			return fmt.Errorf("deleting document job %s's indexed document: %w", id, err)
 		}
 	}
-	if _, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM document_jobs WHERE id = %s`, 1), id); err != nil {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM document_jobs WHERE id = ?`, id); err != nil {
 		return fmt.Errorf("deleting document job %s: %w", id, err)
 	}
 	return nil

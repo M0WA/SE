@@ -25,6 +25,8 @@ type agentRunCompleter struct {
 	mu        sync.Mutex
 	answer    string
 	responses []domain.ChatMessage
+	// reasoning, when set, is returned as the plain answer's thinking text.
+	reasoning string
 	err       error
 	// block, when non-nil, holds every call until closed or ctx is done.
 	block chan struct{}
@@ -69,7 +71,7 @@ func (c *agentRunCompleter) Complete(ctx context.Context, ep domain.ChatEndpoint
 		}
 		return c.responses[idx], nil
 	}
-	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: c.answer}, nil
+	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: c.answer, Reasoning: c.reasoning}, nil
 }
 
 func (c *agentRunCompleter) callCount() int {
@@ -616,5 +618,19 @@ func TestAgentRun_SlotReleasedBeforeResponseWritten(t *testing.T) {
 				t.Errorf("slot leaked after the handler returned: active=%d", got)
 			}
 		})
+	}
+}
+
+// TestAgentRun_ResponseNeverCarriesSubAgentThinking: the parent agent gets
+// the sub-run's answer text only, never its reasoning.
+func TestAgentRun_ResponseNeverCarriesSubAgentThinking(t *testing.T) {
+	f := newAgentRunFixture(t)
+	f.completer.reasoning = "SUB-PRIVATE-THOUGHT"
+	rec := postAgentRun(f.h, f.token(), map[string]string{"task": "summarize X"})
+	if answer, _, _ := decodeAgentRun(t, rec); answer != "sub answer" {
+		t.Errorf("answer = %q", answer)
+	}
+	if body := rec.Body.String(); strings.Contains(body, "PRIVATE") || strings.Contains(body, "thinking") || strings.Contains(body, "reasoning") {
+		t.Errorf("agent run response leaks thinking: %s", body)
 	}
 }

@@ -13,9 +13,9 @@ import (
 // CrawlJobOutcomes reports how many crawl jobs created at or after since
 // finished in each terminal status -- see domain.CrawlJobOutcomeCount.
 func (r *Repository) CrawlJobOutcomes(ctx context.Context, since time.Time) ([]domain.CrawlJobOutcomeCount, error) {
-	query := r.ph(`SELECT status, COUNT(*) AS cnt FROM crawl_jobs
-	               WHERE created_at >= %s AND status IN ('done', 'failed', 'cancelled')
-	               GROUP BY status ORDER BY status ASC`, 1)
+	query := `SELECT status, COUNT(*) AS cnt FROM crawl_jobs
+	               WHERE created_at >= ? AND status IN ('done', 'failed', 'cancelled')
+	               GROUP BY status ORDER BY status ASC`
 	rows, err := r.db.QueryContext(ctx, query, since.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying crawl job outcomes: %w", err)
@@ -45,9 +45,9 @@ func dayExpr(column string) string {
 // crawl_job_pages rows landed in each fetch outcome.
 func (r *Repository) DailyFetchOutcomes(ctx context.Context, since time.Time) ([]domain.DailyFetchOutcome, error) {
 	day := dayExpr("fetched_at")
-	query := r.ph(`SELECT `+day+` AS day, status, COUNT(*) AS cnt FROM crawl_job_pages
-	               WHERE fetched_at >= %s
-	               GROUP BY `+day+`, status ORDER BY `+day+` ASC, status ASC`, 1)
+	query := `SELECT ` + day + ` AS day, status, COUNT(*) AS cnt FROM crawl_job_pages
+	               WHERE fetched_at >= ?
+	               GROUP BY ` + day + `, status ORDER BY ` + day + ` ASC, status ASC`
 	rows, err := r.db.QueryContext(ctx, query, since.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying daily fetch outcomes: %w", err)
@@ -70,9 +70,9 @@ func (r *Repository) DailyFetchOutcomes(ctx context.Context, since time.Time) ([
 // each day at or after since.
 func (r *Repository) DocumentsIndexedByDay(ctx context.Context, since time.Time) ([]domain.DailyCount, error) {
 	day := dayExpr("crawled_at")
-	query := r.ph(`SELECT `+day+` AS day, COUNT(*) AS cnt FROM documents
-	               WHERE crawled_at >= %s
-	               GROUP BY `+day+` ORDER BY `+day+` ASC`, 1)
+	query := `SELECT ` + day + ` AS day, COUNT(*) AS cnt FROM documents
+	               WHERE crawled_at >= ?
+	               GROUP BY ` + day + ` ORDER BY ` + day + ` ASC`
 	rows, err := r.db.QueryContext(ctx, query, since.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying documents indexed by day: %w", err)
@@ -96,9 +96,9 @@ func (r *Repository) DocumentsIndexedByDay(ctx context.Context, since time.Time)
 // null-producing group.
 func (r *Repository) DailyFetchDuration(ctx context.Context, since time.Time) ([]domain.DailyAvgDuration, error) {
 	day := dayExpr("fetched_at")
-	query := r.ph(`SELECT `+day+` AS day, AVG(duration_ms) AS avg_ms FROM crawl_job_pages
-	               WHERE fetched_at >= %s
-	               GROUP BY `+day+` ORDER BY `+day+` ASC`, 1)
+	query := `SELECT ` + day + ` AS day, AVG(duration_ms) AS avg_ms FROM crawl_job_pages
+	               WHERE fetched_at >= ?
+	               GROUP BY ` + day + ` ORDER BY ` + day + ` ASC`
 	rows, err := r.db.QueryContext(ctx, query, since.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying daily fetch duration: %w", err)
@@ -160,23 +160,19 @@ func (r *Repository) PageRankHistogram(ctx context.Context) ([]domain.PageRankBu
 
 	var caseExprs []string
 	var args []interface{}
-	pos := 1
 	for i := 0; i < numBuckets; i++ {
 		lo, hi := edges[i], edges[i+1]
 		// The last bucket's upper bound is inclusive (<=) so the corpus
 		// max lands somewhere, not excluded by the otherwise half-open
 		// [lo, hi) range.
-		cmp := "<"
+		bucketExpr := "SUM(CASE WHEN pagerank >= ? AND pagerank < ? THEN 1 ELSE 0 END)"
 		if i == numBuckets-1 {
-			cmp = "<="
+			bucketExpr = "SUM(CASE WHEN pagerank >= ? AND pagerank <= ? THEN 1 ELSE 0 END)"
 		}
-		caseExprs = append(caseExprs, fmt.Sprintf(
-			"SUM(CASE WHEN pagerank >= %s AND pagerank %s %s THEN 1 ELSE 0 END)",
-			r.dialect.Placeholder(pos), cmp, r.dialect.Placeholder(pos+1)))
+		caseExprs = append(caseExprs, bucketExpr)
 		args = append(args, lo, hi)
-		pos += 2
 	}
-	caseExprs = append(caseExprs, fmt.Sprintf("SUM(CASE WHEN pagerank <= %s THEN 1 ELSE 0 END)", r.dialect.Placeholder(pos)))
+	caseExprs = append(caseExprs, "SUM(CASE WHEN pagerank <= ? THEN 1 ELSE 0 END)")
 	args = append(args, domain.PageRankOrphanThreshold)
 
 	query := "SELECT " + strings.Join(caseExprs, ", ") + " FROM documents"

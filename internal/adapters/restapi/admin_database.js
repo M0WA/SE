@@ -43,7 +43,7 @@
   // clearContent/clearSettings share admin_domain.js's confirm-disable-reload shape -- both are
   // immediate/permanent, so a plain window.confirm() gate matches every other destructive action here.
   async function clearContent() {
-    if (!window.confirm('Permanently delete every crawled document and crawl job? This cannot be undone.')) return;
+    if (!window.confirm('Permanently delete every crawled document and everything derived from it? Crawl jobs and schedules stay. This cannot be undone.')) return;
     clearContentBtn.disabled = true;
     clearContentStatusEl.textContent = 'Clearing…';
     try {

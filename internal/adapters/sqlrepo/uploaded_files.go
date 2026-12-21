@@ -18,7 +18,7 @@ const uploadedFileColumns = "id, user_id, chat_id, filename, content_type, size,
 // metadata only (no data column), so listing stays cheap regardless of
 // file size.
 func (r *Repository) ListFiles(ctx context.Context, ownerUserID string) ([]domain.UploadedFile, error) {
-	query := r.ph(`SELECT `+uploadedFileColumns+` FROM uploaded_files WHERE user_id = %s ORDER BY created_at DESC`, 1)
+	query := `SELECT ` + uploadedFileColumns + ` FROM uploaded_files WHERE user_id = ? ORDER BY created_at DESC`
 	rows, err := r.db.QueryContext(ctx, query, ownerUserID)
 	if err != nil {
 		return nil, fmt.Errorf("querying uploaded files: %w", err)
@@ -39,7 +39,7 @@ func (r *Repository) ListFiles(ctx context.Context, ownerUserID string) ([]domai
 // ListFilesForChat is ListFiles narrowed to one chat -- see
 // ports.FileStore.ListFilesForChat's own doc comment.
 func (r *Repository) ListFilesForChat(ctx context.Context, ownerUserID, chatID string) ([]domain.UploadedFile, error) {
-	query := r.ph(`SELECT `+uploadedFileColumns+` FROM uploaded_files WHERE user_id = %s AND chat_id = %s ORDER BY created_at DESC`, 1, 2)
+	query := `SELECT ` + uploadedFileColumns + ` FROM uploaded_files WHERE user_id = ? AND chat_id = ? ORDER BY created_at DESC`
 	rows, err := r.db.QueryContext(ctx, query, ownerUserID, chatID)
 	if err != nil {
 		return nil, fmt.Errorf("querying uploaded files for chat: %w", err)
@@ -64,7 +64,7 @@ func (r *Repository) SaveFile(ctx context.Context, ownerUserID, chatID, filename
 		ID: randomFileID(), OwnerUserID: ownerUserID, ChatID: chatID, Filename: filename,
 		ContentType: contentType, Size: int64(len(data)), CreatedAt: time.Now(),
 	}
-	insertSQL := r.ph(`INSERT INTO uploaded_files (id, user_id, chat_id, filename, content_type, size, data, created_at) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7, 8)
+	insertSQL := `INSERT INTO uploaded_files (id, user_id, chat_id, filename, content_type, size, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, f.ID, f.OwnerUserID, nullableString(f.ChatID), f.Filename, f.ContentType, f.Size, data, f.CreatedAt.UTC().Format(crawledAtLayout)); err != nil {
 		return domain.UploadedFile{}, fmt.Errorf("saving uploaded file: %w", err)
 	}
@@ -75,7 +75,7 @@ func (r *Repository) SaveFile(ctx context.Context, ownerUserID, chatID, filename
 // exists -- scoping by owner, not just id, keeps one user from downloading
 // another's file even if they guessed its ID.
 func (r *Repository) GetFile(ctx context.Context, ownerUserID, id string) (domain.UploadedFile, []byte, error) {
-	query := r.ph(`SELECT `+uploadedFileColumns+`, data FROM uploaded_files WHERE user_id = %s AND id = %s`, 1, 2)
+	query := `SELECT ` + uploadedFileColumns + `, data FROM uploaded_files WHERE user_id = ? AND id = ?`
 	row := r.db.QueryRowContext(ctx, query, ownerUserID, id)
 	var f domain.UploadedFile
 	var chatID sql.NullString
@@ -96,7 +96,7 @@ func (r *Repository) GetFile(ctx context.Context, ownerUserID, id string) (domai
 // DeleteFile returns ports.ErrFileNotFound if no file with (ownerUserID,
 // id) exists.
 func (r *Repository) DeleteFile(ctx context.Context, ownerUserID, id string) error {
-	deleteSQL := r.ph(`DELETE FROM uploaded_files WHERE user_id = %s AND id = %s`, 1, 2)
+	deleteSQL := `DELETE FROM uploaded_files WHERE user_id = ? AND id = ?`
 	res, err := r.db.ExecContext(ctx, deleteSQL, ownerUserID, id)
 	if err != nil {
 		return fmt.Errorf("deleting uploaded file (%s): %w", id, err)

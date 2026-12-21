@@ -106,3 +106,21 @@ func TestBM25TermScores_SortedByDescendingScore(t *testing.T) {
 		t.Errorf("expected 'rare' (higher IDF) to lead, got %+v", breakdown)
 	}
 }
+
+// A stale (too small) corpus size must never produce a negative score.
+func TestBM25Score_StaleCorpusSizeDoesNotGoNegative(t *testing.T) {
+	for _, total := range []int{0, 1, 5} {
+		got := domain.BM25Score(domain.PostingStats{TermFreq: 1, DocLength: 10, DocFreq: 5, TotalDocs: total, AvgDocLen: 10}, 1.2, 0.75)
+		if got <= 0 || math.IsNaN(got) || math.IsInf(got, 0) {
+			t.Errorf("TotalDocs=%d < DocFreq=5: want a positive finite score, got %v", total, got)
+		}
+	}
+}
+
+// An unset average document length must not produce NaN/Inf.
+func TestBM25Score_ZeroAverageLengthIsFinite(t *testing.T) {
+	got := domain.BM25Score(domain.PostingStats{TermFreq: 2, DocLength: 10, DocFreq: 1, TotalDocs: 10, AvgDocLen: 0}, 1.2, 0.75)
+	if got <= 0 || math.IsNaN(got) || math.IsInf(got, 0) {
+		t.Errorf("want a positive finite score, got %v", got)
+	}
+}

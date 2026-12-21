@@ -56,7 +56,10 @@ admin activates each one as the instance's active chat model via
 reported per model (`[<model name>] <check>`), a model whose switch fails
 counts as one failed check and the run continues, and the originally active
 model is always restored and verified at the end, even after a failure.
-Model-independent checks (auth, admin CRUD, search, account) run once.
+Model-independent checks (auth, admin CRUD, search, account) run once. They include the
+search index checks: the `/admin/api/search-index` status contract and 401/403 rules, Chinese/Japanese/Korean/Thai/Russian
+documents uploaded, found by `/search` and deleted again, and a real "Rebuild search index" run
+that is always waited for or cancelled so it never stays running.
 `-all-models=false` runs everything once against whichever model is active and
 never switches; so does a deployment without GPU mode (logged, not a failure).
 `-include-slow` adds the slow sandbox checks (per model) and

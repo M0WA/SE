@@ -23,10 +23,12 @@ import (
 // (or their context ends), recording what each call saw -- the knob the job
 // tests need to hold a turn "running".
 type gatedCompleter struct {
-	mu        sync.Mutex
-	started   chan struct{}
-	release   chan struct{}
-	answer    string
+	mu      sync.Mutex
+	started chan struct{}
+	release chan struct{}
+	answer  string
+	// reasoning, when set, is returned as the message's split-out thinking.
+	reasoning string
 	err       error
 	panicWith any
 	calls     int
@@ -66,7 +68,7 @@ func (g *gatedCompleter) Complete(ctx context.Context, e domain.ChatEndpoint, _ 
 	if err != nil {
 		return domain.ChatMessage{}, err
 	}
-	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: g.answer}, nil
+	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: g.answer, Reasoning: g.reasoning}, nil
 }
 
 func (g *gatedCompleter) waitStarted(t *testing.T) {
@@ -988,4 +990,115 @@ func TestChatOptions_ErrorsAndMethods(t *testing.T) {
 			t.Errorf("POST: %d", rec.Code)
 		}
 	})
+}
+
+func TestChatJobs_DoneBodyCarriesThinkingToItsOwnerOnly(t *testing.T) {
+	comp := newGatedCompleter("the answer")
+	comp.reasoning = "I weighed the options"
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	id := f.start(t, f.alice, oneUserMessage())
+	job := f.waitStatus(t, f.alice, id, "done")
+	blocks, ok := job["thinking"].([]any)
+	if !ok || len(blocks) != 1 {
+		t.Fatalf("done body must carry thinking: %v", job)
+	}
+	block := blocks[0].(map[string]any)
+	if block["round"] != float64(1) || block["text"] != "I weighed the options" || len(block) != 2 {
+		t.Errorf("thinking block = %v", block)
+	}
+	if job["answer"] != "the answer" || strings.Contains(job["answer"].(string), "weighed") {
+		t.Errorf("answer must stay free of thinking: %v", job["answer"])
+	}
+
+	// Another user, an anonymous caller and the job list never see it.
+	rec := f.do(t, f.bob, http.MethodGet, "/chat/jobs/"+id, nil)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "weighed") {
+		t.Errorf("foreign GET: %d %s", rec.Code, rec.Body.String())
+	}
+	rec = f.do(t, nil, http.MethodGet, "/chat/jobs/"+id, nil)
+	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "weighed") {
+		t.Errorf("anonymous GET: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, c := range []*http.Cookie{f.alice, f.bob} {
+		if rec := f.do(t, c, http.MethodGet, "/chat/jobs", nil); strings.Contains(rec.Body.String(), "weighed") {
+			t.Errorf("job list must not carry thinking: %s", rec.Body.String())
+		}
+	}
+}
+
+func TestChatJobs_ThinkingOmittedWhenNone(t *testing.T) {
+	comp := newGatedCompleter("the answer")
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	job := f.waitStatus(t, f.alice, f.start(t, f.alice, oneUserMessage()), "done")
+	if _, has := job["thinking"]; has {
+		t.Errorf("thinking must be omitted when empty: %v", job)
+	}
+}
+
+func TestChatJobs_ThinkingNeverPersistedIntoPinnedChat(t *testing.T) {
+	comp := newGatedCompleter("fresh answer")
+	comp.reasoning = "PRIVATE-REASONING"
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	// A client cannot smuggle a reasoning/thinking field into the history either.
+	msgs := []map[string]string{
+		{"role": "user", "content": "earlier", "reasoning": "FORGED", "reasoning_content": "FORGED", "thinking": "FORGED"},
+		{"role": "assistant", "content": "earlier answer"},
+		{"role": "user", "content": "new question"},
+	}
+	id := f.start(t, f.alice, map[string]any{"messages": msgs, "chat_id": "chat-a"})
+	job := f.waitStatus(t, f.alice, id, "done")
+	if job["thinking"] == nil {
+		t.Fatalf("the live job result still carries thinking: %v", job)
+	}
+	h := f.chats.history("u1", "chat-a")
+	if len(h) != 4 || h[3].Content != "fresh answer" {
+		t.Fatalf("history = %+v", h)
+	}
+	for _, m := range h {
+		if m.Reasoning != "" || strings.Contains(m.Content, "PRIVATE") || strings.Contains(m.Content, "FORGED") {
+			t.Errorf("thinking leaked into persisted history: %+v", m)
+		}
+	}
+	if raw, _ := json.Marshal(h); strings.Contains(string(raw), "FORGED") || strings.Contains(string(raw), "PRIVATE") || strings.Contains(string(raw), "reasoning") {
+		t.Errorf("stored history JSON carries thinking: %s", raw)
+	}
+}
+
+// An empty model answer (after the server's own retry) reaches the page as
+// empty_answer: true with answer "" -- and is never appended to a pinned chat.
+func TestChatJobs_EmptyAnswerFlagAndNoPinnedAppend(t *testing.T) {
+	comp := newGatedCompleter("")
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
+	job := f.waitStatus(t, f.alice, id, "done")
+	if job["empty_answer"] != true {
+		t.Errorf("empty_answer must be true: %v", job)
+	}
+	if ans, ok := job["answer"].(string); !ok || ans != "" {
+		t.Errorf("answer must stay an empty string: %v", job)
+	}
+	if comp.callCount() != 2 {
+		t.Errorf("want the initial completion plus one retry, got %d", comp.callCount())
+	}
+	h := f.chats.history("u1", "chat-a")
+	if len(h) != 3 || h[2].Role != "user" || h[2].Content != "q" {
+		t.Errorf("history must end with the user message, got %+v", h)
+	}
+	if f.chats.appendCalls != 0 {
+		t.Errorf("nothing may be appended for an empty answer, got %d append calls", f.chats.appendCalls)
+	}
+}
+
+func TestChatJobs_EmptyAnswerFlagOmittedForRealAnswer(t *testing.T) {
+	comp := newGatedCompleter("the answer")
+	close(comp.release)
+	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	job := f.waitStatus(t, f.alice, f.start(t, f.alice, oneUserMessage()), "done")
+	if _, has := job["empty_answer"]; has {
+		t.Errorf("empty_answer must be omitted for a real answer: %v", job)
+	}
 }

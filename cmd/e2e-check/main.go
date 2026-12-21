@@ -176,6 +176,8 @@ func main() {
 		{"search: sort order", c.checkSearchSort},
 		{"security: wrong password rejected", c.checkWrongPasswordRejected(creds.AdminUser)},
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
+		{"security: unauthenticated request to the admin search-index endpoints rejected", c.checkUnauthenticatedSearchIndexRejected},
+		{"search: a query with no searchable terms is a 400 (single letter)", c.checkSearchNoSearchableTerms},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
 		{"security: /search/api/index needs the internal key, not a session", c.checkIndexRouteNeedsKey},
 	}
@@ -209,6 +211,9 @@ func main() {
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
 		{"admin: document upload indexes a text file, then cleans up", c.checkAdminDocumentUpload},
+		{"admin: search index status contract (exact keys, methods, idle cancel is 409)", c.checkAdminSearchIndexStatusContract},
+		{"search: Chinese, Japanese, Korean, Thai and Cyrillic text is found (uploaded, searched, removed)", c.checkSearchUnicodeScripts},
+		{"admin: search index rebuild starts, rejects a concurrent start, and never stays running", c.checkAdminSearchIndexRebuild},
 		{"admin: read configured upload size limits", c.checkReadUploadSizeLimits},
 		{"admin: document upload rejects an oversized file", c.checkAdminDocumentUploadRejectsOversized},
 	})
@@ -238,10 +243,12 @@ func main() {
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
 			{"security: user forbidden from the admin active-model endpoint", c.checkUserForbiddenFromActiveModel},
+			{"security: user forbidden from the admin search-index endpoints", c.checkUserForbiddenFromSearchIndex},
 			{"persistent chat: pin", c.checkChatPin},
 			{"persistent chat: rename", c.checkChatRename},
 			{"persistent chat: fork (independent copy)", c.checkChatFork},
 			{"persistent chat: thinking + sampling round trip, cleared by PATCH", c.checkAccountChatSettingsRoundTrip},
+			{"chat thinking: shaped result, kept out of the answer and of the next turn", c.checkChatThinkingResult},
 			{"chat jobs: the server saves a pinned chat (answer, cancel, request_id replay, 409 busy)", c.checkChatJobPinnedPersistence},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
@@ -816,9 +823,19 @@ type toolResult struct {
 	Err      string `json:"err"`
 }
 
+// thinkingBlock is one entry of a finished chat job's "thinking" array.
+type thinkingBlock struct {
+	Round int    `json:"round"`
+	Text  string `json:"text"`
+}
+
 type chatResponse struct {
-	Answer      string       `json:"answer"`
-	ToolResults []toolResult `json:"tool_results"`
+	Answer string `json:"answer"`
+	// EmptyAnswer is the job result's empty_answer flag: the model returned
+	// nothing even after the server's own retry (Answer is then "").
+	EmptyAnswer bool            `json:"empty_answer"`
+	ToolResults []toolResult    `json:"tool_results"`
+	Thinking    []thinkingBlock `json:"thinking"`
 	TokenUsage  struct {
 		AgentPromptTokens int `json:"agent_prompt_tokens"`
 	} `json:"token_usage"`
@@ -840,6 +857,8 @@ type chatOptions struct {
 	// itself on each call (the server then also keeps that pinned chat's
 	// saved history up to date while the turn runs).
 	history []map[string]string
+	// thinking, when non-nil, is sent as the request's thinking toggle.
+	thinking *bool
 }
 
 // chatOnce POSTs a single-turn (or, with opts.history, multi-turn)
@@ -859,6 +878,9 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	if opts.chatID != "" {
 		body["chat_id"] = opts.chatID
 	}
+	if opts.thinking != nil {
+		body["thinking"] = *opts.thinking
+	}
 	status, respBody, err := c.chatRaw(body)
 	if err != nil {
 		return out, err
@@ -870,6 +892,9 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 		if err := json.Unmarshal(respBody, &out); err != nil {
 			return out, fmt.Errorf("decoding response body %q: %w", truncate(respBody, 200), err)
 		}
+	}
+	if out.EmptyAnswer {
+		return out, fmt.Errorf("model returned an empty answer after a retry (empty_answer=true)")
 	}
 	return out, nil
 }
@@ -1685,10 +1710,18 @@ func (c *client) checkSandboxSlow() error {
 // was written.
 func buildMinimalPDF(text string) []byte {
 	contentStream := []byte(fmt.Sprintf("BT /F1 18 Tf 10 100 Td (%s) Tj ET", text))
+	// The page must be wider than the text: anything past the MediaBox is
+	// dropped by extractors that crop to the page (poppler/pdftotext, mutool,
+	// pdfplumber), while pypdf still reads it from the raw stream. A fixed
+	// 300 pt page cut "PDFMARKER7c1e9" down to "PDFMARKER7c1" for a model
+	// that picked pdfplumber, which looked like a model failure. 14 pt per
+	// character is a safe upper bound for 18 pt Helvetica (the real average
+	// is about 9).
+	pageWidth := 10 + 14*len(text) + 10
 	objects := [][]byte{
 		[]byte("<< /Type /Catalog /Pages 2 0 R >>"),
 		[]byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-		[]byte("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 300 144] /Contents 5 0 R >>"),
+		[]byte(fmt.Sprintf("<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /MediaBox [0 0 %d 144] /Contents 5 0 R >>", pageWidth)),
 		[]byte("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
 		append(append([]byte(fmt.Sprintf("<< /Length %d >>\nstream\n", len(contentStream))), contentStream...), []byte("\nendstream")...),
 	}
@@ -2958,6 +2991,32 @@ func (c *client) uploadDocumentJob(filename, contentType string, data []byte, in
 	return out, nil
 }
 
+// awaitDocumentJob polls an uploaded document's job until it is done (returning the final job
+// state) or failed/timed out (an error).
+func (c *client) awaitDocumentJob(jobID string) (documentJobResponse, error) {
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var got documentJobResponse
+		status, err := c.getJSON(pathAdminDocumentJobs+jobID, &got)
+		if err != nil {
+			return documentJobResponse{}, err
+		}
+		if status != http.StatusOK {
+			return documentJobResponse{}, fmt.Errorf("expected 200 polling job status, got %d", status)
+		}
+		if got.Status == "done" {
+			return got, nil
+		}
+		if got.Status == "failed" {
+			return documentJobResponse{}, fmt.Errorf("document job failed: %s", got.Error)
+		}
+		if time.Now().After(deadline) {
+			return documentJobResponse{}, fmt.Errorf("timed out waiting for document job to finish (last status: %s)", got.Status)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 // checkAdminDocumentUpload proves the admin Document-upload feature end to
 // end against a real deployment: uploads a small text fixture, polls until
 // it's indexed, confirms the resulting document's text round-trips through
@@ -2973,27 +3032,9 @@ func (c *client) checkAdminDocumentUpload() error {
 	}
 	defer c.deleteRequest(pathAdminDocumentJobs + job.ID)
 
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		var got documentJobResponse
-		status, err := c.getJSON(pathAdminDocumentJobs+job.ID, &got)
-		if err != nil {
-			return err
-		}
-		if status != http.StatusOK {
-			return fmt.Errorf("expected 200 polling job status, got %d", status)
-		}
-		if got.Status == "done" {
-			job = got
-			break
-		}
-		if got.Status == "failed" {
-			return fmt.Errorf("document job failed: %s", got.Error)
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out waiting for document job to finish (last status: %s)", got.Status)
-		}
-		time.Sleep(200 * time.Millisecond)
+	job, err = c.awaitDocumentJob(job.ID)
+	if err != nil {
+		return err
 	}
 	if job.DocID == "" {
 		return fmt.Errorf("expected doc_id to be set once done")

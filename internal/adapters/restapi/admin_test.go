@@ -7051,3 +7051,20 @@ func TestHandleAdminMCPServersTest_UnknownIDFallsBackToBlankAPIKey(t *testing.T)
 		t.Errorf("expected a blank API key when the id doesn't resolve to a stored server, got %+v", provider.openedServers)
 	}
 }
+
+func TestHandleAdminVocabulary_SearchParamIsNormalizedLikeTheIndex(t *testing.T) {
+	repo := &fakeAdminRepo{vocabularySize: 1}
+	h, cookie := adminAuthedHandler(t, repo, &fakeDebugSearch{})
+	// Fullwidth letters, a combining accent and a CJK term: the index holds
+	// NFKC-normalized lowercase text, so the search must be too.
+	req := httptest.NewRequest(http.MethodGet, "/admin/api/vocabulary?search="+url.QueryEscape("ＣＡＦE\u0301"), nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if repo.gotSearch != "café" {
+		t.Errorf("expected NFKC+lowercase search %q, got %q", "café", repo.gotSearch)
+	}
+}

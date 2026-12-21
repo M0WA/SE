@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"searchengine/internal/domain"
+	"searchengine/internal/ports"
 )
 
 const (
@@ -213,8 +214,8 @@ const maxLeakedToolCallRetries = 2
 // detectLeakedToolCall's doc comment for the full reasoning. A retry that
 // itself errors is best-effort (keeps the last good message rather than
 // failing the whole turn over a retry-specific error).
-func (s *ChatService) completeDetectingLeakedToolCalls(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, []domain.ChatMessage, error) {
-	msg, err := s.completer.Complete(ctx, endpoint, messages, tools)
+func completeDetectingLeakedToolCalls(ctx context.Context, completer ports.ChatCompleter, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, []domain.ChatMessage, error) {
+	msg, err := completer.Complete(ctx, endpoint, messages, tools)
 	if err != nil {
 		return domain.ChatMessage{}, messages, err
 	}
@@ -228,7 +229,7 @@ func (s *ChatService) completeDetectingLeakedToolCalls(ctx context.Context, endp
 		retryMessages = append(retryMessages, currentMessages...)
 		retryMessages = append(retryMessages, msg, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: leakedToolCallNudge})
 
-		retryMsg, err := s.completer.Complete(ctx, endpoint, retryMessages, tools)
+		retryMsg, err := completer.Complete(ctx, endpoint, retryMessages, tools)
 		if err != nil {
 			return msg, currentMessages, nil
 		}

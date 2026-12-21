@@ -10,7 +10,11 @@ The page you land on right after signing in, and the top entry in the admin nav 
 
 ## The navigation rail
 
-Every admin page shares the same sidebar, grouped by intent rather than one flat menu: Content (Documents, Upload, Content dedup) for browsing, importing (browser or S3, see [Document upload](document-upload.md)), and de-duplicating what's indexed; Index (Crawler, Jobs); Relevance (Search, PageRank, Embeddings) for ranking tuning; Chat (Settings, MCP servers, Agents); and System (Settings, Database, Users). Overview sits above all groups as a single top-level link. The current page is visually marked in the rail, so you always know where you are.
+Every admin page shares the same sidebar, grouped by intent rather than one flat menu: Content (Documents, Upload, Content dedup) for browsing, importing (browser or S3, see [Document upload](document-upload.md)), and de-duplicating what's indexed; Index (Crawler, Jobs, Search index); Relevance (Search, PageRank, Embeddings) for ranking tuning; Chat (Settings, MCP servers, Agents); and System (Settings, Database, Users). Overview sits above all groups as a single top-level link. The current page is visually marked in the rail, so you always know where you are.
+
+## Search index notice
+
+When some documents were indexed by an older tokenizer than this release uses (for example right after an upgrade that added support for a new script), a banner above the panels says how many, and links to [Search index](search-index.md), where the "Rebuild search index" button re-splits them. It names a running rebuild instead if one is in progress, and it is absent when the index is current.
 
 ## Signing out
 

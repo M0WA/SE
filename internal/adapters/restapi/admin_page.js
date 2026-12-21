@@ -573,6 +573,30 @@
     }
   }
 
+  // loadSearchIndexNotice shows a banner linking to the Search index page when documents were
+  // indexed with an older tokenizer. Purely advisory: a failed fetch (or a deployment without
+  // that endpoint) leaves the banner hidden rather than disturbing the rest of the overview.
+  async function loadSearchIndexNotice(noticeEl) {
+    let s;
+    try {
+      s = await getJSON('/admin/api/search-index');
+    } catch (err) {
+      noticeEl.hidden = true;
+      return;
+    }
+    clear(noticeEl);
+    noticeEl.hidden = !s.outdated;
+    if (!s.outdated) return;
+    const count = s.outdated_documents + (s.outdated_documents === 1 ? ' document is' : ' documents are');
+    noticeEl.appendChild(document.createTextNode(
+      count + ' still indexed with an older tokenizer, so searches in some languages (for example Chinese, Japanese, Korean or Thai) will miss them. '
+    ));
+    const link = document.createElement('a');
+    link.href = '/admin/search-index';
+    link.textContent = s.in_progress ? 'A rebuild is in progress.' : 'Rebuild the search index.';
+    noticeEl.appendChild(link);
+  }
+
   async function loadOverview() {
     await loadStats();
     const chartsEl = document.getElementById('overview-charts');
@@ -584,6 +608,7 @@
       chartsEl
     );
     await loadOverviewMetrics(document.getElementById('overview-tiles'), chartsEl);
+    await loadSearchIndexNotice(document.getElementById('overview-index-notice'));
   }
 
   loadOverview().catch((err) => {
@@ -600,6 +625,6 @@
       buildDonut, buildDonutLegend, buildAgeBars, buildVersionBars, buildStoredVersionsBars,
       buildJobOutcomeDonut, buildJobOutcomeLegend, buildThroughputStackBars,
       buildPageRankHistogram, buildLineChart,
-      loadCorpusOverview, loadOverviewMetrics, loadOverview,
+      loadCorpusOverview, loadOverviewMetrics, loadOverview, loadSearchIndexNotice,
     };
   }

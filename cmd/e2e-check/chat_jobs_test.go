@@ -55,14 +55,25 @@ type jobFake struct {
 	ceiling      *int
 	cancelStays  bool // a cancelled job turns done again
 	noAnswer     bool
+	emptyFlag    bool // finished jobs also carry empty_answer: true
 	keepSampling bool // PATCH does not clear thinking/sampling
 	noClamp      bool // above-ceiling max_tokens is a 400
+	// thinking is the "thinking" array finished jobs carry (nil = omitted);
+	// noThinkingSwitch makes /chat/options report thinking unsupported;
+	// answerOverride replaces the PONG answer.
+	thinking         []map[string]any
+	noThinkingSwitch bool
+	answerOverride   string
+	// followUpEmpty/followUpFails make a multi-message (history) request
+	// answer empty / end in error.
+	followUpEmpty, followUpFails bool
 }
 
 type fakeJob struct {
 	owner, chatID, reqID, status string
 	polls                        int
 	answer                       string
+	fail                         bool
 	history                      []map[string]string
 }
 
@@ -152,6 +163,15 @@ func (f *jobFake) handler() http.Handler {
 		if f.noAnswer {
 			j.answer = ""
 		}
+		if f.answerOverride != "" {
+			j.answer = f.answerOverride
+		}
+		if len(in.Messages) > 1 {
+			j.fail = f.followUpFails
+			if f.followUpEmpty {
+				j.answer = ""
+			}
+		}
 		f.jobs[id] = j
 		if in.ChatID != "" {
 			if c, ok := f.chats[in.ChatID]; ok {
@@ -202,7 +222,7 @@ func (f *jobFake) handler() http.Handler {
 		}
 		j.polls++
 		if j.status == "running" && j.polls > f.runningPolls {
-			if f.jobError {
+			if f.jobError || j.fail {
 				j.status = "error"
 			} else {
 				j.status = "done"
@@ -221,10 +241,17 @@ func (f *jobFake) handler() http.Handler {
 		case "running":
 			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": "running", "elapsed_seconds": 1})
 		case "done":
-			writeJSONBody(w, http.StatusOK, map[string]any{
+			done := map[string]any{
 				"job_id": id, "status": "done", "started_at": "t", "finished_at": "t",
 				"answer": j.answer, "token_usage": map[string]any{"history_tokens": 1},
-			})
+			}
+			if f.thinking != nil {
+				done["thinking"] = f.thinking
+			}
+			if f.emptyFlag {
+				done["empty_answer"] = true
+			}
+			writeJSONBody(w, http.StatusOK, done)
 		case "error":
 			if f.jobGPU {
 				writeJSONBody(w, http.StatusOK, map[string]any{
@@ -243,7 +270,7 @@ func (f *jobFake) handler() http.Handler {
 			return
 		}
 		body := map[string]any{
-			"thinking": map[string]any{"supported": true, "default": false},
+			"thinking": map[string]any{"supported": !f.noThinkingSwitch, "default": false},
 			"sampling": map[string]any{
 				"temperature": nil, "top_p": nil, "top_k": nil, "max_tokens": f.ceiling, "max_tokens_ceiling": f.ceiling,
 				"ranges": map[string]any{"temperature": map[string]any{}, "top_p": map[string]any{}, "top_k": map[string]any{}, "max_tokens": map[string]any{}},
@@ -807,4 +834,116 @@ func TestCheckAccountChatSettingsRoundTrip(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestCheckChatThinkingResult(t *testing.T) {
+	t.Run("no thinking array: follow-up still checked, then skips with a clear reason", func(t *testing.T) {
+		err := newJobClient(t, newJobFake()).checkChatThinkingResult()
+		if !errors.Is(err, errSkip) || !strings.Contains(err.Error(), "returned no reasoning") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("no thinking array and a failing follow-up fails rather than skips", func(t *testing.T) {
+		f := newJobFake()
+		f.followUpFails = true
+		err := newJobClient(t, f).checkChatThinkingResult()
+		if err == nil || errors.Is(err, errSkip) || !strings.Contains(err.Error(), "follow-up turn") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("an empty follow-up answer fails", func(t *testing.T) {
+		f := newJobFake()
+		f.thinking = []map[string]any{{"round": 1, "text": "hmm"}}
+		f.followUpEmpty = true
+		err := newJobClient(t, f).checkChatThinkingResult()
+		if err == nil || !strings.Contains(err.Error(), "follow-up turn got an empty answer") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("well-formed blocks pass", func(t *testing.T) {
+		f := newJobFake()
+		f.thinking = []map[string]any{{"round": 1, "text": "hmm"}, {"round": 3, "text": "ok"}}
+		if err := newJobClient(t, f).checkChatThinkingResult(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for name, tc := range map[string]struct {
+		f    func(*jobFake)
+		want string
+	}{
+		"round zero":        {func(f *jobFake) { f.thinking = []map[string]any{{"round": 0, "text": "x"}} }, "round = 0"},
+		"rounds not rising": {func(f *jobFake) { f.thinking = []map[string]any{{"round": 2, "text": "x"}, {"round": 2, "text": "y"}} }, "round = 2"},
+		"blank text":        {func(f *jobFake) { f.thinking = []map[string]any{{"round": 1, "text": "  "}} }, "has no text"},
+		"leaked into answer": {func(f *jobFake) {
+			long := strings.Repeat("deep thought ", 5)
+			f.answerOverride = "the answer is " + long
+			f.thinking = []map[string]any{{"round": 1, "text": long}}
+		}, "appears verbatim"},
+		"empty answer": {func(f *jobFake) { f.noAnswer = true }, "empty answer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newJobFake()
+			tc.f(f)
+			err := newJobClient(t, f).checkChatThinkingResult()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("a model without the switch skips", func(t *testing.T) {
+		f := newJobFake()
+		f.noThinkingSwitch = true
+		if err := newJobClient(t, f).checkChatThinkingResult(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	for name, status := range map[string]int{"options 503 skips": 503, "options 500 fails": 500} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "x", status) }))
+			defer srv.Close()
+			err := newClientFor(t, srv).checkChatThinkingResult()
+			if err == nil || errors.Is(err, errSkip) != (status == 503) {
+				t.Fatalf("err = %v", err)
+			}
+		})
+	}
+	t.Run("a broken options body fails", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("not json")) }))
+		defer srv.Close()
+		if err := newClientFor(t, srv).checkChatThinkingResult(); err == nil || errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("an unreachable server fails", func(t *testing.T) {
+		c := newJobClient(t, newJobFake())
+		c.base = "http://127.0.0.1:1"
+		if err := c.checkChatThinkingResult(); err == nil || errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a failing turn fails", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError = true
+		if err := newJobClient(t, f).checkChatThinkingResult(); err == nil {
+			t.Fatal("want an error")
+		}
+	})
+}
+
+// TestChatOnce_EmptyAnswerFlag: a done job whose result carries empty_answer
+// true fails every chat check with the clearer retry message, while a plain
+// empty answer (no flag) keeps each check's own "empty answer" error.
+func TestChatOnce_EmptyAnswerFlag(t *testing.T) {
+	f := newJobFake()
+	f.noAnswer, f.emptyFlag = true, true
+	err := newJobClient(t, f).checkPlainChat()
+	if err == nil || !strings.Contains(err.Error(), "model returned an empty answer after a retry (empty_answer=true)") {
+		t.Fatalf("err = %v", err)
+	}
+	f = newJobFake()
+	f.noAnswer = true
+	err = newJobClient(t, f).checkPlainChat()
+	if err == nil || !strings.Contains(err.Error(), "got an empty answer") {
+		t.Fatalf("err = %v", err)
+	}
 }

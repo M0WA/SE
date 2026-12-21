@@ -34,7 +34,7 @@ func (r *Repository) ListUsers(ctx context.Context) ([]domain.User, error) {
 
 // GetUser returns ports.ErrUserNotFound if no row with id exists.
 func (r *Repository) GetUser(ctx context.Context, id string) (domain.User, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+userColumns+` FROM users WHERE id = %s`, 1), id)
+	row := r.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE id = ?`, id)
 	u, err := scanUser(row)
 	if err == sql.ErrNoRows {
 		return domain.User{}, ports.ErrUserNotFound
@@ -48,7 +48,7 @@ func (r *Repository) GetUser(ctx context.Context, id string) (domain.User, error
 // GetUserByUsername returns ports.ErrUserNotFound if no row has that
 // username -- used by the login path to check a submitted username.
 func (r *Repository) GetUserByUsername(ctx context.Context, username string) (domain.User, error) {
-	row := r.db.QueryRowContext(ctx, r.ph(`SELECT `+userColumns+` FROM users WHERE username = %s`, 1), username)
+	row := r.db.QueryRowContext(ctx, `SELECT `+userColumns+` FROM users WHERE username = ?`, username)
 	u, err := scanUser(row)
 	if err == sql.ErrNoRows {
 		return domain.User{}, ports.ErrUserNotFound
@@ -64,7 +64,7 @@ func (r *Repository) GetUserByUsername(ctx context.Context, username string) (do
 // see dialect.go's users table -- a real constraint under concurrent
 // creates, not a check-then-insert race).
 func (r *Repository) CreateUser(ctx context.Context, u domain.User) error {
-	insertSQL := r.ph(`INSERT INTO users (`+userColumns+`) VALUES (%s, %s, %s, %s, %s, %s, %s)`, 1, 2, 3, 4, 5, 6, 7)
+	insertSQL := `INSERT INTO users (` + userColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?)`
 	_, err := r.db.ExecContext(ctx, insertSQL, u.ID, u.Username, u.PasswordHash, u.IsAdmin, u.CustomPrompt,
 		u.CreatedAt.UTC().Format(crawledAtLayout), u.UpdatedAt.UTC().Format(crawledAtLayout))
 	if err != nil {
@@ -82,7 +82,7 @@ func (r *Repository) CreateUser(ctx context.Context, u domain.User) error {
 // update -- both load-then-selectively-change (restapi.handleAdminUpdateUser
 // / handleAccount).
 func (r *Repository) UpdateUser(ctx context.Context, u domain.User) error {
-	updateSQL := r.ph(`UPDATE users SET username = %s, password_hash = %s, is_admin = %s, custom_prompt = %s, updated_at = %s WHERE id = %s`, 1, 2, 3, 4, 5, 6)
+	updateSQL := `UPDATE users SET username = ?, password_hash = ?, is_admin = ?, custom_prompt = ?, updated_at = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, u.Username, u.PasswordHash, u.IsAdmin, u.CustomPrompt, u.UpdatedAt.UTC().Format(crawledAtLayout), u.ID)
 	if err != nil {
 		return fmt.Errorf("updating user (%s): %w", u.ID, err)
@@ -92,7 +92,7 @@ func (r *Repository) UpdateUser(ctx context.Context, u domain.User) error {
 
 // DeleteUser returns ports.ErrUserNotFound if no row with id exists.
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, r.ph(`DELETE FROM users WHERE id = %s`, 1), id)
+	res, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting user (%s): %w", id, err)
 	}

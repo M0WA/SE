@@ -3,14 +3,17 @@ package domain
 import (
 	"html"
 	"regexp"
+	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Snippet extracts a text window around the first match and highlights it.
 // phrases take priority over terms for centering/highlighting so nothing
-// double-wraps. text is untrusted, so it's always HTML-escaped before any
-// <mark> tag is added (a term with an HTML metacharacter like "AT&T" may
-// then fail to highlight -- acceptable).
+// double-wraps. The window is cut on character boundaries, so the result is
+// valid UTF-8 for CJK, Cyrillic and umlaut text alike. text is untrusted, so
+// every piece outside the <mark> tags is HTML-escaped (see highlightWindow).
+// Overlapping or adjacent matches are merged into one <mark> span.
 func Snippet(text string, phrases, terms []string, maxLen int) string {
 	// Compiled once per call and reused across every use below, avoiding
 	// recompiling the same pattern up to four times over.
@@ -25,25 +28,26 @@ func Snippet(text string, phrases, terms []string, maxLen int) string {
 		if len(text) <= maxLen {
 			return html.EscapeString(text)
 		}
-		return html.EscapeString(text[:maxLen]) + "…"
+		return html.EscapeString(text[:runeBoundaryBefore(text, maxLen)]) + "…"
 	}
 
 	start := pos - 60
 	if start < 0 {
 		start = 0
 	}
+	// Step the window start forward to the next character boundary; the
+	// end is stepped backward below. pos itself is a boundary, so start
+	// never passes it.
+	for start < pos && !utf8.RuneStart(text[start]) {
+		start++
+	}
 	end := start + maxLen
-	if end > len(text) {
+	if end >= len(text) {
 		end = len(text)
+	} else {
+		end = runeBoundaryBefore(text, end)
 	}
-	snippet := html.EscapeString(text[start:end])
-
-	for _, re := range phraseFinders {
-		snippet = highlight(snippet, re)
-	}
-	for _, re := range termFinders {
-		snippet = highlightOutsideMarks(snippet, re)
-	}
+	snippet := highlightWindow(text[start:end], append(append([]*regexp.Regexp{}, phraseFinders...), termFinders...))
 	if start > 0 {
 		snippet = "… " + snippet
 	}
@@ -51,6 +55,16 @@ func Snippet(text string, phrases, terms []string, maxLen int) string {
 		snippet += " …"
 	}
 	return snippet
+}
+
+// runeBoundaryBefore returns the largest index <= i at which s starts a
+// character, so s[:result] never ends in the middle of a multibyte
+// sequence. i must be < len(s).
+func runeBoundaryBefore(s string, i int) int {
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
 }
 
 // caseInsensitiveFinder compiles word into a case-insensitive regexp whose
@@ -96,42 +110,46 @@ func indexOfEarliest(text string, finders []*regexp.Regexp) int {
 	return pos
 }
 
-// highlight is only ever called with a re from compileFinders' output
-// (never nil), so it needs no nil check of its own.
-func highlight(s string, re *regexp.Regexp) string {
-	matches := re.FindAllStringIndex(s, -1)
-	if matches == nil {
-		return s
+// highlightWindow HTML-escapes window and wraps every match of any finder in
+// <mark>. Matching runs on the raw (unescaped) window and each piece is
+// escaped on its own, so a term like "amp" can never split an entity such as
+// "&amp;" and "AT&T" highlights; everything outside the mark tags is always
+// escaped, which keeps the result safe to render as innerHTML.
+//
+// Overlapping or touching matches are merged into one <mark> span: a CJK or
+// Thai query is searched as several overlapping bigrams, and marking them one
+// by one left part of the matched run (e.g. the final character of 普通话,
+// matched as 普通 and 通话) unmarked.
+func highlightWindow(window string, finders []*regexp.Regexp) string {
+	var spans [][2]int
+	for _, re := range finders {
+		for _, m := range re.FindAllStringIndex(window, -1) {
+			spans = append(spans, [2]int{m[0], m[1]})
+		}
+	}
+	if len(spans) == 0 {
+		return html.EscapeString(window)
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+	merged := spans[:1]
+	for _, sp := range spans[1:] {
+		if last := &merged[len(merged)-1]; sp[0] <= last[1] {
+			if sp[1] > last[1] {
+				last[1] = sp[1]
+			}
+			continue
+		}
+		merged = append(merged, sp)
 	}
 	var b strings.Builder
-	last := 0
-	for _, m := range matches {
-		b.WriteString(s[last:m[0]])
+	prev := 0
+	for _, sp := range merged {
+		b.WriteString(html.EscapeString(window[prev:sp[0]]))
 		b.WriteString("<mark>")
-		b.WriteString(s[m[0]:m[1]])
+		b.WriteString(html.EscapeString(window[sp[0]:sp[1]]))
 		b.WriteString("</mark>")
-		last = m[1]
+		prev = sp[1]
 	}
-	b.WriteString(s[last:])
-	return b.String()
-}
-
-var markRe = regexp.MustCompile(`(?s)<mark>.*?</mark>`)
-
-// highlightOutsideMarks is highlight, but skips text already wrapped in a
-// <mark> span from a prior pass, so a phrase's words aren't re-wrapped.
-func highlightOutsideMarks(s string, re *regexp.Regexp) string {
-	spans := markRe.FindAllStringIndex(s, -1)
-	if spans == nil {
-		return highlight(s, re)
-	}
-	var b strings.Builder
-	last := 0
-	for _, span := range spans {
-		b.WriteString(highlight(s[last:span[0]], re))
-		b.WriteString(s[span[0]:span[1]])
-		last = span[1]
-	}
-	b.WriteString(highlight(s[last:], re))
+	b.WriteString(html.EscapeString(window[prev:]))
 	return b.String()
 }

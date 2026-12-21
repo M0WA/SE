@@ -235,3 +235,38 @@ func TestAllDialects_UpsertActiveChatModelSQLNonEmpty(t *testing.T) {
 		}
 	}
 }
+
+func TestDialects_RowLockSuffix(t *testing.T) {
+	want := map[string]string{"sqlite": "", "mysql": " FOR UPDATE", "postgres": " FOR UPDATE"}
+	for driver, suffix := range want {
+		if got := sqlrepo.NewDialect(driver).RowLockSuffix(); got != suffix {
+			t.Errorf("%s RowLockSuffix = %q, want %q", driver, got, suffix)
+		}
+	}
+}
+
+func TestDialects_DocumentsCarryTokenizerColumns(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		d := sqlrepo.NewDialect(driver)
+		upsert := d.UpsertDocumentSQL()
+		for _, col := range []string{"tokenizer_version", "index_vocabulary"} {
+			if !strings.Contains(upsert, col) {
+				t.Errorf("%s upsert lacks %s", driver, col)
+			}
+		}
+		var create string
+		for _, stmt := range d.CreateSchemaSQL() {
+			if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS documents (") {
+				create = stmt
+			}
+		}
+		if !strings.Contains(create, "tokenizer_version") || !strings.Contains(create, "index_vocabulary") {
+			t.Errorf("%s documents table lacks the tokenizer columns: %s", driver, create)
+		}
+	}
+	for _, stmt := range sqlrepo.NewDialect("mysql").CreateSchemaSQL() {
+		if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS postings") && !strings.Contains(stmt, "utf8mb4_bin") {
+			t.Error("MySQL postings.term must be a binary utf8mb4 column so accents stay distinct")
+		}
+	}
+}
