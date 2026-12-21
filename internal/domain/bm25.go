@@ -24,11 +24,20 @@ type PostingStats struct {
 // k1 controls term-frequency saturation, b controls length normalization
 // strength -- both tunable at runtime via TuningSettings.
 func BM25Score(s PostingStats, k1, b float64) float64 {
-	idf := math.Log(
-		(float64(s.TotalDocs)-float64(s.DocFreq)+0.5)/(float64(s.DocFreq)+0.5) + 1,
-	)
+	// TotalDocs comes from a periodically refreshed corpus-stats cache while
+	// DocFreq is read live, so right after a bulk delete (Clear content) or a
+	// burst of new documents the cached corpus can be smaller than a term's
+	// document frequency. Without this floor the log argument drops below 1
+	// and the score turns negative, ranking a real match below a non-match.
+	totalDocs := math.Max(float64(s.TotalDocs), float64(s.DocFreq))
+	idf := math.Log((totalDocs-float64(s.DocFreq)+0.5)/(float64(s.DocFreq)+0.5) + 1)
+	// An unset average length would divide by zero; treat it as "average".
+	lengthRatio := 1.0
+	if s.AvgDocLen > 0 {
+		lengthRatio = float64(s.DocLength) / s.AvgDocLen
+	}
 	numerator := float64(s.TermFreq) * (k1 + 1)
-	denominator := float64(s.TermFreq) + k1*(1-b+b*float64(s.DocLength)/s.AvgDocLen)
+	denominator := float64(s.TermFreq) + k1*(1-b+b*lengthRatio)
 	return idf * (numerator / denominator)
 }
 
