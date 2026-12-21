@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.113 - 2026-12-21
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Admin-chosen active chat model with GPU backend reload, mcp-agent sub-agents, seeded models by @M0WA in https://github.com/M0WA/SE/pull/442
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.112...v4.13.113
+
+
 ## v4.13.112 - 2026-12-20
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
