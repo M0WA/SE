@@ -177,6 +177,7 @@ func main() {
 		{"security: wrong password rejected", c.checkWrongPasswordRejected(creds.AdminUser)},
 		{"security: unauthenticated request rejected", c.checkUnauthenticatedRejected},
 		{"security: no unexpected open ports", c.checkNoUnexpectedOpenPorts},
+		{"security: /search/api/index needs the internal key, not a session", c.checkIndexRouteNeedsKey},
 	}
 	run(adminOnce)
 
@@ -203,7 +204,7 @@ func main() {
 		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
 		{"chat jobs: another account gets 404 on a job id (poll/cancel/list)", c.checkChatJobForeignUser404(creds.TestUser, creds.TestUserPassword)},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
-		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
+		{"admin: mcp-agent server row is configured (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
@@ -266,6 +267,7 @@ func main() {
 			{"web-search-gated chat", c.checkWebSearchChat},
 			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
 			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
+			{"mcp-web tool: index (own crawled index)", c.checkIndexTool},
 			{"security: resists prompt injection via fetched content", c.checkPromptInjectionResistance},
 			{"multi-turn: recalls an earlier fact", c.checkMultiTurnRetention},
 			{"multi-turn: resumes topic after interruption", c.checkTopicSwitchAndResume},
@@ -332,7 +334,6 @@ func main() {
 			{"persistent chat: delete (cascades files)", c.checkChatDelete},
 			{"persistent chat: delete fork", c.checkChatForkDelete},
 		})
-		c.removeScratchAgentServer(creds.AdminUser, creds.AdminPassword)
 	}
 
 	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", total.passed, total.failed, total.skipped, total.sum(), *host)
@@ -429,8 +430,8 @@ type client struct {
 	// be re-read at that point.
 	maxFileUploadKB     int
 	maxDocumentUploadKB int
-	// agentServer is ensured once as admin (ensureAgentServer), used by the
-	// mcp-agent checks in the regular-user phase and cleaned up at the end.
+	// agentServer is looked up once as admin (ensureAgentServer) and used by
+	// the mcp-agent checks in the regular-user phase.
 	agentServer agentServerState
 }
 

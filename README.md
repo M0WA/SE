@@ -60,4 +60,4 @@ Model-independent checks (auth, admin CRUD, search, account) run once.
 `-all-models=false` runs everything once against whichever model is active and
 never switches; so does a deployment without GPU mode (logged, not a failure).
 `-include-slow` adds the slow sandbox checks (per model) and
-`-include-vision-generate` an opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the run adds a scratch `e2e-check-mcp-agent` MCP server row when none exists (only if the binary lists its tools) and removes it again at the end, and skips those checks otherwise.
+`-include-vision-generate` an opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the checks use the `Agent` row `searchengine-admin` seeds at start (or any enabled row running mcp-agent) and skip when there is none. The run creates no MCP server rows of its own.

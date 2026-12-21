@@ -118,6 +118,44 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
 
+  /search/api/index:
+    get:
+      tags: [search]
+      summary: Hybrid search over this instance's own index, for chat tools
+      description: >-
+        Internal-only endpoint backing cmd/mcp-web's "index" chat tool. Same
+        search as `GET /search`, but NOT session-gated: it accepts
+        "X-Internal-API-Key: <key>" matching CHAT_VISION_INTERNAL_API_KEY
+        (the key every chat-spawned MCP process already receives) and refuses
+        every call, session or not, when no key is configured. `top_k` is
+        capped at 20.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string }
+        - name: top_k
+          in: query
+          schema: { type: integer, default: 10, maximum: 20 }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [relevance, recency], default: relevance }
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  query: { type: string }
+                  results:
+                    type: array
+                    items: { $ref: "#/components/schemas/SearchResult" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "503": { description: Search is not configured. }
+
   /search/api/vision-similarity:
     post:
       tags: [search]

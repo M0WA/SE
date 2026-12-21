@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"os"
 	"sync"
 
 	"searchengine/internal/adapters/crawlclient"
@@ -76,6 +77,15 @@ func main() {
 	// allow-list (the two models packaging/gpu-control ships units for).
 	if err := repo.SeedDefaultChatModels(ctx); err != nil {
 		log.Printf("seeding default chat models: %v", err)
+	}
+
+	// Permanent "Agent" MCP row (ask_agent/ask_agents) when the binary is
+	// installed on this host and no row runs it yet.
+	if err := repo.SeedDefaultMCPServers(ctx, func(path string) bool {
+		_, err := os.Stat(path)
+		return err == nil
+	}); err != nil {
+		log.Printf("seeding default mcp servers: %v", err)
 	}
 
 	warnIfNoAdminUser(ctx, repo)

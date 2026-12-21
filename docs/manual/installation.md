@@ -232,6 +232,8 @@ vllm serve Qwen/Qwen3-VL-Embedding-8B --runner pooling --convert embed --gpu-mem
 vllm serve RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic --max-model-len 32768 --enable-auto-tool-choice --tool-call-parser hermes
 ```
 
+**Seeded Agent MCP server.** On start, `searchengine-admin` adds an enabled MCP server row named Agent (stdio, `/usr/bin/searchengine-mcp-agent`) when that binary is installed and no row runs an mcp-agent command yet, so the `ask_agent`/`ask_agents` tools work without manual setup (see [MCP servers](mcp-servers.md)). Disable the row instead of deleting it; a deleted row is created again on the next start.
+
 **Seeded chat models.** On its first start against an empty chat-model list, `searchengine-admin` seeds two selectable models in [Chat settings](chat-settings.md) (Models): `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF` and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`. They are only rows in the allow-list. To actually switch to either one, the GPU host needs (see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)):
 
 1. the matching unit from the `searchengine-gpu-control` package (`llama-chat.service` for the GGUF, `vllm-chat-huihui.service` for Huihui), set up once as described there;

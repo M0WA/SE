@@ -1,12 +1,15 @@
 // Command mcp-web is a first-party MCP server exposing "web_search"
-// (proxies to a self-hosted SearXNG instance) and "web_fetch" (fetches a
-// URL's text, guarded against SSRF). Spawned as a stdio subprocess by
-// internal/adapters/mcpclient, not a systemd service.
+// (proxies to a self-hosted SearXNG instance), "web_fetch" (fetches a
+// URL's text, guarded against SSRF) and "index" (searches this deployment's
+// own crawled index through search-server's internal /search/api/index
+// route). Spawned as a stdio subprocess by internal/adapters/mcpclient, not
+// a systemd service.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -39,7 +42,28 @@ type fetchArgs struct {
 	URL string `json:"url" jsonschema:"the URL to fetch"`
 }
 
+type indexArgs struct {
+	Query string `json:"query" jsonschema:"the search query; supports +required, -excluded, \"exact phrase\" and site:host terms"`
+	TopK  int    `json:"top_k,omitempty" jsonschema:"how many results to return (default 5, at most 20)"`
+}
+
+// indexSearcher is how the "index" tool reaches search-server: its own base
+// URL plus the shared internal key (CHAT_VISION_INTERNAL_API_KEY, which
+// application.ChatService puts in every spawned MCP process's environment).
+type indexSearcher struct {
+	baseURL string
+	apiKey  string
+	http    *http.Client
+}
+
+const (
+	indexDefaultTopK = 5
+	indexMaxTopK     = 20
+)
+
 func main() {
+	baseURL := flag.String("base-url", "http://127.0.0.1:8080", "search-server's own base URL, for the index tool")
+	flag.Parse()
 	// WEB_SEARCH_BASE_URL is set by mcpclient.Provider on every spawned
 	// stdio server, sourced from domain.ChatEndpoint.WebSearchBaseURL.
 	// Falls back to 127.0.0.1:8888 if unset (e.g. standalone testing).
@@ -50,17 +74,22 @@ func main() {
 	resultCount, _ := strconv.Atoi(bootstrap.GetEnv("WEB_SEARCH_RESULT_COUNT", "0"))
 	userAgent := bootstrap.GetEnv("WEB_FETCH_USER_AGENT", "")
 	fetcher := httpfetcher.New(domain.DefaultOperationalSettings())
-	server := newServer(searxBaseURL, resultCount, userAgent, fetcher)
+	index := &indexSearcher{
+		baseURL: strings.TrimRight(*baseURL, "/"),
+		apiKey:  bootstrap.GetEnv("CHAT_VISION_INTERNAL_API_KEY", ""),
+		http:    &http.Client{Timeout: searchTimeout},
+	}
+	server := newServer(searxBaseURL, resultCount, userAgent, fetcher, index)
 
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)
 	}
 }
 
-// newServer builds the mcp.Server exposing "web_search"/"web_fetch",
+// newServer builds the mcp.Server exposing "web_search"/"web_fetch"/"index",
 // factored out of main so a test can connect via an in-memory transport
 // instead of a real stdio subprocess.
-func newServer(searxBaseURL string, resultCount int, userAgent string, fetcher *httpfetcher.Fetcher) *mcp.Server {
+func newServer(searxBaseURL string, resultCount int, userAgent string, fetcher *httpfetcher.Fetcher, index *indexSearcher) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-web", Version: "1"}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -100,7 +129,66 @@ func newServer(searxBaseURL string, resultCount int, userAgent string, fetcher *
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 	})
 
+	mcp.AddTool(server, &mcp.Tool{
+		Name: "index",
+		Description: "Search this deployment's OWN crawled index of web pages (the documents its crawler has " +
+			"fetched and indexed), using the same hybrid keyword and semantic ranking as the site's search page. " +
+			"Use it for questions about content this instance may already hold, or to look up a page that was " +
+			"crawled on purpose, and before reaching for web_search when the answer is likely in the index. Each " +
+			"result has a url, title, snippet and score. It only knows pages that were crawled, so an empty " +
+			"result does not mean the web lacks the answer -- fall back to web_search. Fetch the page with " +
+			"web_fetch when a snippet is not enough.",
+	}, func(ctx context.Context, req *mcp.CallToolRequest, args indexArgs) (*mcp.CallToolResult, any, error) {
+		text, err := index.search(ctx, args.Query, args.TopK)
+		if err != nil {
+			return &mcp.CallToolResult{
+				IsError: true,
+				Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}},
+			}, nil, nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
+	})
+
 	return server
+}
+
+// search calls search-server's internal /search/api/index route and returns
+// the JSON body ({"query":..., "results":[...]}) as text.
+func (i *indexSearcher) search(ctx context.Context, query string, topK int) (string, error) {
+	if i == nil || i.apiKey == "" {
+		return "", fmt.Errorf("index search is not configured on this deployment (no internal API key)")
+	}
+	if strings.TrimSpace(query) == "" {
+		return "", fmt.Errorf("query must not be empty")
+	}
+	if topK <= 0 {
+		topK = indexDefaultTopK
+	}
+	if topK > indexMaxTopK {
+		topK = indexMaxTopK
+	}
+	u := i.baseURL + "/search/api/index?" + url.Values{
+		"q":     {query},
+		"top_k": {strconv.Itoa(topK)},
+	}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", fmt.Errorf("building index request: %w", err)
+	}
+	req.Header.Set("X-Internal-API-Key", i.apiKey)
+	resp, err := i.http.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("calling the index: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSearchResponseBytes))
+	if err != nil {
+		return "", fmt.Errorf("reading the index response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("index search returned status %d: %s", resp.StatusCode, truncate(strings.TrimSpace(string(body)), 500))
+	}
+	return string(body), nil
 }
 
 // webSearch proxies query to the configured SearXNG instance's JSON search
