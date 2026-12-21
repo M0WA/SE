@@ -25,6 +25,17 @@ type ChatMessage struct {
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// Thinking and ToolResults are the DISPLAY-ONLY extras of a persisted
+	// assistant message: the folded Thinking blocks and tool-call blocks the
+	// chat page shows above the answer, kept so they survive a reload. They
+	// exist only in the persistence/display shape (the chats table, the
+	// /account/api/chats JSON, the page's local state). They are never part
+	// of a model prompt, token budget or sub-agent hand-off:
+	// StripMessageExtras removes them before ChatService builds a prompt and
+	// at the POST /chat boundary, and the httpchat wire message has no field
+	// for them. See SanitizeMessageExtras for the size limits.
+	Thinking    []ReasoningBlock   `json:"thinking,omitempty"`
+	ToolResults []ToolResultRecord `json:"tool_results,omitempty"`
 	// Reasoning is the model's own "thinking" text for this completion, as
 	// the upstream server split it out of the answer (reasoning_content /
 	// reasoning). It is display-only metadata: json:"-" keeps it out of
@@ -48,8 +59,8 @@ type ReasoningBlock struct {
 	// turn that produced Text (every Complete call counts, whether or not it
 	// produced reasoning: tool rounds, leaked-tool-call retries and the
 	// forced final answer), so blocks are ordered and gaps are visible.
-	Round int
-	Text  string
+	Round int    `json:"round"`
+	Text  string `json:"text"`
 }
 
 // ToolCall is one tool invocation the model requested via native

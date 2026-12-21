@@ -250,6 +250,7 @@ func main() {
 			{"persistent chat: thinking + sampling round trip, cleared by PATCH", c.checkAccountChatSettingsRoundTrip},
 			{"chat thinking: shaped result, kept out of the answer and of the next turn", c.checkChatThinkingResult},
 			{"chat jobs: the server saves a pinned chat (answer, cancel, request_id replay, 409 busy)", c.checkChatJobPinnedPersistence},
+			{"chat extras: tool results + thinking saved on the assistant message, kept by a resync and the next turn", c.checkChatExtrasPersistAcrossReload},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
 			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},

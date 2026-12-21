@@ -28,8 +28,9 @@ import (
 // (sqlrepo, httpchat, ChatService, restapi with real sessions) against a stub
 // OpenAI backend that returns reasoning text, that the thinking reaches the
 // job's owner in the job result, in either upstream field name -- and never
-// anywhere else: not in the answer, not in the pinned chat's saved history,
-// not in a later turn's upstream request, not for another user.
+// anywhere it must not be: not in the answer, not in a later turn's upstream
+// request, not for another user. (A pinned chat stores it as a display-only
+// extra of the assistant message, see TestChatExtras_PersistAcrossReload.)
 func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
@@ -117,7 +118,8 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 		t.Errorf("thinking block = %v", b)
 	}
 
-	// (a) Another user cannot read it; (c) the pinned chat stores the answer only.
+	// (a) Another user cannot read it; (c) the pinned chat stores it only as the
+	// assistant message's display-only thinking block, never inside the answer.
 	if code, _, raw := bob.call(http.MethodGet, "/chat/jobs/"+id1, nil); code != 404 || strings.Contains(string(raw), "THOUGHT") {
 		t.Errorf("bob poll: %d %s", code, raw)
 	}
@@ -128,8 +130,11 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 	if len(chat.History) != 2 || chat.History[1].Content != "first answer" {
 		t.Fatalf("pinned history = %+v", chat.History)
 	}
-	if raw, _ := json.Marshal(chat.History); strings.Contains(string(raw), "THOUGHT") {
-		t.Errorf("thinking was persisted into the pinned chat: %s", raw)
+	if th := chat.History[1].Thinking; len(th) != 1 || th[0].Text != "THOUGHT-ONE: weigh the options" || strings.Contains(chat.History[1].Content, "THOUGHT") {
+		t.Errorf("thinking not stored as a display-only extra of the assistant message: %+v", chat.History[1])
+	}
+	if chat.History[0].HasExtras() {
+		t.Errorf("user message carries extras: %+v", chat.History[0])
 	}
 
 	// Turn 2 (the page resends role/content only, as toWireHistory does -- but
@@ -138,7 +143,7 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 	id2 := alice.start(map[string]any{
 		"messages": []map[string]any{
 			{"role": "user", "content": "question one"},
-			{"role": "assistant", "content": "first answer", "thinking": "THOUGHT-ONE: weigh the options", "reasoning_content": "THOUGHT-ONE: weigh the options"},
+			{"role": "assistant", "content": "first answer", "thinking": []map[string]any{{"round": 1, "text": "THOUGHT-ONE: weigh the options"}}, "reasoning_content": "THOUGHT-ONE: weigh the options"},
 			{"role": "user", "content": "question two"},
 		},
 		"chat_id": pinned.ID,

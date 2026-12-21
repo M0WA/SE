@@ -740,6 +740,28 @@ test('pinTab POSTs the tab\'s current state and marks it persisted with the serv
   assert.equal(document.getElementById('chat-attach').disabled, false, 'attach becomes available once pinned');
 });
 
+test('pinTab and a rename resync send the assistant message\'s thinking and tool results with the history', async () => {
+  const bodies = [];
+  global.fetch = async (url, opts) => {
+    bodies.push({ method: opts.method, body: JSON.parse(opts.body) });
+    return { ok: true, json: async () => ({ id: 'new-chat-id' }) };
+  };
+  const { pinTab, resyncPersistedChat, activeTab } = loadFixture();
+  const tab = activeTab();
+  tab.history = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'a', context_trimmed: true, thinking: [{ round: 1, text: 't' }], tool_results: [{ tool_name: 'web_search', output: 'o' }] },
+  ];
+  await pinTab(tab);
+  await resyncPersistedChat(tab);
+  const expected = [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'a', thinking: [{ round: 1, text: 't' }], tool_results: [{ tool_name: 'web_search', arguments: '', output: 'o', err: '' }] },
+  ];
+  assert.deepEqual(bodies.map((b) => b.method), ['POST', 'PATCH']);
+  for (const b of bodies) assert.deepEqual(b.body.history, expected);
+});
+
 test('pinTab reports an error and leaves the tab unpersisted on a non-ok response', async () => {
   global.fetch = async () => ({ ok: false, status: 500, text: async () => 'db down' });
   const { pinTab, activeTab } = loadFixture();
@@ -964,7 +986,7 @@ test('serializeTab/deserializeTab round trip a tab\'s title and history', () => 
   // plain user turn that never had them.
   assert.deepEqual(parsed.history, [
     { role: 'user', content: 'hi', context_trimmed: false, tool_results: [], thinking: [] },
-    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', output: 'x' }], thinking: [] },
+    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', arguments: '', output: 'x', err: '' }], thinking: [] },
   ]);
 });
 
@@ -1271,8 +1293,11 @@ test('renderChatMessage ignores thinking for a user turn and for a non-array val
   assert.equal(asst.querySelector('.chat-thinking'), null);
 });
 
-test('thinking is never sent back: not in the next POST /chat messages, nor in a pinned chat PATCH', async () => {
-  const mock = mockChatJobFetch({ result: { answer: 'answer one', thinking: [{ round: 1, text: 'SECRET-THOUGHT' }] } });
+test('thinking and tool results never go to the model, but a pinned chat PATCH keeps them', async () => {
+  const mock = mockChatJobFetch({ result: {
+    answer: 'answer one', thinking: [{ round: 1, text: 'SECRET-THOUGHT' }],
+    tool_results: [{ tool_name: 'web_search', arguments: '{"q":"x"}', output: 'SECRET-TOOL-OUTPUT' }],
+  } });
   const { sendChatMessage, activeTab } = loadFixture();
   const tab = pinned(activeTab());
   await sendChatMessage('q1');
@@ -1281,17 +1306,23 @@ test('thinking is never sent back: not in the next POST /chat messages, nor in a
   const bodies = mock.calls.filter((c) => c.url === '/chat').map((c) => c.body);
   assert.equal(bodies.length, 2);
   for (const b of bodies) {
-    assert.ok(!b.includes('SECRET-THOUGHT'));
-    assert.ok(!b.includes('thinking": [') && !b.includes('"round"'));
+    assert.ok(!b.includes('SECRET-THOUGHT') && !b.includes('SECRET-TOOL-OUTPUT'));
+    assert.ok(!b.includes('thinking') && !b.includes('tool_results') && !b.includes('"round"'));
   }
   assert.deepEqual(JSON.parse(bodies[1]).messages, [
     { role: 'user', content: 'q1' }, { role: 'assistant', content: 'answer one' }, { role: 'user', content: 'q2' },
   ]);
   await until(() => mock.calls.some((c) => c.method === 'PATCH'));
-  for (const c of mock.calls.filter((x) => x.method === 'PATCH')) {
-    assert.ok(!c.body.includes('SECRET-THOUGHT'));
-    assert.ok(!c.body.includes('tool_results'));
-    for (const m of JSON.parse(c.body).history) assert.deepEqual(Object.keys(m).sort(), ['content', 'role']);
+  const patches = mock.calls.filter((x) => x.method === 'PATCH');
+  const last = JSON.parse(patches[patches.length - 1].body);
+  // The resync is a full replace: the assistant message's extras go back unchanged.
+  assert.deepEqual(last.history[1], {
+    role: 'assistant', content: 'answer one',
+    thinking: [{ round: 1, text: 'SECRET-THOUGHT' }],
+    tool_results: [{ tool_name: 'web_search', arguments: '{"q":"x"}', output: 'SECRET-TOOL-OUTPUT', err: '' }],
+  });
+  for (const m of last.history) {
+    if (m.role === 'user') assert.deepEqual(Object.keys(m).sort(), ['content', 'role']);
   }
 });
 
@@ -1350,13 +1381,128 @@ test('a recovered unpinned tab shows the Thinking block of its resumed job', asy
   assert.equal(document.querySelector('#chat-messages .chat-thinking pre').textContent, 'recovered thought');
 });
 
-test('loadPersistedChats gives reloaded history entries an empty thinking list (never stored)', async () => {
+test('import sanitizes hostile tool_results like thinking', () => {
+  const { deserializeTab } = loadFixture();
+  const tab = deserializeTab(JSON.stringify({ history: [
+    { role: 'assistant', content: 'a', tool_results: 'junk' },
+    { role: 'assistant', content: 'b', tool_results: [{ tool_name: 'ok', output: 5 }, { output: 'nameless' }, null] },
+  ] }));
+  assert.deepEqual(tab.history[0].tool_results, []);
+  assert.deepEqual(tab.history[1].tool_results, [{ tool_name: 'ok', arguments: '', output: '', err: '' }]);
+});
+
+test('loadPersistedChats restores stored thinking and tool results and renders them folded like the live reply', async () => {
   global.fetch = async (url) => (url === '/account/api/chats'
-    ? { ok: true, json: async () => [{ id: 'c1', title: 'x', history: [{ role: 'assistant', content: 'a' }] }] }
+    ? { ok: true, json: async () => [{ id: 'c1', title: 'x', history: [
+      { role: 'user', content: 'q', thinking: [{ round: 1, text: 'ignored on a user turn' }] },
+      { role: 'assistant', content: 'a',
+        thinking: [{ round: 1, text: 'stored thought' }, { round: 2, text: '   ' }, 'junk'],
+        tool_results: [{ tool_name: 'web_search', arguments: '{"query":"cats"}', output: '{"results":[]}' }, { output: 'nameless' }, 7] },
+      { role: 'assistant', content: 'old-style row' },
+    ] }] }
     : { ok: true, json: async () => [] });
   const { loadPersistedChats, tabs } = loadFixture();
   await loadPersistedChats();
-  assert.deepEqual(tabs[0].history[0].thinking, []);
+  const h = tabs[0].history;
+  assert.deepEqual(h[0].thinking, []);
+  assert.deepEqual(h[1].thinking, [{ round: 1, text: 'stored thought' }]);
+  assert.deepEqual(h[1].tool_results, [{ tool_name: 'web_search', arguments: '{"query":"cats"}', output: '{"results":[]}', err: '' }]);
+  assert.deepEqual([h[2].thinking, h[2].tool_results], [[], []]);
+  const msgs = document.getElementById('chat-messages').children;
+  assert.equal(msgs[0].querySelector('.chat-thinking'), null);
+  const kids = Array.from(msgs[1].children);
+  assert.equal(msgs[1].querySelector('.chat-thinking pre').textContent, 'stored thought');
+  assert.equal(msgs[1].querySelector('.chat-thinking').open, false);
+  const bubbleIdx = kids.indexOf(msgs[1].querySelector('.chat-msg-bubble'));
+  assert.ok(kids.indexOf(msgs[1].querySelector('.chat-thinking')) < bubbleIdx, 'thinking above the answer');
+  const tool = msgs[1].querySelector('.chat-hook-result:not(.chat-thinking)');
+  assert.equal(tool.querySelector('summary').textContent, 'web_search');
+  assert.ok(kids.indexOf(tool) > bubbleIdx, 'tool calls after the answer bubble, like the live reply');
+});
+
+test('stored hostile thinking/tool strings stay inert text after a reload', async () => {
+  const evil = '<img src=x onerror="window.__pwned=1"><script>window.__pwned=1</script>';
+  global.fetch = async (url) => (url === '/account/api/chats'
+    ? { ok: true, json: async () => [{ id: 'c1', title: 'x', history: [
+      { role: 'assistant', content: 'a', thinking: [{ round: 1, text: evil }], tool_results: [{ tool_name: evil, arguments: evil, output: evil, err: '' }] },
+    ] }] }
+    : { ok: true, json: async () => [] });
+  const { loadPersistedChats } = loadFixture();
+  await loadPersistedChats();
+  const msg = document.getElementById('chat-messages').children[0];
+  assert.equal(msg.querySelector('.chat-thinking pre').textContent, evil);
+  assert.equal(msg.querySelector('.chat-thinking img'), null);
+  assert.equal(msg.querySelector('.chat-hook-result:not(.chat-thinking) pre').textContent, evil);
+  assert.equal(msg.querySelectorAll('img').length, 0);
+  assert.equal(msg.querySelectorAll('script').length, 0);
+  assert.equal(window.__pwned, undefined);
+});
+
+test('normalizeToolResults keeps only named entries and coerces the text fields', () => {
+  const { normalizeToolResults } = loadFixture();
+  assert.deepEqual(normalizeToolResults('nope'), []);
+  assert.deepEqual(normalizeToolResults([null, { tool_name: '' }, { tool_name: 5 }, { tool_name: 'a', output: 3, err: 'e', arguments: 'g' }]),
+    [{ tool_name: 'a', arguments: 'g', output: '', err: 'e' }]);
+});
+
+test('truncateWithin cuts on a UTF-8 boundary with a visible marker and is idempotent', () => {
+  const { truncateWithin } = loadFixture();
+  assert.equal(truncateWithin('short', 100), 'short');
+  const long = 'é'.repeat(100); // 200 bytes
+  const cut = truncateWithin(long, 80);
+  assert.ok(new TextEncoder().encode(cut).length <= 80);
+  assert.ok(cut.endsWith('... [truncated, 200 bytes total]'));
+  assert.ok(!cut.includes('\uFFFD'));
+  assert.equal(truncateWithin(cut, 80), cut);
+  assert.ok(truncateWithin('x'.repeat(100), 10).endsWith('[truncated, 100 bytes total]'), 'marker longer than the cap still shown');
+});
+
+test('boundedExtras applies the per-field, count and per-message byte limits', () => {
+  const { boundedExtras } = loadFixture();
+  const big = 'o'.repeat(20000);
+  const one = boundedExtras({ tool_results: [{ tool_name: 't', arguments: big, output: big, err: big }] });
+  for (const k of ['arguments', 'output', 'err']) {
+    assert.ok(one.tool_results[0][k].length <= 16384);
+    assert.ok(one.tool_results[0][k].includes('[truncated, 20000 bytes total]'));
+  }
+  const many = boundedExtras({
+    thinking: Array.from({ length: 25 }, (_, i) => ({ round: i + 1, text: 't' + i })),
+    tool_results: Array.from({ length: 60 }, (_, i) => ({ tool_name: 'n' + i })),
+  });
+  assert.equal(many.thinking.length, 20);
+  assert.equal(many.thinking[0].text, 't5');
+  assert.equal(many.tool_results.length, 50);
+  assert.equal(many.tool_results[0].tool_name, 'n10');
+  // 8 x 40 KB of thinking > 256 KiB: the oldest blocks go first; then tool results when none are left.
+  const budget = boundedExtras({
+    thinking: Array.from({ length: 8 }, (_, i) => ({ round: i + 1, text: String(i).repeat(40000) })),
+    tool_results: [{ tool_name: 'keep', output: 'x' }],
+  });
+  assert.ok(budget.thinking.length < 8 && budget.thinking[budget.thinking.length - 1].text.startsWith('7'));
+  assert.equal(budget.tool_results.length, 1);
+  const results = boundedExtras({ tool_results: Array.from({ length: 50 }, (_, i) => ({ tool_name: 'n' + i, output: 'y'.repeat(16000), err: 'z'.repeat(1000), arguments: 'a'.repeat(1000) })) });
+  assert.ok(results.tool_results.length < 50 && results.tool_results[results.tool_results.length - 1].tool_name === 'n49');
+});
+
+test('toPersistedHistory drops the empty-answer notice, leaves extras off user turns and bounds the whole history', () => {
+  const { toPersistedHistory } = loadFixture();
+  const out = toPersistedHistory([
+    { role: 'user', content: 'q', thinking: [{ round: 1, text: 'x' }] },
+    { role: 'assistant', content: 'a' },
+    { role: 'assistant', content: '', empty_answer: true, thinking: [{ round: 1, text: 'gone' }] },
+  ]);
+  assert.deepEqual(out, [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }]);
+  // 20 assistant messages x ~250 KB of extras > 4 MiB: the oldest messages' extras are left out.
+  const history = [];
+  for (let i = 0; i < 20; i++) {
+    history.push({ role: 'assistant', content: 'a' + i, thinking: [{ round: 1, text: String(i % 10).repeat(60000) }, { round: 2, text: 'b'.repeat(60000) }, { round: 3, text: 'c'.repeat(60000) }, { round: 4, text: 'd'.repeat(60000) }] });
+  }
+  const bounded = toPersistedHistory(history);
+  assert.equal(bounded.length, 20);
+  assert.equal(bounded[0].thinking, undefined);
+  assert.equal(bounded[0].content, 'a0');
+  assert.ok(bounded[19].thinking.length > 0);
+  assert.ok(JSON.stringify(bounded).length < 4.5 * 1024 * 1024);
 });
 
 test('sendChatMessage renders a download link for a successful write_file tool result', async () => {

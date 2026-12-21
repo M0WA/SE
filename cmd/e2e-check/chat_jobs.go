@@ -582,6 +582,157 @@ func (c *client) checkChatJobPinnedPersistence() error {
 	return nil
 }
 
+// extrasPrompt asks for a turn that must call the always-on datetime tool, so
+// the saved assistant message has tool_results to check.
+const extrasPrompt = "Use your datetime tool to tell me the current UTC year. Reply with just the 4-digit year."
+
+// checkChatExtrasPersistAcrossReload proves the display-only extras of a
+// pinned chat's assistant message -- the tool results (and thinking blocks,
+// when the model returned any) of the turn -- are saved by the server and
+// come back with the chat, as after a page reload: the chat listing carries
+// them, the page's own PATCH resync (the loaded history sent back unchanged)
+// keeps them, and a following turn (sent as role/content only) both still
+// works and leaves them in place. That none of it ever reaches the model is
+// proven by the Go end-to-end test (test/chat_extras_e2e_test.go), which can
+// see the upstream request; a live check cannot.
+func (c *client) checkChatExtrasPersistAcrossReload() error {
+	var chat pinnedChatResponse
+	if _, err := c.postJSON(pathAccountChats, map[string]any{
+		"title": "e2e-check-chat-extras", "agent_id": "",
+		"history": []map[string]string{{"role": "user", "content": extrasPrompt}},
+	}, &chat); err != nil {
+		return err
+	}
+	if chat.ID == "" {
+		return fmt.Errorf("expected a non-empty chat id, got %+v", chat)
+	}
+	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + chat.ID) }()
+
+	acc, err := c.startChatJob(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}}, "web_search": false, "chat_id": chat.ID,
+	})
+	if err != nil {
+		return err
+	}
+	st, err := c.waitChatJob(acc.JobID)
+	if err != nil {
+		return err
+	}
+	if st.gpuUnavailable() {
+		return skip("chat unavailable (gpu_mode_unavailable)")
+	}
+	if st.Status != "done" {
+		return fmt.Errorf("expected the job to end done, got %q (%s)", st.Status, st.Error)
+	}
+	var tools []toolResult
+	var thinking []thinkingBlock
+	_ = json.Unmarshal(st.Raw["tool_results"], &tools)
+	_ = json.Unmarshal(st.Raw["thinking"], &thinking)
+	if len(tools) == 0 {
+		return fmt.Errorf("expected the datetime tool to be called, got no tool_results -- either it's not configured as always-on or MCP wiring is broken")
+	}
+
+	// "Reload": the listing's assistant message carries the extras.
+	saved, err := c.findPinnedChat(chat.ID)
+	if err != nil {
+		return err
+	}
+	if len(saved.History) != 2 || saved.History[1]["role"] != "assistant" {
+		return fmt.Errorf("expected the saved chat to end with the assistant's answer (2 messages), got %d", len(saved.History))
+	}
+	if err := checkSavedExtras(saved.History[1], tools, thinking); err != nil {
+		return err
+	}
+
+	// The page's resync: the history exactly as loaded goes back through PATCH.
+	before, _ := json.Marshal(saved.History[1])
+	if _, err := c.patchJSON(pathAccountChats+"/"+chat.ID, map[string]any{
+		"title": "e2e-check-chat-extras", "agent_id": "", "history": saved.History,
+	}, nil); err != nil {
+		return fmt.Errorf("PATCH with the loaded history (extras included): %w", err)
+	}
+	resynced, err := c.findPinnedChat(chat.ID)
+	if err != nil {
+		return err
+	}
+	if len(resynced.History) != 2 {
+		return fmt.Errorf("the resync changed the history length to %d", len(resynced.History))
+	}
+	if after, _ := json.Marshal(resynced.History[1]); string(after) != string(before) {
+		return fmt.Errorf("a PATCH resync of the loaded history changed the assistant message:\nbefore %s\nafter  %s", truncate(before, 300), truncate(after, 300))
+	}
+
+	// A following turn sends role/content only and must still work.
+	next, err := c.startChatJob(map[string]any{
+		"messages": []map[string]string{
+			{"role": "user", "content": extrasPrompt}, {"role": "assistant", "content": st.answer()},
+			{"role": "user", "content": "Say OK."},
+		},
+		"web_search": false, "chat_id": chat.ID,
+	})
+	if err != nil {
+		return err
+	}
+	nst, err := c.waitChatJob(next.JobID)
+	if err != nil {
+		return err
+	}
+	if nst.Status != "done" || nst.answer() == "" {
+		return fmt.Errorf("the follow-up turn did not answer: status %q (%s)", nst.Status, nst.Error)
+	}
+	final, err := c.findPinnedChat(chat.ID)
+	if err != nil {
+		return err
+	}
+	if len(final.History) != 4 {
+		return fmt.Errorf("expected 4 saved messages after the follow-up turn, got %d", len(final.History))
+	}
+	if err := checkSavedExtras(final.History[1], tools, thinking); err != nil {
+		return fmt.Errorf("after the follow-up turn: %w", err)
+	}
+	return nil
+}
+
+// checkSavedExtras compares a listed assistant message's stored extras with
+// the job result's: tool results by name (capped at 50, newest kept) and
+// thinking blocks by round (capped at 20; required only when the job had any).
+func checkSavedExtras(msg map[string]any, tools []toolResult, thinking []thinkingBlock) error {
+	stored, _ := msg["tool_results"].([]any)
+	want := tools
+	if len(want) > 50 {
+		want = want[len(want)-50:]
+	}
+	if len(stored) != len(want) {
+		return fmt.Errorf("expected %d saved tool_results on the assistant message, got %d", len(want), len(stored))
+	}
+	for i, raw := range stored {
+		entry, _ := raw.(map[string]any)
+		if entry["tool_name"] != want[i].ToolName {
+			return fmt.Errorf("saved tool_results[%d].tool_name = %v, want %q", i, entry["tool_name"], want[i].ToolName)
+		}
+	}
+	if len(thinking) == 0 {
+		return nil
+	}
+	if len(thinking) > 20 {
+		thinking = thinking[len(thinking)-20:]
+	}
+	storedThinking, _ := msg["thinking"].([]any)
+	if len(storedThinking) != len(thinking) {
+		return fmt.Errorf("expected %d saved thinking blocks on the assistant message, got %d", len(thinking), len(storedThinking))
+	}
+	for i, raw := range storedThinking {
+		entry, _ := raw.(map[string]any)
+		if round, _ := entry["round"].(float64); int(round) != thinking[i].Round {
+			return fmt.Errorf("saved thinking[%d].round = %v, want %d", i, entry["round"], thinking[i].Round)
+		}
+		if text, _ := entry["text"].(string); strings.TrimSpace(text) == "" {
+			return fmt.Errorf("saved thinking[%d] has no text", i)
+		}
+	}
+	return nil
+}
+
 // chatOptionsTopKeys etc. pin GET /chat/options' exact key sets: the public
 // endpoint must carry nothing about the model itself.
 var (
