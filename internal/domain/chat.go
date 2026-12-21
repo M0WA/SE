@@ -2,6 +2,7 @@ package domain
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -103,7 +104,90 @@ type ChatEndpoint struct {
 	// FIRST call at least, since that one has no earlier partial response
 	// to fall back on if it times out.
 	CompletionTimeoutSeconds int
-	UpdatedAt                time.Time
+	// Sampling holds the Default entry's own optional sampling parameters
+	// (see ChatSampling). Like MaxContextTokens and CompletionTimeoutSeconds
+	// above, this is a model-dependent property: it belongs to the built-in
+	// "Default" model entry here, and to each ChatModel row for the others.
+	// Use ResolveEffectiveChatModel/WithEffective to get the values that
+	// apply to the model actually serving a turn.
+	Sampling  ChatSampling
+	UpdatedAt time.Time
+}
+
+// MaxChatCompletionTimeoutSeconds is the largest CompletionTimeoutSeconds an
+// admin may configure (30 minutes, matching httpchat's own client ceiling).
+const MaxChatCompletionTimeoutSeconds = 1800
+
+// MaxChatSystemPromptAdditionRunes bounds ChatModel.SystemPromptAddition.
+const MaxChatSystemPromptAdditionRunes = 20000
+
+// ChatSampling holds optional per-model sampling parameters. A nil field is
+// "unset": it is omitted from the completion request so the backend applies
+// its own default -- NOT zero, which is a valid explicit value for
+// Temperature and TopK.
+type ChatSampling struct {
+	Temperature     *float64 // 0..2
+	TopP            *float64 // (0, 1]
+	TopK            *int     // >= 0
+	MaxOutputTokens *int     // > 0, sent as max_tokens
+}
+
+// Validate checks every set field's range. The returned messages are shown
+// to admins verbatim (restapi uses them as the 400 body).
+func (s ChatSampling) Validate() error {
+	// Written as "not (in range)" so NaN, which fails every comparison, is
+	// rejected too (JSON cannot carry NaN/Inf, but a non-REST caller can).
+	if s.Temperature != nil && !(*s.Temperature >= 0 && *s.Temperature <= 2) {
+		return errors.New("temperature must be between 0 and 2")
+	}
+	if s.TopP != nil && !(*s.TopP > 0 && *s.TopP <= 1) {
+		return errors.New("top_p must be greater than 0 and at most 1")
+	}
+	if s.TopK != nil && *s.TopK < 0 {
+		return errors.New("top_k must not be negative")
+	}
+	if s.MaxOutputTokens != nil && *s.MaxOutputTokens <= 0 {
+		return errors.New("max_output_tokens must be greater than 0")
+	}
+	return nil
+}
+
+// ChatModelSettings is the set of properties that depend on which chat model
+// serves a turn: the context budget, the per-call completion timeout, an
+// optional extra system prompt, and the sampling parameters. Each ChatModel
+// row carries its own; the built-in Default entry keeps them on ChatEndpoint
+// (see DefaultModelSettings).
+type ChatModelSettings struct {
+	// MaxContextTokens: see ChatEndpoint.MaxContextTokens (0 = no trimming).
+	MaxContextTokens int
+	// CompletionTimeoutSeconds: see ChatEndpoint.CompletionTimeoutSeconds
+	// (0 = httpchat's built-in default).
+	CompletionTimeoutSeconds int
+	// SystemPromptAddition, when non-blank, is injected as an extra leading
+	// system message right after ChatEndpoint.SystemPrompt.
+	SystemPromptAddition string
+	Sampling             ChatSampling
+}
+
+// DefaultModelSettings returns the settings of the built-in "Default" model
+// entry, which live on the endpoint itself. The Default entry has no
+// SystemPromptAddition: it just uses the global SystemPrompt.
+func (e ChatEndpoint) DefaultModelSettings() ChatModelSettings {
+	return ChatModelSettings{
+		MaxContextTokens:         e.MaxContextTokens,
+		CompletionTimeoutSeconds: e.CompletionTimeoutSeconds,
+		Sampling:                 e.Sampling,
+	}
+}
+
+// WithEffective returns a copy of e that talks to eff's upstream model with
+// eff's settings; every other field (BaseURL, APIKey, prompts, ...) is kept.
+func (e ChatEndpoint) WithEffective(eff EffectiveChatModel) ChatEndpoint {
+	e.Model = eff.Upstream
+	e.MaxContextTokens = eff.Settings.MaxContextTokens
+	e.CompletionTimeoutSeconds = eff.Settings.CompletionTimeoutSeconds
+	e.Sampling = eff.Settings.Sampling
+	return e
 }
 
 // ChatCompletionReserveFraction is the fraction of a model's advertised max

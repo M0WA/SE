@@ -802,6 +802,9 @@ type chatModelProber interface {
 	ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint) (tokens int, ok bool, err error)
 }
 
+// (See chatModelExactProber in admin_chat_models.go for the exact-match
+// variant used for per-model rows.)
+
 // embeddingCandidateRequest is a not-yet-saved HTTP endpoint config,
 // probed by handleAdminEmbeddingsModels/handleAdminEmbeddingsTest. ID,
 // when set, names the already-saved endpoint being edited -- see
@@ -997,18 +1000,14 @@ func validateEmbeddingEndpointRequest(w http.ResponseWriter, req embeddingEndpoi
 
 // validateChatEndpointRequest mirrors validateEmbeddingEndpointRequest's
 // ChunkSizeTokens check: MaxContextTokens shares the same "0 disables,
-// negative invalid" convention.
+// negative invalid" convention. The model-dependent fields (the Default
+// entry's own values) are checked by validateChatSettingsFields.
 func validateChatEndpointRequest(w http.ResponseWriter, req chatEndpointRequest) bool {
-	if req.MaxContextTokens < 0 {
-		http.Error(w, "max_context_tokens must not be negative", http.StatusBadRequest)
+	if !validateChatSettingsFields(w, req.chatSettingsFields) {
 		return false
 	}
 	if req.WebSearchResultCount < 0 {
 		http.Error(w, "web_search_result_count must not be negative", http.StatusBadRequest)
-		return false
-	}
-	if req.CompletionTimeoutSeconds < 0 {
-		http.Error(w, "completion_timeout_seconds must not be negative", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -1575,11 +1574,16 @@ func (h *Handler) currentEmbeddingEndpoints(ctx context.Context) []domain.Embedd
 }
 
 type chatEndpointRequest struct {
-	BaseURL          string `json:"base_url"`
-	APIKey           string `json:"api_key"`
-	Model            string `json:"model"`
-	Enabled          bool   `json:"enabled"`
-	MaxContextTokens int    `json:"max_context_tokens"`
+	BaseURL string `json:"base_url"`
+	APIKey  string `json:"api_key"`
+	Model   string `json:"model"`
+	Enabled bool   `json:"enabled"`
+	// chatSettingsFields (max_context_tokens, completion_timeout_seconds,
+	// temperature, top_p, top_k, max_output_tokens) are the built-in Default
+	// model entry's own values -- see domain.ChatEndpoint. MaxContextTokens
+	// 0 is auto-detected on save; CompletionTimeoutSeconds 0 means "use
+	// httpchat's own default (300s)".
+	chatSettingsFields
 	WebSearchEnabled bool   `json:"web_search_enabled"`
 	WebSearchBaseURL string `json:"web_search_base_url"`
 	// WebSearchResultCount mirrors domain.ChatEndpoint.WebSearchResultCount
@@ -1592,10 +1596,6 @@ type chatEndpointRequest struct {
 	// empty means no agent specialization. Not cross-checked against
 	// agents, same convention as domain.Agent.MCPServerIDs.
 	DefaultAgentID string `json:"default_agent_id"`
-	// CompletionTimeoutSeconds mirrors domain.ChatEndpoint.
-	// CompletionTimeoutSeconds exactly -- <= 0 means "use httpchat's own
-	// default (300s)."
-	CompletionTimeoutSeconds int `json:"completion_timeout_seconds"`
 	// ClearAPIKey is meaningful only to a PATCH: GET never echoes a stored
 	// key, so blank means "left unchanged," this flag means "remove it" --
 	// mirrors embeddingEndpointRequest.ClearAPIKey exactly.
@@ -1606,10 +1606,12 @@ type chatEndpointResponse struct {
 	BaseURL string `json:"base_url"`
 	// HasAPIKey reports only whether a key is set, never its value -- same
 	// redacted-summary treatment toEmbeddingEndpointResponse already gives.
-	HasAPIKey        bool   `json:"has_api_key"`
-	Model            string `json:"model"`
-	Enabled          bool   `json:"enabled"`
-	MaxContextTokens int    `json:"max_context_tokens"`
+	HasAPIKey bool   `json:"has_api_key"`
+	Model     string `json:"model"`
+	Enabled   bool   `json:"enabled"`
+	// chatSettingsFields mirrors chatEndpointRequest's -- the Default
+	// entry's own values; unset sampling is emitted as explicit null.
+	chatSettingsFields
 	WebSearchEnabled bool   `json:"web_search_enabled"`
 	WebSearchBaseURL string `json:"web_search_base_url"`
 	// WebSearchResultCount mirrors chatEndpointRequest.WebSearchResultCount
@@ -1620,22 +1622,19 @@ type chatEndpointResponse struct {
 	SystemPrompt string `json:"system_prompt"`
 	// DefaultAgentID mirrors chatEndpointRequest.DefaultAgentID exactly --
 	// see that field's doc comment.
-	DefaultAgentID string `json:"default_agent_id"`
-	// CompletionTimeoutSeconds mirrors chatEndpointRequest.
-	// CompletionTimeoutSeconds exactly -- see that field's doc comment.
-	CompletionTimeoutSeconds int       `json:"completion_timeout_seconds"`
-	UpdatedAt                time.Time `json:"updated_at"`
+	DefaultAgentID string    `json:"default_agent_id"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func toChatEndpointResponse(e domain.ChatEndpoint) chatEndpointResponse {
 	return chatEndpointResponse{
 		BaseURL: e.BaseURL, HasAPIKey: e.APIKey != "", Model: e.Model, Enabled: e.Enabled,
-		MaxContextTokens: e.MaxContextTokens, UpdatedAt: e.UpdatedAt,
-		WebSearchEnabled: e.WebSearchEnabled, WebSearchBaseURL: e.WebSearchBaseURL,
-		WebSearchResultCount:     e.WebSearchResultCount,
-		SystemPrompt:             e.SystemPrompt,
-		DefaultAgentID:           e.DefaultAgentID,
-		CompletionTimeoutSeconds: e.CompletionTimeoutSeconds,
+		chatSettingsFields: chatSettingsFieldsFrom(e.MaxContextTokens, e.CompletionTimeoutSeconds, e.Sampling),
+		UpdatedAt:          e.UpdatedAt,
+		WebSearchEnabled:   e.WebSearchEnabled, WebSearchBaseURL: e.WebSearchBaseURL,
+		WebSearchResultCount: e.WebSearchResultCount,
+		SystemPrompt:         e.SystemPrompt,
+		DefaultAgentID:       e.DefaultAgentID,
 	}
 }
 
@@ -1722,9 +1721,13 @@ func (h *Handler) handleAdminChatEndpoint(w http.ResponseWriter, r *http.Request
 			SystemPrompt:             req.SystemPrompt,
 			DefaultAgentID:           req.DefaultAgentID,
 			CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
+			Sampling:                 req.sampling(),
 		}
 		if e.MaxContextTokens <= 0 {
-			e.MaxContextTokens = h.autoDetectMaxContextTokens(r.Context(), e)
+			// e.APIKey is the stored (sealed) value; the probe needs plaintext.
+			probe := e
+			probe.APIKey = h.decryptAPIKey(e.APIKey)
+			e.MaxContextTokens = h.autoDetectMaxContextTokens(r.Context(), probe)
 		}
 		e.UpdatedAt = time.Now().UTC()
 		if err := h.chatEndpoints.SetChatEndpoint(r.Context(), e); err != nil {

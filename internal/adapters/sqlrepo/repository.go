@@ -190,6 +190,9 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if err := r.migrateChatEndpointColumns(ctx); err != nil {
 		return err
 	}
+	if err := r.migrateChatModelColumns(ctx); err != nil {
+		return err
+	}
 	if err := r.migrateSessionColumns(ctx); err != nil {
 		return err
 	}
@@ -364,7 +367,69 @@ func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "system_prompt", "system_prompt TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "chat_endpoint", existing, "default_agent_id", "default_agent_id TEXT NOT NULL DEFAULT ''")
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "default_agent_id", "default_agent_id TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// completion_timeout_seconds: domain.ChatEndpoint.CompletionTimeoutSeconds
+	// existed long before it had a column (it was silently never persisted),
+	// so 0 ("httpchat's built-in default") is the only value an old row can
+	// have had. The four sampling columns are NULL = unset = omitted from
+	// the request. DOUBLE PRECISION is a valid spelling on all three
+	// dialects (SQLite maps it to REAL affinity; a bare REAL would be a
+	// 4-byte float on Postgres).
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "completion_timeout_seconds", "completion_timeout_seconds INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "temperature", "temperature DOUBLE PRECISION NULL"); err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "top_p", "top_p DOUBLE PRECISION NULL"); err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "chat_endpoint", existing, "top_k", "top_k INTEGER NULL"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chat_endpoint", existing, "max_output_tokens", "max_output_tokens INTEGER NULL")
+}
+
+// migrateChatModelColumns adds the model-dependent columns (see
+// domain.ChatModelSettings) to a chat_models table predating them. Defaults:
+// 0, empty string and NULL, i.e. "no trimming", "httpchat default timeout", "no
+// addition", "sampling unset".
+//
+// One-time backfill, only in the run that actually adds max_context_tokens:
+// the context budget used to be one global value on chat_endpoint that every
+// model (including an already-active non-default row) was trimmed against,
+// so each existing row inherits that value instead of silently losing
+// trimming on upgrade. Not re-run later: a row an admin deliberately set to
+// 0 stays 0.
+func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "chat_models")
+	if err != nil {
+		return err
+	}
+	addedContext := !existing["max_context_tokens"]
+	for _, col := range []struct{ name, ddl string }{
+		{"max_context_tokens", "max_context_tokens INTEGER NOT NULL DEFAULT 0"},
+		{"completion_timeout_seconds", "completion_timeout_seconds INTEGER NOT NULL DEFAULT 0"},
+		{"system_prompt_addition", "system_prompt_addition TEXT NOT NULL DEFAULT ''"},
+		{"temperature", "temperature DOUBLE PRECISION NULL"},
+		{"top_p", "top_p DOUBLE PRECISION NULL"},
+		{"top_k", "top_k INTEGER NULL"},
+		{"max_output_tokens", "max_output_tokens INTEGER NULL"},
+	} {
+		if err := r.addColumnIfMissing(ctx, "chat_models", existing, col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	if !addedContext {
+		return nil
+	}
+	backfill := r.ph(`UPDATE chat_models SET max_context_tokens = (SELECT max_context_tokens FROM chat_endpoint WHERE id = %s) WHERE max_context_tokens = 0 AND EXISTS (SELECT 1 FROM chat_endpoint WHERE id = %s AND max_context_tokens > 0)`, 1, 2)
+	if _, err := r.db.ExecContext(ctx, backfill, chatEndpointRowID, chatEndpointRowID); err != nil {
+		return fmt.Errorf("backfilling chat model context budgets: %w", err)
+	}
+	return nil
 }
 
 // migrateSessionColumns adds role/user_id to a sessions table that predates
@@ -554,12 +619,13 @@ func (r *Repository) ensureIndex(ctx context.Context, table, indexName, column s
 // search/admin/crawl migrate the same table at once: both see a
 // column/index missing, both add it, and the loser gets an
 // already-exists/duplicate error though it's created either way. Covers
-// Postgres's/MySQL's phrasings.
+// Postgres's/MySQL's/SQLite's phrasings.
 func isAlreadyExistsError(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, "already exists") ||
 		strings.Contains(msg, "duplicate key value violates unique constraint") ||
-		strings.Contains(msg, "Duplicate column name")
+		strings.Contains(msg, "Duplicate column name") ||
+		strings.Contains(msg, "duplicate column name") // SQLite
 }
 
 // isForeignKeyViolationError reports whether err is a foreign key
@@ -3050,7 +3116,7 @@ func scanEmbeddingEndpoint(row scanner) (domain.EmbeddingHTTPEndpoint, error) {
 // key.
 const chatEndpointRowID = "default"
 
-const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, updated_at"
+const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, updated_at"
 
 // GetChatEndpoint returns the single admin-configured chat endpoint, or
 // ports.ErrChatEndpointNotConfigured if it has never been saved.
@@ -3081,7 +3147,10 @@ func (r *Repository) SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint)
 		// WebSearchResultCount.
 		chatEndpointRowID, e.BaseURL, e.APIKey, e.Model, e.Enabled, false, 0,
 		e.MaxContextTokens, e.WebSearchEnabled, e.WebSearchBaseURL, e.WebSearchResultCount,
-		e.SystemPrompt, e.DefaultAgentID, e.UpdatedAt.UTC().Format(crawledAtLayout),
+		e.SystemPrompt, e.DefaultAgentID, e.CompletionTimeoutSeconds,
+		nullFloat(e.Sampling.Temperature), nullFloat(e.Sampling.TopP),
+		nullInt(e.Sampling.TopK), nullInt(e.Sampling.MaxOutputTokens),
+		e.UpdatedAt.UTC().Format(crawledAtLayout),
 	)
 	if err != nil {
 		return fmt.Errorf("setting chat endpoint: %w", err)
@@ -3092,6 +3161,8 @@ func (r *Repository) SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint)
 func scanChatEndpoint(row scanner) (domain.ChatEndpoint, error) {
 	var e domain.ChatEndpoint
 	var updatedAt string
+	var temperature, topP sql.NullFloat64
+	var topK, maxOutput sql.NullInt64
 	// ragEnabledUnused/ragResultCountUnused: rag_enabled/rag_result_count
 	// are orphaned columns -- domain.ChatEndpoint has no RAG concept
 	// anymore, but the columns stay (no schema migration needed), so
@@ -3100,9 +3171,11 @@ func scanChatEndpoint(row scanner) (domain.ChatEndpoint, error) {
 	var ragResultCountUnused int
 	if err := row.Scan(&e.BaseURL, &e.APIKey, &e.Model, &e.Enabled, &ragEnabledUnused,
 		&ragResultCountUnused, &e.MaxContextTokens, &e.WebSearchEnabled, &e.WebSearchBaseURL,
-		&e.WebSearchResultCount, &e.SystemPrompt, &e.DefaultAgentID, &updatedAt); err != nil {
+		&e.WebSearchResultCount, &e.SystemPrompt, &e.DefaultAgentID, &e.CompletionTimeoutSeconds,
+		&temperature, &topP, &topK, &maxOutput, &updatedAt); err != nil {
 		return domain.ChatEndpoint{}, err
 	}
+	e.Sampling = scanSampling(temperature, topP, topK, maxOutput)
 	e.UpdatedAt = parseCrawledAt(updatedAt)
 	return e, nil
 }

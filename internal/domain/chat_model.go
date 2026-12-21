@@ -13,6 +13,50 @@ type ChatModel struct {
 	Enabled bool
 	// Position orders the list ascending (ties broken by Name).
 	Position int
+	// Model-dependent properties (see ChatModelSettings for the meaning of
+	// each). Flat fields rather than an embedded struct, so keyed literals
+	// stay short; Settings() groups them.
+	MaxContextTokens         int
+	CompletionTimeoutSeconds int
+	SystemPromptAddition     string
+	Sampling                 ChatSampling
+}
+
+// Settings returns m's model-dependent properties as a ChatModelSettings.
+func (m ChatModel) Settings() ChatModelSettings {
+	return ChatModelSettings{
+		MaxContextTokens:         m.MaxContextTokens,
+		CompletionTimeoutSeconds: m.CompletionTimeoutSeconds,
+		SystemPromptAddition:     m.SystemPromptAddition,
+		Sampling:                 m.Sampling,
+	}
+}
+
+// EffectiveChatModel is what actually serves a turn: the upstream model id
+// to send plus that model's own settings. Resolved is false when the active
+// id named a missing or disabled row and the Default entry was used instead.
+type EffectiveChatModel struct {
+	ModelID  string
+	Upstream string
+	Settings ChatModelSettings
+	Resolved bool
+}
+
+// ResolveEffectiveChatModel is the one resolver mapping an active-model id to
+// the model (and settings) used for a turn. "" is the endpoint's Default
+// entry. An enabled row resolves to itself. A missing or disabled id falls
+// back to ALL of the Default entry's values (including its context budget)
+// with Resolved=false.
+func ResolveEffectiveChatModel(id string, models []ChatModel, endpoint ChatEndpoint) EffectiveChatModel {
+	if id == "" {
+		return EffectiveChatModel{ModelID: "", Upstream: endpoint.Model, Settings: endpoint.DefaultModelSettings(), Resolved: true}
+	}
+	for _, m := range models {
+		if m.ID == id && m.Enabled {
+			return EffectiveChatModel{ModelID: id, Upstream: m.Model, Settings: m.Settings(), Resolved: true}
+		}
+	}
+	return EffectiveChatModel{ModelID: id, Upstream: endpoint.Model, Settings: endpoint.DefaultModelSettings(), Resolved: false}
 }
 
 // NewChatModelID derives an ID from a display name like NewAgentID does,

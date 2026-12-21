@@ -1498,7 +1498,17 @@ paths:
         GET/PATCH response never echoes the real key back (see
         has_api_key), leaving api_key blank here preserves whatever's
         already stored rather than clearing it -- clear_api_key is the
-        explicit way to actually remove it.
+        explicit way to actually remove it. The Default model entry's own
+        context budget, completion timeout and sampling (max_context_tokens,
+        completion_timeout_seconds, temperature, top_p, top_k,
+        max_output_tokens) live on this row, so an omitted sampling field
+        resets to null (the backend's own default), not to its previous
+        value -- send the whole body. 400 (text/plain) with
+        "max_context_tokens must not be negative", "completion_timeout_seconds
+        must not be negative", "completion_timeout_seconds must not exceed
+        1800", "temperature must be between 0 and 2", "top_p must be greater
+        than 0 and at most 1", "top_k must not be negative" or
+        "max_output_tokens must be greater than 0".
       requestBody:
         required: true
         content:
@@ -1743,7 +1753,10 @@ paths:
         The allow-list an administrator picks the instance's ONE active chat
         model from (PUT /admin/api/chat-active-model); users never choose a
         model. All rows share the single chat endpoint's base URL and API key;
-        only the model id sent upstream differs. Ordered by position, then name.
+        only the model id sent upstream differs -- plus each row's own
+        context budget, completion timeout, system prompt addition and
+        sampling (see ChatModelRequest). Unset sampling values are returned
+        as explicit null. Ordered by position, then name.
       responses:
         "200":
           description: OK
@@ -1760,7 +1773,18 @@ paths:
       description: >-
         The id is minted server-side from name (deduped). 400 on an empty
         or oversize name (max 100) or model (max 200), or a model value
-        already present in another row (case-sensitive).
+        already present in another row (case-sensitive), or an out-of-range
+        per-model setting (plain-text message: "max_context_tokens must not
+        be negative", "completion_timeout_seconds must not be negative",
+        "completion_timeout_seconds must not exceed 1800", "temperature must
+        be between 0 and 2", "top_p must be greater than 0 and at most 1",
+        "top_k must not be negative", "max_output_tokens must be greater than
+        0", "system_prompt_addition too long"). When max_context_tokens is 0
+        the server makes a best-effort probe of the saved chat endpoint
+        (GET {base_url}/models, exact match on this row's model id, 25%
+        reserved for the completion) and stores the detected budget; any
+        failure (endpoint unset/unreachable, model not served right now)
+        stores 0 -- never a failed save.
       requestBody:
         required: true
         content:
@@ -1781,10 +1805,15 @@ paths:
       tags: [admin]
       summary: Replace a selectable chat model's editable fields
       description: >-
-        Full replace, same validation as POST (the duplicate-model check
-        excludes this row). 409 when the row is the active chat model (or the
-        target of a running switch) and the update would disable it or change
-        its upstream model; renames and position edits stay allowed.
+        Full replace, same validation (and the same max_context_tokens: 0
+        auto-detect) as POST -- the duplicate-model check excludes this row,
+        and an omitted new field resets to 0 / "" / null, so send the whole
+        body. 409 when the row is the active chat model (or the target of a
+        running switch) and the update would disable it or change its
+        upstream model; renames, position edits and the per-model settings
+        (context budget, timeout, system prompt addition, sampling) stay
+        allowed on the active row and take effect on the next chat turn
+        without reloading the GPU backend.
       parameters:
         - name: id
           in: path
@@ -3483,7 +3512,7 @@ components:
           type: boolean
           description: >-
             True when one or more of the conversation's older messages were
-            dropped server-side to fit ChatEndpointOptions.max_context_tokens
+            dropped server-side to fit the active model's context budget
             before this answer was generated -- omitted (reads as false) when
             nothing was trimmed. The client resends its whole message history
             on every call (the backend keeps no session state), so this is
@@ -3542,9 +3571,11 @@ components:
         max_context_tokens:
           type: integer
           description: >-
-            Echoes ChatEndpointOptions.max_context_tokens. Omitted (reads
-            as 0) when no budget is configured, meaning trimming never
-            happens.
+            The active model's context budget: its chat-models row's
+            max_context_tokens, or ChatEndpointOptions.max_context_tokens
+            while "Default" is active. Omitted (reads as 0) when no budget
+            is configured, meaning trimming never happens. The only
+            per-model number a public response carries.
 
     ToolCallResult:
       type: object
@@ -3559,8 +3590,24 @@ components:
         output: { type: string, description: "The tool's raw result content, as text, capped in size. Empty when err is set." }
         err: { type: string, description: "Non-empty if the tool call failed or timed out, or couldn't be resolved (unknown tool, no reachable server); output is empty then." }
 
+    ChatSampling:
+      type: object
+      description: >-
+        Optional sampling parameters sent with every completion request. An
+        unset (null) value is omitted from the request so the backend's own
+        default applies -- which is not the same as 0: temperature 0 and
+        top_k 0 are valid, explicit values and are sent as such. Responses
+        always include all four keys, null when unset.
+      properties:
+        temperature: { type: number, nullable: true, minimum: 0, maximum: 2, description: "Sent as temperature. null = backend default." }
+        top_p: { type: number, nullable: true, exclusiveMinimum: true, minimum: 0, maximum: 1, description: "Sent as top_p; greater than 0 and at most 1. null = backend default." }
+        top_k: { type: integer, nullable: true, minimum: 0, description: "Sent as top_k (not part of the base OpenAI schema; the backend must accept it). null = backend default." }
+        max_output_tokens: { type: integer, nullable: true, minimum: 1, description: "Sent as max_tokens. Reasoning models spend thinking tokens against this limit, so too low a value can cut the answer off. null = backend default." }
+
     ChatEndpointOptions:
       type: object
+      allOf:
+        - $ref: "#/components/schemas/ChatSampling"
       properties:
         base_url: { type: string }
         model: { type: string }
@@ -3570,7 +3617,10 @@ components:
         max_context_tokens:
           type: integer
           description: >-
-            Bounds how many tokens' worth of conversation (leading system
+            The Default model entry's context budget (applies while "Default"
+            is the active model; every ChatModel row has its own, see
+            ChatModelRequest.max_context_tokens). Bounds how many tokens'
+            worth of conversation (leading system
             messages + history) is sent to the model, approximated by
             character count. Older messages are dropped first, always
             keeping the most recent. On PATCH, 0 (or omitted) is
@@ -3635,8 +3685,10 @@ components:
             plus retries recovering from a model that emits a tool call as
             literal text instead of a real one), each bounded
             independently by this value -- not a shared budget for the
-            whole turn. 0 (or omitted) uses the built-in default (300s). A
-            negative value is rejected with 400.
+            whole turn. 0 (or omitted) uses the built-in default (300s). The
+            Default model entry's timeout (every ChatModel row has its own).
+            Persisted (older versions silently dropped it). A negative value
+            or one over 1800 is rejected with 400.
 
     ChatEndpointRequest:
       description: >-
@@ -3944,11 +3996,35 @@ components:
     ChatModelRequest:
       type: object
       required: [name, model]
+      allOf:
+        - $ref: "#/components/schemas/ChatSampling"
       properties:
         name: { type: string, maxLength: 100, description: Display label. }
         model: { type: string, maxLength: 200, description: Upstream model id sent to the chat backend; unique among rows. }
         enabled: { type: boolean }
         position: { type: integer, description: Ascending sort order. }
+        max_context_tokens:
+          type: integer
+          minimum: 0
+          description: >-
+            This model's context budget (estimated tokens of leading prompts
+            plus history sent per turn; older messages are dropped first).
+            0 on POST/PATCH is auto-detected from the model's advertised max
+            context length (see POST /admin/api/chat-models); a stored 0
+            means no trimming.
+        completion_timeout_seconds:
+          type: integer
+          minimum: 0
+          maximum: 1800
+          description: Bounds each completion call to this model; 0 (or omitted) uses the built-in default (300s).
+        system_prompt_addition:
+          type: string
+          maxLength: 20000
+          description: >-
+            Appended as a second system message right after the chat
+            endpoint's global system_prompt, whenever this model is the
+            active one. Empty (the default) adds nothing. Counts into the
+            global-prompt share of the token usage and is never trimmed.
 
     ChatActiveModelRequest:
       type: object

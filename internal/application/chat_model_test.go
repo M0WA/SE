@@ -49,8 +49,10 @@ func TestChatService_ActiveModel_Resolved(t *testing.T) {
 	if got := completer.calledEndpt.Model; got != "fast-upstream" {
 		t.Errorf("expected the active model, got %q", got)
 	}
-	if completer.calledEndpt.MaxContextTokens != 1234 {
-		t.Errorf("expected MaxContextTokens kept, got %d", completer.calledEndpt.MaxContextTokens)
+	// "fast" is a row with its own (zero) budget: the endpoint's 1234 is the
+	// Default entry's value and must not leak into another model.
+	if completer.calledEndpt.MaxContextTokens != 0 {
+		t.Errorf("expected the row's own MaxContextTokens, got %d", completer.calledEndpt.MaxContextTokens)
 	}
 }
 

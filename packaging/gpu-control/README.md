@@ -236,6 +236,22 @@ registered chat unit.
 5. In searchengine's admin Chat page add the model to the chat-model list
    with **Model == the alias**.
 
+### Match the searchengine context budget to the unit's context length
+
+Each chat model row in searchengine's admin Chat Settings carries its own
+**Max context tokens** (the budget of conversation sent per turn). Keep it at
+or below what the unit really serves with, less the 25% reply reserve the
+admin page's auto-detect applies: `llama-chat.service` serves `-c 32768` and
+`vllm-chat-huihui.service` serves `--max-model-len 32768`, so both packaged
+models are seeded with 24576 (32768 x 0.75; a test pins the seeds to these
+two numbers). If you change `-c` / `--max-model-len` in a unit (or register
+another model), change that model's Max context tokens to match -- 0
+("auto-detect on save") only works while the backend serves that exact model
+at that moment, and otherwise stores 0, which means no trimming and lets an
+over-long conversation reach the backend. The same per-model page also holds
+the completion timeout, an extra system prompt and the sampling
+defaults; none of those need a unit change or a reload.
+
 ### The Huihui vLLM unit (`vllm-chat-huihui.service`)
 
 The package also ships `vllm-chat-huihui.service`, a second vLLM unit for

@@ -77,7 +77,7 @@ func TestListChatModels_ScanErrorOnNullColumn(t *testing.T) {
 	ctx := context.Background()
 	for _, q := range []string{
 		`DROP TABLE chat_models`,
-		`CREATE TABLE chat_models (id TEXT, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER)`,
+		`CREATE TABLE chat_models (id TEXT, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER, max_context_tokens INTEGER, completion_timeout_seconds INTEGER, system_prompt_addition TEXT, temperature REAL, top_p REAL, top_k INTEGER, max_output_tokens INTEGER)`,
 		`INSERT INTO chat_models (id) VALUES ('x')`,
 	} {
 		if _, err := repo.db.ExecContext(ctx, q); err != nil {

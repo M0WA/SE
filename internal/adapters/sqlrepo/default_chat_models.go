@@ -17,6 +17,18 @@ import (
 // domain.NewChatModelID-minted, since SeedDefaultChatModels only ever runs
 // against an empty table (no existing-ID set to dedupe against).
 //
+// MaxContextTokens is seeded explicitly (24576) rather than left at 0
+// ("no trimming"): both units serve a 32768-token context (llama.cpp:
+// "-c 32768" in llama-chat.service; vLLM: "--max-model-len 32768" in
+// vllm-chat-huihui.service), and domain.AutoMaxContextTokens(32768) reserves
+// 25% of it for the completion, i.e. 24576. Seeding goes through
+// CreateChatModel, which never runs the admin API's auto-detect probe, so 0
+// would persist as "no trimming"; and llama.cpp's /v1/models does not report
+// a max_model_len to probe anyway. default_chat_models_test.go pins the
+// number to the two unit files. Sampling is left unset (nil) and the
+// timeout at 0 (httpchat default): no vendor recommendation is recorded in
+// this repo, so every backend keeps its own defaults.
+//
 // The built-in "Default" entry (the ChatEndpoint's own Model) is not a row
 // and is never seeded.
 var defaultChatModels = []domain.ChatModel{
@@ -26,6 +38,8 @@ var defaultChatModels = []domain.ChatModel{
 		Model:    "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF",
 		Enabled:  true,
 		Position: 10,
+
+		MaxContextTokens: 24576,
 	},
 	{
 		ID:       "huihui_qwen3_6_27b_u",
@@ -33,6 +47,8 @@ var defaultChatModels = []domain.ChatModel{
 		Model:    "huihui-ai/Huihui-Qwen3.6-27B-abliterated",
 		Enabled:  true,
 		Position: 20,
+
+		MaxContextTokens: 24576,
 	},
 }
 

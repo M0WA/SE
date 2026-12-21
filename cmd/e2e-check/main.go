@@ -201,6 +201,8 @@ func main() {
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
+		{"admin: chat model per-model settings validate (400) without saving", c.checkAdminChatModelSettingsValidation},
+		{"admin: chat endpoint exposes the Default entry's persisted timeout/context/sampling", c.checkAdminChatEndpointSettings},
 		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
@@ -257,6 +259,7 @@ func main() {
 		}
 		adminModel := []check{
 			{"plain chat (no tools)", c.checkPlainChat},
+			{"public chat response carries no per-model settings (token_usage only)", c.checkPublicChatNoModelSettings},
 			{"chat: math answer is numerically correct", c.checkMathChat},
 			{"web-search-gated chat", c.checkWebSearchChat},
 			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
@@ -3737,6 +3740,43 @@ type adminChatModel struct {
 	Model    string `json:"model"`
 	Enabled  bool   `json:"enabled"`
 	Position int    `json:"position"`
+	// Per-model settings. Sampling values are pointers: null (unset, the
+	// backend's own default) is a different thing from an explicit 0.
+	MaxContextTokens         int      `json:"max_context_tokens"`
+	CompletionTimeoutSeconds int      `json:"completion_timeout_seconds"`
+	SystemPromptAddition     string   `json:"system_prompt_addition"`
+	Temperature              *float64 `json:"temperature"`
+	TopP                     *float64 `json:"top_p"`
+	TopK                     *int     `json:"top_k"`
+	MaxOutputTokens          *int     `json:"max_output_tokens"`
+}
+
+// requestBody is the COMPLETE POST/PATCH body for this row: PATCH is a full
+// replace, so every editable field -- including the per-model settings and
+// explicit null sampling -- has to be sent or it resets.
+func (m adminChatModel) requestBody() map[string]any {
+	return map[string]any{
+		"name": m.Name, "model": m.Model, "enabled": m.Enabled, "position": m.Position,
+		"max_context_tokens":         m.MaxContextTokens,
+		"completion_timeout_seconds": m.CompletionTimeoutSeconds,
+		"system_prompt_addition":     m.SystemPromptAddition,
+		"temperature":                m.Temperature,
+		"top_p":                      m.TopP,
+		"top_k":                      m.TopK,
+		"max_output_tokens":          m.MaxOutputTokens,
+	}
+}
+
+// sameChatModelSettings reports whether a and b carry identical per-model
+// settings (null vs 0 matters for the sampling pointers).
+func sameChatModelSettings(a, b adminChatModel) bool {
+	eqF := func(x, y *float64) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	eqI := func(x, y *int) bool { return (x == nil) == (y == nil) && (x == nil || *x == *y) }
+	return a.MaxContextTokens == b.MaxContextTokens &&
+		a.CompletionTimeoutSeconds == b.CompletionTimeoutSeconds &&
+		a.SystemPromptAddition == b.SystemPromptAddition &&
+		eqF(a.Temperature, b.Temperature) && eqF(a.TopP, b.TopP) &&
+		eqI(a.TopK, b.TopK) && eqI(a.MaxOutputTokens, b.MaxOutputTokens)
 }
 
 // activeModelStatus mirrors GET/PUT /admin/api/chat-active-model's body.
@@ -3921,7 +3961,7 @@ func (c *client) checkActiveRowGuarded(rowID string) func() error {
 		if status, err := c.deleteRequest(pathAdminChatModels + "/" + rowID); status != http.StatusConflict {
 			return fmt.Errorf("expected 409 deleting the active chat model row, got %d (%v)", status, err)
 		}
-		// PATCH replaces every editable field, so send the row's own.
+		// PATCH replaces every editable field (settings included), so send the row's own.
 		var rows []adminChatModel
 		if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
 			return err
@@ -3932,8 +3972,8 @@ func (c *client) checkActiveRowGuarded(rowID string) func() error {
 				row = m
 			}
 		}
-		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID,
-			map[string]any{"name": row.Name, "model": row.Model, "enabled": false, "position": row.Position})
+		row.Enabled = false
+		status, body, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+rowID, row.requestBody())
 		if err != nil {
 			return err
 		}
@@ -3962,11 +4002,18 @@ func (c *client) activateAndWait(modelID string) error {
 	}
 }
 
-// checkAdminChatModelCRUD round-trips a scratch allow-list row: create,
-// admin list, duplicate upstream id rejected, delete, second delete 404. The
-// row reuses the chat endpoint's own model as its upstream id (GET
-// /admin/api/chat-endpoint's model), and is never activated, so it can never
-// reload the live GPU host.
+// pf/pi are pointer literals for the sampling fields.
+func pf(v float64) *float64 { return &v }
+func pi(v int) *int         { return &v }
+
+// checkAdminChatModelCRUD round-trips a scratch allow-list row: create (with
+// every per-model setting), admin list shows them, duplicate upstream id
+// rejected, a full-replace PATCH round-trips the settings (null sampling
+// stays null, an explicit 0 temperature/top_k stays 0), delete, second
+// delete 404. The row reuses the chat endpoint's own model as its upstream
+// id (GET /admin/api/chat-endpoint's model), is created with an explicit
+// context budget (so the server never probes the live endpoint), and is
+// never activated, so it can never reload the live GPU host.
 func (c *client) checkAdminChatModelCRUD() error {
 	var endpoint struct {
 		Model string `json:"model"`
@@ -3978,7 +4025,12 @@ func (c *client) checkAdminChatModelCRUD() error {
 	if upstream == "" {
 		upstream = "e2e-check-scratch-model"
 	}
-	body := map[string]any{"name": scratchName, "model": upstream, "enabled": true, "position": 999}
+	want := adminChatModel{
+		Name: scratchName, Model: upstream, Enabled: true, Position: 999,
+		MaxContextTokens: 4096, CompletionTimeoutSeconds: 120, SystemPromptAddition: "e2e-check scratch addition",
+		Temperature: pf(0), TopP: pf(0.9), TopK: pi(0), MaxOutputTokens: pi(256),
+	}
+	body := want.requestBody()
 	var created adminChatModel
 	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
 		return err
@@ -3992,6 +4044,9 @@ func (c *client) checkAdminChatModelCRUD() error {
 			_, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID)
 		}
 	}()
+	if !sameChatModelSettings(want, created) {
+		return fmt.Errorf("POST response lost per-model settings: want %+v, got %+v", want, created)
+	}
 
 	var all []adminChatModel
 	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
@@ -3999,6 +4054,11 @@ func (c *client) checkAdminChatModelCRUD() error {
 	}
 	if !containsChatModel(all, created.ID) {
 		return fmt.Errorf("created model %q not in the admin list", created.ID)
+	}
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(want, m) {
+			return fmt.Errorf("admin list does not show the stored per-model settings: want %+v, got %+v", want, m)
+		}
 	}
 
 	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
@@ -4009,12 +4069,195 @@ func (c *client) checkAdminChatModelCRUD() error {
 		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
 	}
 
+	// Full-replace PATCH: only temperature 0 and top_k 0 stay set (explicit
+	// zeros), top_p and max_output_tokens go back to null, the addition is
+	// cleared, and the budget/timeout change.
+	patched := want
+	patched.MaxContextTokens, patched.CompletionTimeoutSeconds, patched.SystemPromptAddition = 8192, 0, ""
+	patched.TopP, patched.MaxOutputTokens = nil, nil
+	var after adminChatModel
+	if _, err := c.patchJSON(pathAdminChatModels+"/"+created.ID, patched.requestBody(), &after); err != nil {
+		return err
+	}
+	if !sameChatModelSettings(patched, after) {
+		return fmt.Errorf("PATCH response: want %+v, got %+v", patched, after)
+	}
+	all = nil
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return err
+	}
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(patched, m) {
+			return fmt.Errorf("after PATCH the list shows %+v, want %+v (null sampling must stay null, 0 must stay 0)", m, patched)
+		}
+	}
+
 	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
 		return err
 	}
 	deleted = true
 	if st, _ := c.deleteRequest(pathAdminChatModels + "/" + created.ID); st != http.StatusNotFound {
 		return fmt.Errorf("expected 404 on a second delete, got %d", st)
+	}
+	return nil
+}
+
+// chatSettingsInvalid lists one out-of-range value per rule; each must be
+// answered 400 with the matching message, on both a chat model row and the
+// chat endpoint's own Default values.
+var chatSettingsInvalid = []struct {
+	field   string
+	value   any
+	message string
+}{
+	{"max_context_tokens", -1, "max_context_tokens must not be negative"},
+	{"completion_timeout_seconds", -1, "completion_timeout_seconds must not be negative"},
+	{"completion_timeout_seconds", 1801, "completion_timeout_seconds must not exceed 1800"},
+	{"temperature", 2.5, "temperature must be between 0 and 2"},
+	{"top_p", 0, "top_p must be greater than 0 and at most 1"},
+	{"top_k", -1, "top_k must not be negative"},
+	{"max_output_tokens", 0, "max_output_tokens must be greater than 0"},
+}
+
+// checkAdminChatModelSettingsValidation proves every out-of-range per-model
+// setting is rejected with 400 and its message, on POST /admin/api/chat-models
+// and on PATCH /admin/api/chat-endpoint (the Default entry's values). Every
+// request is rejected before anything is saved, so nothing is created or
+// changed -- a stray 2xx would be a failure AND leave a scratch row behind,
+// which the deferred cleanup removes.
+func (c *client) checkAdminChatModelSettingsValidation() error {
+	var created []adminChatModel
+	defer func() {
+		for _, m := range created {
+			_, _ = c.deleteRequest(pathAdminChatModels + "/" + m.ID)
+		}
+	}()
+	for _, tc := range chatSettingsInvalid {
+		row := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-" + tc.field, Enabled: true, MaxContextTokens: 4096}
+		body := row.requestBody()
+		body[tc.field] = tc.value
+		status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
+		if err != nil {
+			return err
+		}
+		if status < 400 {
+			var m adminChatModel
+			if json.Unmarshal(raw, &m) == nil && m.ID != "" {
+				created = append(created, m)
+			}
+		}
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
+			return fmt.Errorf("POST chat-models with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+		}
+	}
+	long := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-addition", Enabled: true, MaxContextTokens: 4096, SystemPromptAddition: strings.Repeat("x", 20001)}
+	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, long.requestBody())
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest || !strings.Contains(string(raw), "system_prompt_addition too long") {
+		return fmt.Errorf("expected 400 \"system_prompt_addition too long\" for a 20001-character addition, got %d: %s", status, truncate(raw, 200))
+	}
+
+	// The Default entry's own values: send the endpoint's current body with
+	// one value out of range (rejected before saving, so the live endpoint
+	// is never changed -- re-read below to prove it).
+	var current map[string]any
+	if _, err := c.getJSON(pathAdminChatEndpoint, &current); err != nil {
+		return err
+	}
+	for _, tc := range chatSettingsInvalid {
+		body := map[string]any{}
+		for k, v := range current {
+			body[k] = v
+		}
+		delete(body, "has_api_key")
+		delete(body, "updated_at")
+		body[tc.field] = tc.value
+		status, raw, err := c.doJSONRaw(http.MethodPatch, pathAdminChatEndpoint, body)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
+			return fmt.Errorf("PATCH chat-endpoint with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+		}
+	}
+	var again map[string]any
+	if _, err := c.getJSON(pathAdminChatEndpoint, &again); err != nil {
+		return err
+	}
+	for _, k := range chatEndpointSettingsKeys {
+		if fmt.Sprint(current[k]) != fmt.Sprint(again[k]) {
+			return fmt.Errorf("a rejected PATCH changed the chat endpoint's %s: %v -> %v", k, current[k], again[k])
+		}
+	}
+	return nil
+}
+
+// chatEndpointSettingsKeys are the Default entry's per-model values on the
+// chat endpoint (GET/PATCH /admin/api/chat-endpoint).
+var chatEndpointSettingsKeys = []string{"max_context_tokens", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"}
+
+// checkAdminChatEndpointSettings is the read-only half of the persistence
+// check for the Default entry's values: GET /admin/api/chat-endpoint must
+// carry every settings key (a number, or null for unset sampling), including
+// completion_timeout_seconds -- which an earlier version accepted on PATCH
+// but never stored, so GET always answered 0. It never PATCHes the live
+// endpoint.
+func (c *client) checkAdminChatEndpointSettings() error {
+	status, raw, err := c.getJSONRaw(pathAdminChatEndpoint)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathAdminChatEndpoint, status, truncate(raw, 200))
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	for _, k := range chatEndpointSettingsKeys {
+		v, ok := fields[k]
+		if !ok {
+			return fmt.Errorf("GET %s has no %q", pathAdminChatEndpoint, k)
+		}
+		var n *float64
+		if err := json.Unmarshal(v, &n); err != nil {
+			return fmt.Errorf("%s must be a number or null, got %s", k, v)
+		}
+		if n == nil && (k == "max_context_tokens" || k == "completion_timeout_seconds") {
+			return fmt.Errorf("%s must be a number, got null", k)
+		}
+	}
+	return nil
+}
+
+// checkPublicChatNoModelSettings proves a public chat answer exposes no
+// per-model setting: the only model-dependent number is token_usage's
+// max_context_tokens (the active model's budget); nothing else about the
+// model's sampling, timeout or system prompt addition is returned.
+func (c *client) checkPublicChatNoModelSettings() error {
+	var raw map[string]json.RawMessage
+	if _, err := c.postJSON("/chat", map[string]any{
+		"messages":   []map[string]string{{"role": "user", "content": pingPrompt}},
+		"web_search": false,
+	}, &raw); err != nil {
+		return err
+	}
+	for _, k := range []string{"system_prompt_addition", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "max_context_tokens", "model"} {
+		if _, ok := raw[k]; ok {
+			return fmt.Errorf("the public chat response must not carry %q at top level", k)
+		}
+	}
+	var usage map[string]json.RawMessage
+	if err := json.Unmarshal(raw["token_usage"], &usage); err != nil {
+		return fmt.Errorf("token_usage missing or not an object: %w", err)
+	}
+	allowed := map[string]bool{"global_prompt_tokens": true, "user_prompt_tokens": true, "agent_prompt_tokens": true, "tool_prompt_tokens": true, "history_tokens": true, "max_context_tokens": true}
+	for k := range usage {
+		if !allowed[k] {
+			return fmt.Errorf("token_usage carries an unexpected key %q", k)
+		}
 	}
 	return nil
 }

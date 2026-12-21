@@ -2,6 +2,7 @@ package sqlrepo_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
@@ -102,5 +103,146 @@ func TestChatModels_ClosedDBErrors(t *testing.T) {
 	}
 	if err := repo.DeleteChatModel(ctx, "a"); err == nil {
 		t.Error("delete: expected error")
+	}
+}
+
+func TestChatModels_SettingsRoundTripCreateListUpdate(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	full := domain.ChatModel{
+		ID: "full", Name: "Full", Model: "m-full", Enabled: true,
+		MaxContextTokens: 24576, CompletionTimeoutSeconds: 600, SystemPromptAddition: "Answer in German.",
+		Sampling: domain.ChatSampling{Temperature: fptr(0), TopP: fptr(0.95), TopK: iptr(0), MaxOutputTokens: iptr(1024)},
+	}
+	bare := domain.ChatModel{ID: "bare", Name: "Bare", Model: "m-bare", Enabled: true, Position: 1}
+	for _, m := range []domain.ChatModel{full, bare} {
+		if err := repo.CreateChatModel(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := repo.ListChatModels(ctx)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list: %+v, %v", got, err)
+	}
+	f := got[0]
+	if f.ID != "full" || f.MaxContextTokens != 24576 || f.CompletionTimeoutSeconds != 600 || f.SystemPromptAddition != "Answer in German." {
+		t.Errorf("scalar settings not persisted: %+v", f)
+	}
+	s := f.Sampling
+	if s.Temperature == nil || *s.Temperature != 0 || s.TopP == nil || *s.TopP != 0.95 || s.TopK == nil || *s.TopK != 0 || s.MaxOutputTokens == nil || *s.MaxOutputTokens != 1024 {
+		t.Errorf("sampling (incl. explicit zeros) not persisted: %+v", s)
+	}
+	if got[1].Sampling != (domain.ChatSampling{}) || got[1].MaxContextTokens != 0 || got[1].SystemPromptAddition != "" {
+		t.Errorf("a bare row must read back with nil sampling (NULL), got %+v", got[1])
+	}
+
+	// Update replaces every settings column, nil resetting to NULL.
+	upd := bare
+	upd.MaxContextTokens, upd.CompletionTimeoutSeconds, upd.SystemPromptAddition = 5, 6, "x"
+	upd.Sampling = domain.ChatSampling{TopK: iptr(7)}
+	full.Sampling = domain.ChatSampling{}
+	for _, m := range []domain.ChatModel{upd, full} {
+		if err := repo.UpdateChatModel(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ = repo.ListChatModels(ctx)
+	byID := map[string]domain.ChatModel{got[0].ID: got[0], got[1].ID: got[1]}
+	if b := byID["bare"]; b.MaxContextTokens != 5 || b.CompletionTimeoutSeconds != 6 || b.SystemPromptAddition != "x" || b.Sampling.TopK == nil || *b.Sampling.TopK != 7 || b.Sampling.Temperature != nil {
+		t.Errorf("update not persisted: %+v", b)
+	}
+	if fu := byID["full"]; fu.Sampling != (domain.ChatSampling{}) {
+		t.Errorf("update with nil sampling must reset to NULL, got %+v", fu.Sampling)
+	}
+}
+
+const legacyChatModelsDDL = `CREATE TABLE chat_models (
+	id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
+	enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0
+)`
+
+func openLegacyChatModelsDB(t *testing.T, endpointContext int) (string, *sql.DB) {
+	t.Helper()
+	dsn := uniqueSQLiteDSN(t)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, q := range []string{
+		legacyChatModelsDDL,
+		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES ('a', 'A', 'm-a', true, 1), ('b', 'B', 'm-b', true, 2)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if endpointContext >= 0 {
+		if _, err := db.Exec(`CREATE TABLE chat_endpoint (
+			id TEXT PRIMARY KEY, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL,
+			enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
+			rag_result_count INTEGER NOT NULL DEFAULT 0, max_context_tokens INTEGER NOT NULL DEFAULT 0,
+			web_search_enabled BOOLEAN NOT NULL DEFAULT false, web_search_base_url TEXT NOT NULL DEFAULT '',
+			web_search_result_count INTEGER NOT NULL DEFAULT 20, system_prompt TEXT NOT NULL DEFAULT '',
+			default_agent_id TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(`INSERT INTO chat_endpoint (id, base_url, model, max_context_tokens, updated_at) VALUES ('default', 'http://x', 'm', ?, '2026-01-01T00:00:00Z')`, endpointContext); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dsn, db
+}
+
+func TestMigrateChatModelColumns_UpgradesAndBackfillsContextFromEndpoint(t *testing.T) {
+	dsn, db := openLegacyChatModelsDB(t, 18000)
+	repo := reopenSQLiteTestRepo(t, dsn)
+	ctx := context.Background()
+	got, err := repo.ListChatModels(ctx)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list: %+v, %v", got, err)
+	}
+	for _, m := range got {
+		if m.MaxContextTokens != 18000 {
+			t.Errorf("%s: expected the endpoint's old budget backfilled, got %d", m.ID, m.MaxContextTokens)
+		}
+		if m.CompletionTimeoutSeconds != 0 || m.SystemPromptAddition != "" || m.Sampling != (domain.ChatSampling{}) {
+			t.Errorf("%s: other new columns must default to 0/''/NULL, got %+v", m.ID, m)
+		}
+		if m.Model == "" || m.Name == "" {
+			t.Errorf("existing fields must be untouched: %+v", m)
+		}
+	}
+
+	// Backfill must not re-run: a row an admin later sets to 0 stays 0, and a
+	// row that already has a value is never overwritten.
+	if _, err := db.Exec(`UPDATE chat_models SET max_context_tokens = 0 WHERE id = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE chat_models SET max_context_tokens = 99 WHERE id = 'b'`); err != nil {
+		t.Fatal(err)
+	}
+	repo2 := reopenSQLiteTestRepo(t, dsn)
+	got, _ = repo2.ListChatModels(ctx)
+	if got[0].MaxContextTokens != 0 || got[1].MaxContextTokens != 99 {
+		t.Errorf("second migrate must not re-run the backfill, got %+v", got)
+	}
+}
+
+func TestMigrateChatModelColumns_NoEndpointOrZeroBudgetLeavesRowsAtZero(t *testing.T) {
+	for name, endpointContext := range map[string]int{"no endpoint row/table": -1, "endpoint budget zero": 0} {
+		t.Run(name, func(t *testing.T) {
+			dsn, _ := openLegacyChatModelsDB(t, endpointContext)
+			repo := reopenSQLiteTestRepo(t, dsn)
+			got, err := repo.ListChatModels(context.Background())
+			if err != nil || len(got) != 2 {
+				t.Fatalf("list: %+v, %v", got, err)
+			}
+			for _, m := range got {
+				if m.MaxContextTokens != 0 {
+					t.Errorf("%s: expected 0, got %d", m.ID, m.MaxContextTokens)
+				}
+			}
+		})
 	}
 }
