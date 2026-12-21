@@ -26,6 +26,7 @@ flowchart LR
     MCPSandbox["cmd/mcp-sandbox<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPFiles["cmd/mcp-files<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPVision["cmd/mcp-vision<br/>spawned stdio subprocess<br/>(not a service)"]
+    MCPAgent["cmd/mcp-agent<br/>spawned stdio subprocess<br/>(not a service)"]
   end
 
   subgraph Core["Core: domain + ports + application"]
@@ -101,12 +102,14 @@ flowchart LR
   MCPClient -.->|"spawns as child process"| MCPSandbox
   MCPClient -.->|"spawns as child process"| MCPFiles
   MCPClient -.->|"spawns as child process"| MCPVision
+  MCPClient -.->|"spawns as child process"| MCPAgent
   MCPWeb -->|"web_search tool"| SearXNG
   MCPSandbox --> DockerSandbox
   DockerSandbox -.->|"docker CLI"| Docker
   MCPSandbox -->|"HTTP, per-turn bearer token<br/>/account/api/files (file_ids)"| Search
   MCPFiles -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
   MCPVision -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
+  MCPAgent -->|"HTTP, per-turn bearer token<br/>/account/api/agent/run"| Search
   MCPVision -->|"HTTP, X-Internal-API-Key<br/>/search/api/vision-similarity"| Search
 
   RestAPI -->|"HTTPS, hand-signed SigV4, netguard-checked<br/>per-request creds, never stored"| S3

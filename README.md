@@ -16,7 +16,7 @@ also served as a site at https://m0wa.github.io/SE/.
 | `cmd/search` | Public. Search UI, chat UI, `/search` API. |
 | `cmd/admin` | Internal. Every admin settings page and `/admin/api/*`. |
 | `cmd/crawl` | Internal only. Runs crawls, tracks job state. |
-| `cmd/mcp-{web,datetime,sandbox,files,vision}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
+| `cmd/mcp-{web,datetime,sandbox,files,vision,agent}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
 | `cmd/gpu-control` | Internal only, installs on the dedicated GPU host, never alongside the others. Root-privileged; switches the shared GPU between chat and Vision (image/video generation). Packaged separately -- see [packaging/gpu-control/](packaging/gpu-control/README.md). |
 
 ## Packaging
@@ -48,4 +48,4 @@ by hand after a release: `go run ./cmd/e2e-check -host <host> -creds <path>`
 (see `cmd/e2e-check/credentials.example.json` for the credentials file shape;
 never commit a real one). Opt-in flags run real, disruptive round trips:
 `-include-vision-generate` (Vision generation) and `-include-model-switch`
-(reloads the GPU host's chat backend to `-switch-model` and back).
+(reloads the GPU host's chat backend to `-switch-model` and back). The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit, and with `-include-model-switch` the no-reload-under-a-non-default-model check) need the `searchengine-mcp-agent` binary on the host: the run adds a scratch `e2e-check-mcp-agent` MCP server row when none exists (only if the binary lists its tools) and removes it again at the end, and skips those checks otherwise.

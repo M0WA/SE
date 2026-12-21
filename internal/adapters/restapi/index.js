@@ -170,9 +170,16 @@
     }
   }
 
+  // MODEL_SWITCH_NOTICE is shown when the picker changes: nothing is loaded until the next message
+  // is sent, and a switch to another backend then takes 1-2 minutes with no other visible sign.
+  const MODEL_SWITCH_NOTICE = 'Model selected. It loads when you send your next message; a switch can take up to 2 minutes.';
+  const MODEL_RELOAD_HINT = 'Still working: the chat model may be reloading, this can take up to 2 minutes…';
+  const MODEL_RELOAD_HINT_DELAY_MS = 8000;
+
   chatModelSelect.addEventListener('change', () => {
     const tab = activeTab();
     tab.modelId = chatModelSelect.value;
+    chatStatus.textContent = MODEL_SWITCH_NOTICE;
     void resyncPersistedChat(tab);
   });
 
@@ -1409,6 +1416,10 @@
     renderChatMessage('user', content);
     renderTabs();
     chatStatus.textContent = 'Thinking…';
+    // A slow first reply usually means the backend is reloading after a model switch; say so.
+    const hintTimer = setTimeout(() => {
+      if (tab.id === activeTabId) chatStatus.textContent = MODEL_RELOAD_HINT;
+    }, MODEL_RELOAD_HINT_DELAY_MS);
     try {
       const resp = await fetch('/chat', {
         method: 'POST',
@@ -1441,6 +1452,8 @@
       // anyone debugging from the console.
       console.error('chat request failed:', err);
       if (tab.id === activeTabId) chatStatus.textContent = 'Chat failed: could not reach the server.';
+    } finally {
+      clearTimeout(hintTimer);
     }
   }
 

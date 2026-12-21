@@ -99,10 +99,19 @@ func toToolCallResultResponses(results []domain.ToolCallResult) []toolCallResult
 // personalization nicety should never fail an otherwise-working turn.
 func (h *Handler) userCustomPromptFor(r *http.Request) string {
 	_, userID, ok := h.sessionRoleFor(r)
-	if !ok || userID == "" || h.users == nil {
+	if !ok {
 		return ""
 	}
-	u, err := h.users.GetUser(r.Context(), userID)
+	return h.userCustomPromptForUser(r.Context(), userID)
+}
+
+// userCustomPromptForUser is userCustomPromptFor for an already-resolved
+// userID (the agent-run callback has the token's user, not a session).
+func (h *Handler) userCustomPromptForUser(ctx context.Context, userID string) string {
+	if userID == "" || h.users == nil {
+		return ""
+	}
+	u, err := h.users.GetUser(ctx, userID)
 	if err != nil {
 		return ""
 	}
@@ -213,6 +222,7 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 		WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
 		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID, ModelID: req.ModelID,
 		UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, req.ChatID),
+		AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
 	})
 	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)

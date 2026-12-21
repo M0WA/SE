@@ -210,7 +210,7 @@ done
 
 ## 16. (Optional) Configure the built-in MCP tool servers
 
-The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
+The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files,vision,agent}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
 
 ## 17. (Optional) Configure an embedding and chat inference backend
 

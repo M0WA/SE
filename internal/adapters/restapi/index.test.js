@@ -2907,3 +2907,59 @@ test('loadPersistedChats restores model_id', async () => {
   assert.equal(tabs[0].modelId, 'big');
   assert.equal(tabs[1].modelId, '');
 });
+
+test('choosing a model tells the user it loads on the next message', () => {
+  global.fetch = async () => ({ ok: true, json: async () => ({}) });
+  const { renderModelSelectOptions } = loadFixture();
+  renderModelSelectOptions(twoModels());
+  modelSelect().value = 'big';
+  modelSelect().dispatchEvent(new window.Event('change'));
+  assert.match(document.getElementById('chat-status').textContent, /loads when you send your next message/);
+});
+
+test('a slow /chat reply shows the model-reload hint, cleared once the answer arrives', async () => {
+  let release;
+  global.fetch = (url) => {
+    if (url !== '/chat') return Promise.resolve({ ok: true, json: async () => ({}) });
+    return new Promise((resolve) => { release = () => resolve({ ok: true, json: async () => ({ answer: 'late' }) }); });
+  };
+  const realSetTimeout = global.setTimeout;
+  const timers = [];
+  global.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+  try {
+    const { sendChatMessage } = loadFixture();
+    const pending = sendChatMessage('q');
+    const hint = timers.find((t) => t[1] === 8000);
+    assert.ok(hint, 'a reload-hint timer is armed');
+    hint[0]();
+    assert.match(document.getElementById('chat-status').textContent, /may be reloading/);
+    release();
+    await pending;
+    assert.equal(document.getElementById('chat-status').textContent, '');
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+});
+
+test('the reload hint does not overwrite the status when the tab is no longer visible', async () => {
+  let release;
+  global.fetch = (url) => {
+    if (url !== '/chat') return Promise.resolve({ ok: true, json: async () => ({}) });
+    return new Promise((resolve) => { release = () => resolve({ ok: true, json: async () => ({ answer: 'late' }) }); });
+  };
+  const realSetTimeout = global.setTimeout;
+  const timers = [];
+  global.setTimeout = (fn, ms) => { timers.push([fn, ms]); return timers.length; };
+  try {
+    const { sendChatMessage, newChatTab } = loadFixture();
+    const pending = sendChatMessage('q');
+    newChatTab();
+    document.getElementById('chat-status').textContent = 'other tab';
+    timers.find((t) => t[1] === 8000)[0]();
+    assert.equal(document.getElementById('chat-status').textContent, 'other tab');
+    release();
+    await pending;
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+});

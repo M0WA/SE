@@ -198,6 +198,7 @@ func main() {
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: agent with empty mcp_server_ids gets no tools", c.checkAgentToolIsolation},
+		{"admin: ensure mcp-agent server row (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
 		{"admin: embedding endpoints (list)", c.checkAdminEmbeddingEndpointsList},
 		{"admin: embeddings recompute status", c.checkAdminEmbeddingsRecomputeStatus},
@@ -239,6 +240,10 @@ func main() {
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"mcp-files tool: write_file", c.checkWriteFile},
 			{"mcp-files tool: write_file with a large generated document (CV/resume)", c.checkWriteFileLargeGeneratedContent},
+			{"mcp-agent tool: ask_agent", c.checkAgentAsk},
+			{"mcp-agent tool: ask_agents parallel + order", c.checkAgentsParallel},
+			{"mcp-agent: task cap (more than 5 tasks)", c.checkAgentsTaskCap},
+			{"mcp-agent: depth limit (sub-agent has no agent tools)", c.checkAgentDepthLimit},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
 			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
 			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
@@ -257,11 +262,16 @@ func main() {
 				check{"sandbox file_ids (python+go): TXT", c.checkSandboxFileTXTBothLanguages},
 			)
 		}
+		if *includeModelSwitch {
+			phase3 = append(phase3,
+				check{"mcp-agent: sub-agents under a non-default model never reload the backend (-include-model-switch)", c.checkAgentsNonDefaultModel})
+		}
 		phase3 = append(phase3,
 			check{"persistent chat: delete (cascades files)", c.checkChatDelete},
 			check{"persistent chat: delete fork", c.checkChatForkDelete},
 		)
 		run(phase3)
+		c.removeScratchAgentServer(creds.AdminUser, creds.AdminPassword)
 	}
 
 	fmt.Printf("\n%d passed, %d failed, %d skipped (of %d) against %s\n", passed, failed, skipped, passed+failed+skipped, *host)
@@ -358,6 +368,9 @@ type client struct {
 	// be re-read at that point.
 	maxFileUploadKB     int
 	maxDocumentUploadKB int
+	// agentServer is ensured once as admin (ensureAgentServer), used by the
+	// mcp-agent checks in the regular-user phase and cleaned up at the end.
+	agentServer agentServerState
 }
 
 // freshClient shares nothing with c -- its own empty cookie jar -- for a
@@ -734,14 +747,16 @@ func (c *client) checkLogout() error {
 	return nil
 }
 
+type toolResult struct {
+	ToolName string `json:"tool_name"`
+	Output   string `json:"output"`
+	Err      string `json:"err"`
+}
+
 type chatResponse struct {
-	Answer      string `json:"answer"`
-	ToolResults []struct {
-		ToolName string `json:"tool_name"`
-		Output   string `json:"output"`
-		Err      string `json:"err"`
-	} `json:"tool_results"`
-	TokenUsage struct {
+	Answer      string       `json:"answer"`
+	ToolResults []toolResult `json:"tool_results"`
+	TokenUsage  struct {
 		AgentPromptTokens int `json:"agent_prompt_tokens"`
 	} `json:"token_usage"`
 }
@@ -752,6 +767,9 @@ type chatOptions struct {
 	webSearch bool
 	agentID   string
 	chatID    string
+	// modelID, when set, is sent as POST /chat's model_id (a non-default
+	// allow-listed chat model for this turn).
+	modelID string
 	// history, when non-empty, is sent as prior turns ahead of the new
 	// question -- lets a check build a real multi-turn conversation.
 	// Necessary because chatID alone does NOT do this: POST /chat's own
@@ -779,6 +797,9 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	}
 	if opts.chatID != "" {
 		body["chat_id"] = opts.chatID
+	}
+	if opts.modelID != "" {
+		body["model_id"] = opts.modelID
 	}
 	_, err := c.postJSON("/chat", body, &out)
 	return out, err

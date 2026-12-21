@@ -112,6 +112,25 @@ type ChatOptions struct {
 	// a short-lived per-turn bearer token (see restapi.fileTokenStore).
 	// Set alongside UserID, empty whenever it is.
 	FileAccessToken string
+	// AgentAccessToken, when non-empty, is passed as SE_AGENT_API_TOKEN to
+	// every active stdio-transport MCPServer, letting cmd/mcp-agent's
+	// ask_agent/ask_agents tools call back into /account/api/agent/run as
+	// this turn's signed-in user (see restapi.agentTokenStore). Ignored
+	// when SubAgent is set: a sub-run never receives one, which is the
+	// authoritative depth-1 limit.
+	AgentAccessToken string
+	// SubAgent marks this Chat call as a depth-1 sub-run started by
+	// cmd/mcp-agent's callback. It (a) never exports SE_AGENT_API_TOKEN,
+	// (b) drops any active mcp-agent server before the tools are opened,
+	// (c) drops discovered tools named ask_agent/ask_agents, and (d)
+	// prepends subAgentSystemPrompt as an extra leading system message.
+	SubAgent bool
+	// SkipModelEnsure skips ports.ChatModelEnsurer.EnsureChatModel
+	// entirely (the model id is still resolved via ModelID). Sub-runs set
+	// it: the parent turn already ensured the backend, and concurrent
+	// EnsureChatModel callers would otherwise hit its TryLock and get
+	// ports.ErrChatModelSwitching.
+	SkipModelEnsure bool
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -180,7 +199,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// Covers model_id "" too: endpoint.Model is then the default, so a
 	// previous override is switched back. The error is returned
 	// unwrapped so restapi's errors.Is mapping works.
-	if s.ensurer != nil {
+	if s.ensurer != nil && !opts.SkipModelEnsure {
 		if err := s.ensurer.EnsureChatModel(ctx, endpoint.Model); err != nil {
 			return ChatResult{}, err
 		}
@@ -239,6 +258,11 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 	}
 
+	// Depth limit (defense in depth): a sub-run never sees cmd/mcp-agent.
+	if opts.SubAgent {
+		activeServers = withoutAgentServers(activeServers)
+	}
+
 	// One MCP session spans the whole turn (discovery through every
 	// follow-up round) rather than reconnecting per call. Nil-safe: no
 	// mcpTools wired means a nil session and no discoveredTools.
@@ -255,9 +279,15 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		if opts.FileAccessToken != "" {
 			env["SE_FILES_API_TOKEN"] = opts.FileAccessToken
 		}
+		if opts.AgentAccessToken != "" && !opts.SubAgent {
+			env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
+		}
 		s.addVisionEnv(ctx, env)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
+		if opts.SubAgent {
+			discoveredTools = withoutAgentTools(discoveredTools)
+		}
 	}
 
 	messages := history
@@ -274,6 +304,9 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: endpoint.SystemPrompt}
 		leading = append(leading, msg)
 		tokenUsage.GlobalPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	if opts.SubAgent {
+		leading = append(leading, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: subAgentSystemPrompt})
 	}
 	if opts.UserCustomPrompt != "" {
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: opts.UserCustomPrompt}

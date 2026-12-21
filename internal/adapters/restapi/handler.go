@@ -306,6 +306,10 @@ type Handler struct {
 	// the request first.
 	files      ports.FileStore
 	fileTokens *fileTokenStore
+	// agentTokens holds the per-turn bearer tokens cmd/mcp-agent calls
+	// POST /account/api/agent/run with (see handleAgentRun). Always
+	// non-nil once New runs, like fileTokens.
+	agentTokens *agentTokenStore
 	// chats backs the self-service pinned-chat CRUD -- set on search-server
 	// only, same *sqlrepo.Repository as files. Also consulted by
 	// handleUploadFile/fileAccessTokenFor to verify a client-supplied
@@ -514,6 +518,7 @@ func New(cfg Config) *Handler {
 		userMCPServers:        cfg.UserMCPServers,
 		files:                 cfg.Files,
 		fileTokens:            newFileTokenStore(),
+		agentTokens:           newAgentTokenStore(),
 		chats:                 cfg.Chats,
 		health:                cfg.Health,
 		onCrawlComplete:       cfg.OnCrawlComplete,
@@ -594,6 +599,11 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/search/api/vision-similarity", h.handleVisionSimilarity)
 	mux.HandleFunc("/account/api/files", h.handleAccountFiles)
 	mux.HandleFunc("/account/api/files/{id}", h.handleAccountFile)
+	// /account/api/agent/run is deliberately NOT wrapped in requireAuthAPI,
+	// same reasoning as /account/api/files: cmd/mcp-agent calls it with a
+	// per-turn bearer token (never a session cookie), so handleAgentRun
+	// gates it itself.
+	mux.HandleFunc("/account/api/agent/run", h.handleAgentRun)
 	mux.HandleFunc("/account/api/chats", h.requireAuthAPI(h.handleAccountChats))
 	mux.HandleFunc("PATCH /account/api/chats/{id}", h.requireAuthAPI(h.handleAccountUpdateChat))
 	mux.HandleFunc("DELETE /account/api/chats/{id}", h.requireAuthAPI(h.handleAccountDeleteChat))

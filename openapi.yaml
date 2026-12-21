@@ -717,6 +717,81 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
+  /account/api/agent/run:
+    post:
+      tags: [account]
+      summary: Run one depth-1 sub-agent turn (cmd/mcp-agent callback)
+      description: >-
+        Internal endpoint backing cmd/mcp-agent's "ask_agent"/"ask_agents"
+        chat tools -- never called by a browser. Authenticated ONLY by
+        "Authorization: Bearer <token>", the short-lived (15 minute)
+        per-chat-turn token POST /chat mints for a signed-in user and
+        exports to every stdio MCP server as SE_AGENT_API_TOKEN; a session
+        cookie is not accepted (401), and the route is deliberately not
+        wrapped in the session-cookie gate, like /account/api/files. The
+        token fixes the user, the pinned chat (only if it was owned at mint
+        time), the model (chat_request.model_id as sent), the default
+        agent, and the web-search toggle; none can be changed from the
+        request body.
+
+
+        Runs a fresh, stateless chat turn as that user: own context, the
+        same tool set as the parent turn EXCEPT cmd/mcp-agent itself, the
+        parent's model (the GPU host's chat backend is never reloaded for a
+        sub-run), a bounded tool-call round count, and nothing persisted
+        as a chat. Depth is limited to 1: a sub-run is never given a token
+        and a token marked as a sub-run's is refused (403).
+
+
+        Caps per token: 3 concurrent runs and 20 runs in total (429), 16000
+        bytes per task, 32000 bytes per answer (longer answers are cut with
+        a "... [truncated, N bytes total]" note), and a server-side
+        timeout of 120 seconds per run (504). A request rejected with 400
+        does not count against the 20-run budget.
+      security: [{ agentToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AgentRunRequest" }
+      responses:
+        "200":
+          description: The sub-agent's final answer
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AgentRunResponse" }
+        "400":
+          description: >-
+            Invalid JSON, a blank or oversized task, an unknown or disabled
+            "agent" (the message lists the enabled agent names), or the
+            parent turn's model is no longer available ("model not
+            available").
+          content:
+            text/plain: { schema: { type: string } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403":
+          description: >-
+            The token belongs to a sub-agent run (depth limit). Defense in
+            depth: no code path mints such a token today.
+          content:
+            text/plain: { schema: { type: string } }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "429":
+          description: >-
+            This token already has 3 sub-agent runs in flight, or has spent
+            its 20-run budget.
+          content:
+            text/plain: { schema: { type: string } }
+        "502": { $ref: "#/components/responses/BadGateway" }
+        "503":
+          description: Chat is not configured, or the chat endpoint is disabled.
+          content:
+            text/plain: { schema: { type: string } }
+        "504":
+          description: The sub-agent exceeded the server-side 120 second timeout.
+          content:
+            text/plain: { schema: { type: string } }
+
   /account/api/chats:
     get:
       tags: [account]
@@ -2696,6 +2771,13 @@ components:
         Set by POST /login. Backed by a shared "sessions" table (not
         process-local memory), so a session created via admin-server is
         also honored by search-server, and vice versa.
+    agentToken:
+      type: http
+      scheme: bearer
+      description: >-
+        Per-chat-turn, in-memory token (15 minute TTL) minted by POST /chat
+        for a signed-in user and exported to stdio MCP servers as
+        SE_AGENT_API_TOKEN. Only POST /account/api/agent/run accepts it.
     internalToken:
       type: apiKey
       in: header
@@ -3312,6 +3394,35 @@ components:
             chat's own attached files; ignored (treated as unscoped)
             unless it actually names one of this session's own pinned
             chats.
+
+    AgentRunRequest:
+      type: object
+      required: [task]
+      properties:
+        task:
+          type: string
+          maxLength: 16000
+          description: The self-contained task for the sub-agent (non-blank, at most 16000 bytes).
+        agent:
+          type: string
+          description: >-
+            Optional admin-configured agent, by id or (case-insensitive,
+            unique) name; must be enabled. Omitted or empty uses the parent
+            turn's agent (or the chat endpoint's default agent).
+
+    AgentRunResponse:
+      type: object
+      required: [answer, agent_id, tool_calls]
+      properties:
+        answer:
+          type: string
+          description: The sub-agent's final answer, capped at 32000 bytes with a truncation note.
+        agent_id:
+          type: string
+          description: The agent id the run used; empty when none was selected explicitly (the endpoint default may still have applied).
+        tool_calls:
+          type: integer
+          description: How many tool calls the sub-agent made.
 
     ChatResponse:
       type: object
