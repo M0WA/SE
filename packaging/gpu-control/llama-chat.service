@@ -3,10 +3,10 @@ Description=llama.cpp chat server (alternative to vllm-chat.service)
 After=docker.service network.target
 Requires=docker.service
 # systemd itself guarantees a single chat backend: starting this unit
-# stops vllm-chat.service and vllm-chat-huihui.service (and vice versa when
-# they are started). gpu-control also stops the old unit before starting
-# the new one.
-Conflicts=vllm-chat.service vllm-chat-huihui.service
+# stops vllm-chat.service, vllm-chat-huihui.service and
+# vllm-chat-heretic.service (and vice versa when they are started).
+# gpu-control also stops the old unit before starting the new one.
+Conflicts=vllm-chat.service vllm-chat-huihui.service vllm-chat-heretic.service
 
 [Service]
 # Defaults for the Qwen3.6 GGUF. Override any of these by setting the variable in
