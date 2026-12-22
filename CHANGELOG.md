@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.121 - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Dependencies
+* chore(deps): Bump the go-minor-and-patch group across 1 directory with 5 updates by @dependabot[bot] in https://github.com/M0WA/SE/pull/449
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.120...v4.13.121
+
+
 ## v4.13.120 - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
