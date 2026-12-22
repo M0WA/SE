@@ -1047,6 +1047,7 @@ func TestComplete_AllEmptyLeadingSystemMessagesAreDropped(t *testing.T) {
 // completion timeout produces an error saying so, still unwrapping to context.DeadlineExceeded.
 func TestComplete_TimeoutNamesTheLimitAndWhereToRaiseIt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
 		case <-time.After(5 * time.Second):
@@ -1067,7 +1068,14 @@ func TestComplete_TimeoutNamesTheLimitAndWhereToRaiseIt(t *testing.T) {
 // keeps the plain call error: the model did not time out, the turn was cancelled.
 func TestComplete_CallerCancellationIsNotReportedAsAModelTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		<-r.Context().Done()
+		// Read the body first: Go's server only notices a closed client connection (and cancels
+		// r.Context()) once the request body has been consumed. The timer is a safety net so a
+		// hung handler can never block srv.Close().
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
 	}))
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
