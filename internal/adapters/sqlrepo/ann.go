@@ -323,7 +323,14 @@ func (r *Repository) ensureVectorColumn(ctx context.Context, provider string, sh
 	if err != nil {
 		return err
 	}
-	if found && (existingDims != dims || existingType != "halfvec") {
+	if found && existingDims == dims && existingType == "halfvec" {
+		// Already in place. Skip the ALTER below: ADD COLUMN IF NOT EXISTS takes an ACCESS EXCLUSIVE
+		// lock on documents before it notices the column exists, so with any transaction open on
+		// documents (a busy crawler) it waits out annDDLTimeout and ANN stays off for the whole
+		// process lifetime.
+		return tx.Commit()
+	}
+	if found {
 		// The model changed (see RunEmbeddingRecomputeJob), its shard count
 		// changed, or this predates the vector->halfvec switch -- pgvector's
 		// type is fixed once created, so drop the column and stale index and
@@ -384,6 +391,15 @@ func vectorColumnType(ctx context.Context, q queryRower, col string) (dims int, 
 // vectorShardCount splits a larger embedding around.
 func (r *Repository) ensureVectorIndex(ctx context.Context, provider string, shard, shards int) error {
 	col := vectorColumnNameFor(provider, shard, shards)
+	// Look the index up first: CREATE INDEX IF NOT EXISTS locks documents (blocking its writers while
+	// it waits for open transactions) even when the index already exists.
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_indexes WHERE indexname = ?)`, vectorIndexNameFor(provider, shard, shards)).Scan(&exists); err != nil {
+		return fmt.Errorf("checking for the pgvector index: %w", err)
+	}
+	if exists {
+		return nil
+	}
 	ddl := fmt.Sprintf(`CREATE INDEX IF NOT EXISTS %s ON documents USING hnsw (%s halfvec_cosine_ops)`, vectorIndexNameFor(provider, shard, shards), col)
 	if _, err := r.db.ExecContext(ctx, ddl); err != nil && !isAlreadyExistsError(err) {
 		return err

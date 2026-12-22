@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"searchengine/internal/adapters/sqlrepo"
 	"searchengine/internal/domain"
@@ -905,6 +906,53 @@ func TestEnableANN_MigratesPreExistingPlainVectorColumnToHalfvec(t *testing.T) {
 	}
 	if _, found := matches["legacy-doc"]; !found {
 		t.Errorf("expected legacy-doc backfilled into the migrated halfvec column and found via ANN, got %+v", matches)
+	}
+}
+
+// TestEnableANN_ExistingColumnAndIndexTakeNoTableLock is the regression test for ANN being switched off
+// for a whole process lifetime at startup: ALTER TABLE ... ADD COLUMN IF NOT EXISTS and CREATE INDEX
+// IF NOT EXISTS take a table lock even when the column and index already exist, so with a busy
+// crawler (any open transaction on documents) the second EnableANN waited out annDDLTimeout and gave
+// up. With the column and index already in place a second EnableANN must neither wait for, nor block,
+// a transaction that is open on documents.
+func TestEnableANN_ExistingColumnAndIndexTakeNoTableLock(t *testing.T) {
+	dsn := os.Getenv(testPostgresDSNEnv)
+	if dsn == "" {
+		t.Skip("TEST_POSTGRES_DSN not set; skipping pgvector ANN test")
+	}
+	repo, rawDB := newPostgresTestRepoAndRawDB(t, dsn)
+	ctx := context.Background()
+	const provider = "existing_lock"
+	const dims = 4
+
+	repo.EnableANN(ctx, map[string]int{provider: dims})
+	if !repo.ANNAvailable(provider) {
+		t.Skip("pgvector extension not available on this Postgres server; skipping ANN test")
+	}
+
+	// A transaction that has read documents and stays open, like a crawler's.
+	tx, err := rawDB.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("starting the open transaction: %v", err)
+	}
+	defer tx.Rollback()
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM documents`).Scan(&n); err != nil {
+		t.Fatalf("reading documents in the open transaction: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		repo.EnableANN(ctx, map[string]int{provider: dims})
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("EnableANN waited on a lock although the column and index already exist")
+	}
+	if !repo.ANNAvailable(provider) {
+		t.Error("expected ANN to stay available")
 	}
 }
 
