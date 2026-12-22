@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.119 - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Send one merged system message to the chat backend (fixes 400/500 on Qwen3.6 with an agent) by @M0WA in https://github.com/M0WA/SE/pull/458
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.118...v4.13.119
+
+
 ## v4.13.118 - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
