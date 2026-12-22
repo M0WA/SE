@@ -30,7 +30,14 @@ func requireDockerTests(t *testing.T) {
 // would, through CallTool, not by calling runInSandbox directly.
 func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient) *mcp.ClientSession {
 	t.Helper()
-	server := newServer(runner, network, systemPackages, files)
+	return connectedTestServerInstallOnly(t, runner, network, systemPackages, false, files)
+}
+
+// connectedTestServerInstallOnly is connectedTestServer with the install-only network mode
+// selectable (the mode a Web-off turn runs in).
+func connectedTestServerInstallOnly(t *testing.T, runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient) *mcp.ClientSession {
+	t.Helper()
+	server := newServer(runner, network, systemPackages, installOnly, files)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -543,5 +550,76 @@ func TestRunPythonTool_FileIDsWithoutASignedInUserIsAToolError(t *testing.T) {
 	}
 	if !strings.Contains(textContent(t, result), "no signed-in user") {
 		t.Errorf("expected a clear no-signed-in-user message, got %q", textContent(t, result))
+	}
+}
+
+func TestInstallOnlyFromEnv(t *testing.T) {
+	cases := []struct {
+		name    string
+		network bool
+		env     string
+		want    bool
+	}{
+		{"network on, web off", true, "0", true},
+		{"network on, web on", true, "1", false},
+		{"network on, unset", true, "", false},
+		{"network on, other value", true, "off", false},
+		{"network off, web off", false, "0", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SE_WEB_ENABLED", c.env)
+			if got := installOnlyFromEnv(c.network); got != c.want {
+				t.Errorf("installOnlyFromEnv(%v) with SE_WEB_ENABLED=%q = %v, want %v", c.network, c.env, got, c.want)
+			}
+		})
+	}
+}
+
+// TestListTools_InstallOnlyDescribesPackagesOnlyNetwork proves a Web-off turn tells the model the
+// network is only for package installs, still offers "packages", and does not claim network access.
+func TestListTools_InstallOnlyDescribesPackagesOnlyNetwork(t *testing.T) {
+	cs := connectedTestServerInstallOnly(t, dockersandbox.New(dockersandbox.Limits{}), true, true, true, nil)
+	tools, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools.Tools) != 2 {
+		t.Fatalf("expected 2 tools, got %d", len(tools.Tools))
+	}
+	for _, tool := range tools.Tools {
+		if !strings.Contains(tool.Description, "Internet access is switched off") || strings.Contains(tool.Description, "DOES have network access") {
+			t.Errorf("%s: unexpected network note in %q", tool.Name, tool.Description)
+		}
+		schema, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("marshalling schema: %v", err)
+		}
+		if !strings.Contains(string(schema), "packages") {
+			t.Errorf("%s: expected the packages parameter to stay available, schema %s", tool.Name, schema)
+		}
+	}
+}
+
+// TestRunPythonTool_InstallOnlyBlocksNetworkForTheCode runs a real call through the tool in the
+// Web-off mode: a package installs, the code's own network access is blocked.
+func TestRunPythonTool_InstallOnlyBlocksNetworkForTheCode(t *testing.T) {
+	requireDockerTests(t)
+	cs := connectedTestServerInstallOnly(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), true, false, true, nil)
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "run_python",
+		Arguments: map[string]any{
+			"packages": []string{"six"},
+			"code": "import six, urllib.request\nprint('six', six.__version__)\ntry:\n" +
+				"    urllib.request.urlopen('http://example.com', timeout=4)\n    print('reached')\n" +
+				"except Exception:\n    print('blocked')\n",
+		},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("CallTool: err=%v result=%+v", err, result)
+	}
+	out := textContent(t, result)
+	if !strings.Contains(out, "six") || !strings.Contains(out, "blocked") || strings.Contains(out, "reached") {
+		t.Errorf("expected six installed and the network blocked, got %s", out)
 	}
 }

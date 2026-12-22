@@ -103,3 +103,32 @@ func TestChatService_SubAgentWebOff_AlsoGetsNoWebPrompt(t *testing.T) {
 		t.Errorf("sub-run system messages = %q, want the no-web prompt last", got)
 	}
 }
+
+// TestChatService_MCPEnv_CarriesWebEnabled proves every spawned stdio server learns whether Web is
+// on for the turn: SE_WEB_ENABLED=1 when on (admin default or per-question), 0 when off.
+func TestChatService_MCPEnv_CarriesWebEnabled(t *testing.T) {
+	cases := []struct {
+		name     string
+		endpoint bool
+		opt      *bool
+		want     string
+	}{
+		{"admin default off", false, nil, "0"},
+		{"admin default on", true, nil, "1"},
+		{"per-question on over admin off", false, boolPtr(true), "1"},
+		{"per-question off over admin on", true, boolPtr(false), "0"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: c.endpoint}}
+			completer, servers, provider := mcpEnvTestFixtures()
+			svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: c.opt}); err != nil {
+				t.Fatal(err)
+			}
+			if got := provider.openedEnv["SE_WEB_ENABLED"]; got != c.want {
+				t.Errorf("env[SE_WEB_ENABLED] = %q, want %q (env=%v)", got, c.want, provider.openedEnv)
+			}
+		})
+	}
+}

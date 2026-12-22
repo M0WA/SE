@@ -620,3 +620,169 @@ func lastN(s string, n int) string {
 	}
 	return s[len(s)-n:]
 }
+
+// reachNetworkPython is a script that prints "reached" when it can fetch example.com and
+// "blocked" otherwise.
+const reachNetworkPython = "import urllib.request\ntry:\n" +
+	"    urllib.request.urlopen('http://example.com', timeout=4)\n" +
+	"    print('reached')\n" +
+	"except Exception:\n" +
+	"    print('blocked')\n"
+
+func TestMergeEnv(t *testing.T) {
+	got := mergeEnv([]string{"A=1", "GOMODCACHE=/tmp/go-mod", "B=2"}, []string{"GOMODCACHE=/deps/go-mod", "GOPROXY=off"})
+	want := []string{"A=1", "B=2", "GOMODCACHE=/deps/go-mod", "GOPROXY=off"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("mergeEnv = %v, want %v", got, want)
+	}
+	if got := mergeEnv(nil, nil); len(got) != 0 {
+		t.Errorf("mergeEnv(nil, nil) = %v, want empty", got)
+	}
+}
+
+// TestRun_InstallOnly_CodeHasNoNetwork proves the point of InstallOnlyNetwork: with Network on,
+// code that installs nothing still runs with no network.
+func TestRun_InstallOnly_CodeHasNoNetwork(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 30 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{Language: Python, Network: true, InstallOnlyNetwork: true, Code: reachNetworkPython})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.TrimSpace(res.Stdout) != "blocked" {
+		t.Errorf("expected no network for the code, got %+v", res)
+	}
+}
+
+// TestRun_InstallOnly_PythonPackageInstalledButCodeOffline proves the install container still
+// reaches the package index while the code container cannot reach the network, and that the
+// installed package is importable from the shared volume.
+func TestRun_InstallOnly_PythonPackageInstalledButCodeOffline(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 60 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{
+		Language: Python, Network: true, InstallOnlyNetwork: true, Packages: []string{"six"},
+		Code: "import six\nprint('six version', six.__version__)\n" + reachNetworkPython,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.ExitCode != 0 || !strings.Contains(res.Stdout, "six version") || !strings.Contains(res.Stdout, "blocked") || strings.Contains(res.Stdout, "reached") {
+		t.Errorf("expected six importable and the network blocked for the code, got %+v", res)
+	}
+}
+
+func TestRun_InstallOnly_GoModuleInstalledButCodeOffline(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 90 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{
+		Language: Go, Network: true, InstallOnlyNetwork: true, Packages: []string{"rsc.io/quote"},
+		Code: `package main
+
+import (
+	"fmt"
+	"net/http"
+	"time"
+
+	"rsc.io/quote"
+)
+
+func main() {
+	fmt.Println(quote.Hello())
+	c := http.Client{Timeout: 4 * time.Second}
+	if _, err := c.Get("http://example.com"); err != nil {
+		fmt.Println("blocked")
+	} else {
+		fmt.Println("reached")
+	}
+}
+`,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.ExitCode != 0 || res.Stdout == "" || !strings.Contains(res.Stdout, "blocked") || strings.Contains(res.Stdout, "reached") {
+		t.Errorf("expected the module's Hello() printed and the network blocked for the code, got %+v", res)
+	}
+}
+
+// TestRun_InstallOnly_InstallFailureIsOrdinaryResult proves a failing install (unknown package)
+// is a Result with a non-zero exit, and that the code never ran.
+func TestRun_InstallOnly_InstallFailureIsOrdinaryResult(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 60 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{
+		Language: Python, Network: true, InstallOnlyNetwork: true, Packages: []string{"this-package-does-not-exist-se-sandbox"},
+		Code: "print('code ran')\n",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if res.ExitCode == 0 || strings.Contains(res.Stdout, "code ran") {
+		t.Errorf("expected a failed install and no code run, got %+v", res)
+	}
+}
+
+// TestRun_InstallOnly_InstallTimeoutIsReported proves a timeout during the install phase is
+// reported as TimedOut and the code does not run.
+func TestRun_InstallOnly_InstallTimeoutIsReported(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 1 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{
+		Language: Python, Network: true, InstallOnlyNetwork: true, Packages: []string{"numpy"},
+		Code: "print('code ran')\n",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.TimedOut || strings.Contains(res.Stdout, "code ran") {
+		t.Errorf("expected the install to time out and the code not to run, got %+v", res)
+	}
+}
+
+// TestRun_InstallOnly_RemovesItsVolume proves the per-call dependency volume does not leak.
+func TestRun_InstallOnly_RemovesItsVolume(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 60 * time.Second})
+	if _, err := r.Run(context.Background(), RunOptions{Language: Python, Network: true, InstallOnlyNetwork: true, Packages: []string{"six"}, Code: "import six\n"}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out, err := exec.Command("docker", "volume", "ls", "-q", "--filter", "name=se-sandbox-deps-").Output()
+	if err != nil {
+		t.Fatalf("docker volume ls: %v", err)
+	}
+	if strings.TrimSpace(string(out)) != "" {
+		t.Errorf("dependency volume leaked: %q", out)
+	}
+}
+
+// TestRun_InstallOnlyIgnoredWithoutNetwork proves InstallOnlyNetwork changes nothing when Network
+// is false: packages are still ignored and the code still has no network.
+func TestRun_InstallOnlyIgnoredWithoutNetwork(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{})
+	res, err := r.Run(context.Background(), RunOptions{Language: Python, InstallOnlyNetwork: true, Packages: []string{"six"}, Code: reachNetworkPython})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.TrimSpace(res.Stdout) != "blocked" {
+		t.Errorf("expected the network blocked, got %+v", res)
+	}
+}
+
+// TestRun_InstallOnly_SystemPackagesStillInstalled proves OS packages are still installed (by the
+// provisioning container, which has the network) while the code container is offline.
+func TestRun_InstallOnly_SystemPackagesStillInstalled(t *testing.T) {
+	requireDockerTests(t)
+	r := New(Limits{Timeout: 120 * time.Second})
+	res, err := r.Run(context.Background(), RunOptions{
+		Language: Python, Network: true, InstallOnlyNetwork: true, SystemPackages: []string{"jq"},
+		Code: "import subprocess\nprint(subprocess.run(['jq', '--version'], capture_output=True, text=True).stdout.strip())\n" + reachNetworkPython,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(res.Stdout, "jq-") || !strings.Contains(res.Stdout, "blocked") {
+		t.Errorf("expected jq installed and the network blocked for the code, got %+v", res)
+	}
+}

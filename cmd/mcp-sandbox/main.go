@@ -92,11 +92,23 @@ func main() {
 		token:   bootstrap.GetEnv("SE_FILES_API_TOKEN", ""),
 		http:    &http.Client{Timeout: 20 * time.Second},
 	}
-	server := newServer(runner, *network, *systemPackages, files)
+	// SE_WEB_ENABLED is set per turn by the chat service ("0" when the Web toggle is off). With
+	// -network on and Web off, the network is used only to install packages: the code itself
+	// runs with no network (dockersandbox.RunOptions.InstallOnlyNetwork). Unset or "1" keeps
+	// the admin's -network behavior unchanged.
+	installOnly := installOnlyFromEnv(*network)
+	server := newServer(runner, *network, *systemPackages, installOnly, files)
 
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// installOnlyFromEnv reports whether this turn runs with the network confined to package installs:
+// -network is on and the chat service marked Web off for the turn (SE_WEB_ENABLED=0). An unset
+// or any other value leaves the admin's -network behavior unchanged.
+func installOnlyFromEnv(network bool) bool {
+	return network && bootstrap.GetEnv("SE_WEB_ENABLED", "") == "0"
 }
 
 // envBool/envDuration mirror bootstrap.GetEnv's own "env var, falling back to a default"
@@ -180,11 +192,16 @@ type runResult struct {
 // a real stdio subprocess. files is nil-safe -- see resolveFiles.
 // systemPackages is only meaningful when network is also true (see main's own -system-packages
 // flag doc and dockersandbox.RunOptions.SystemPackages).
-func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient) *mcp.Server {
+func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-sandbox", Version: "1"}, nil)
 
 	networkNote := "This sandbox has NO network access -- any attempt to reach the network will fail."
-	if network {
+	switch {
+	case network && installOnly:
+		networkNote = "Internet access is switched off for this conversation, so the code you run has NO network " +
+			"access -- any attempt to reach the network will fail. The network is available only to install " +
+			"the packages listed in \"packages\" before the code starts; do not try to work around this."
+	case network:
 		networkNote = "This sandbox DOES have network access."
 	}
 
@@ -217,11 +234,11 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files
 			"the program shells out to."
 		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network})
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network})
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 			})
 		return server
 	}
@@ -233,22 +250,22 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files
 			"throwaway module before running, if the standard library alone isn't enough."
 		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network})
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 			})
 		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network})
+				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 			})
 		return server
 	}
 
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network})
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network})
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: installOnly})
 		})
 
 	return server
@@ -263,6 +280,8 @@ type sandboxRequest struct {
 	systemPackages []string
 	fileIDs        []string
 	network        bool
+	// installOnly confines the network to package installs (see dockersandbox.RunOptions.InstallOnlyNetwork).
+	installOnly bool
 }
 
 // runInSandbox is the shared body behind both tools -- only the language
@@ -274,7 +293,7 @@ func runInSandbox(ctx context.Context, runner *dockersandbox.Runner, files *file
 	if err != nil {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
 	}
-	res, err := runner.Run(ctx, dockersandbox.RunOptions{Language: req.lang, Code: req.code, Packages: req.packages, SystemPackages: req.systemPackages, Network: req.network, Files: inputFiles})
+	res, err := runner.Run(ctx, dockersandbox.RunOptions{Language: req.lang, Code: req.code, Packages: req.packages, SystemPackages: req.systemPackages, Network: req.network, InstallOnlyNetwork: req.installOnly, Files: inputFiles})
 	if err != nil {
 		return &mcp.CallToolResult{
 			IsError: true,
