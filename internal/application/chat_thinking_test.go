@@ -248,7 +248,7 @@ func TestChatService_PersistedExtrasNeverReachThePromptOrBudget(t *testing.T) {
 
 func TestChatService_PersistedExtrasDoNotTriggerTrimming(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, MaxContextTokens: 100}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 100}}
 	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: "one"},

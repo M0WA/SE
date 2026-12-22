@@ -85,7 +85,7 @@ func TestChatTurn_PerModelSettingsReachBackend(t *testing.T) {
 	defer repo.Close()
 
 	backend := newStubChatBackend(t)
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
+	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{WebSearchEnabled: true,
 		BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true,
 		SystemPrompt: "global prompt", MaxContextTokens: 100000, CompletionTimeoutSeconds: 30,
 		Sampling:  domain.ChatSampling{Temperature: ptrF(0.3)},
