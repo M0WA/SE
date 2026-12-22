@@ -30,6 +30,7 @@
   --chart-2: #b06a1f;
   --chart-3: #3d7a4c;
   --chart-4: #6a4c93;
+  --chart-5: #8a7a1f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -47,6 +48,7 @@
     --chart-2: #e0a457;
     --chart-3: #8fd19e;
     --chart-4: #b39ddb;
+    --chart-5: #d8c46a;
   }
 }
 

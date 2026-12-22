@@ -1942,7 +1942,7 @@ test('sendChatMessage shows the persistent token-usage badge next to the Web che
   const donut = document.getElementById('chat-token-usage-donut');
   assert.equal(donut.querySelectorAll('svg.donut-chart').length, 1);
   // 5 fixed categories + a trailing Free row (1,000 - 20 remaining).
-  assert.equal(donut.querySelectorAll('.donut-legend-row').length, 6);
+  assert.equal(donut.querySelectorAll('.donut-legend-row').length, 7);
   const legendText = Array.from(donut.querySelectorAll('.donut-legend-row')).map((row) => row.textContent);
   assert.ok(legendText.some((text) => text.startsWith('Free: 980')));
   const mini = document.getElementById('chat-token-usage-mini');
@@ -1986,17 +1986,17 @@ test('buildDonutLegend renders a swatch and label:value text per segment', () =>
   assert.equal(row.textContent, 'History: 1,234');
 });
 
-test('tokenUsageSegments maps the flat response shape to the five fixed chart segments', () => {
+test('tokenUsageSegments maps the flat response shape to the six fixed chart segments', () => {
   const { tokenUsageSegments } = loadFixture();
-  const segments = tokenUsageSegments({ global_prompt_tokens: 1, tool_prompt_tokens: 2, user_prompt_tokens: 8, agent_prompt_tokens: 16, history_tokens: 4 });
-  assert.deepEqual(segments.map((s) => s.value), [1, 2, 8, 16, 4]);
-  assert.deepEqual(segments.map((s) => s.label), ['Global prompt', 'Tool prompts', 'Your prompt', 'Agent prompt', 'Conversation history']);
+  const segments = tokenUsageSegments({ global_prompt_tokens: 1, tool_prompt_tokens: 2, tool_definition_tokens: 32, user_prompt_tokens: 8, agent_prompt_tokens: 16, history_tokens: 4 });
+  assert.deepEqual(segments.map((s) => s.value), [1, 2, 32, 8, 16, 4]);
+  assert.deepEqual(segments.map((s) => s.label), ['Global prompt', 'Tool prompts', 'Tool definitions', 'Your prompt', 'Agent prompt', 'Conversation history']);
 });
 
 test('tokenUsageSegments appends a Free segment sized to the remaining context budget when max_context_tokens is known', () => {
   const { tokenUsageSegments } = loadFixture();
   const segments = tokenUsageSegments({ global_prompt_tokens: 100, tool_prompt_tokens: 0, user_prompt_tokens: 0, agent_prompt_tokens: 0, history_tokens: 0, max_context_tokens: 1000 });
-  assert.equal(segments.length, 6);
+  assert.equal(segments.length, 7);
   const free = segments[segments.length - 1];
   assert.equal(free.label, 'Free');
   assert.equal(free.value, 900);
@@ -2028,6 +2028,14 @@ test('renderTokenUsage centers a rounded usage percentage in the hover donut onc
   // The always-visible mini donut is too small to hold legible text.
   const mini = document.getElementById('chat-token-usage-mini');
   assert.equal(mini.querySelector('.donut-center-label'), null);
+});
+
+test('renderTokenUsage counts tool definitions in the total and lists them in the legend', () => {
+  const { renderTokenUsage } = loadFixture();
+  renderTokenUsage({ global_prompt_tokens: 1, tool_prompt_tokens: 2, tool_definition_tokens: 300, user_prompt_tokens: 0, agent_prompt_tokens: 0, history_tokens: 4, max_context_tokens: 1000 });
+  assert.equal(document.getElementById('chat-token-usage-summary').textContent, '307 / 1,000');
+  const rows = Array.from(document.getElementById('chat-token-usage-donut').querySelectorAll('.donut-legend-row')).map((row) => row.textContent);
+  assert.ok(rows.includes('Tool definitions: 300'), rows.join('|'));
 });
 
 test('renderTokenUsage shows a Free row in the legend once max_context_tokens is known', () => {

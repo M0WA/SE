@@ -105,8 +105,10 @@ type chatTokenUsageResponse struct {
 	UserPromptTokens   int `json:"user_prompt_tokens"`
 	AgentPromptTokens  int `json:"agent_prompt_tokens"`
 	ToolPromptTokens   int `json:"tool_prompt_tokens"`
-	HistoryTokens      int `json:"history_tokens"`
-	MaxContextTokens   int `json:"max_context_tokens,omitempty"`
+	// ToolDefinitionTokens is the estimated size of the tool definitions sent with the request.
+	ToolDefinitionTokens int `json:"tool_definition_tokens"`
+	HistoryTokens        int `json:"history_tokens"`
+	MaxContextTokens     int `json:"max_context_tokens,omitempty"`
 }
 
 // toolCallResultResponse is the wire shape of one domain.ToolCallResult.

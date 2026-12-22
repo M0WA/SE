@@ -840,7 +840,8 @@ type chatResponse struct {
 	ToolResults []toolResult    `json:"tool_results"`
 	Thinking    []thinkingBlock `json:"thinking"`
 	TokenUsage  struct {
-		AgentPromptTokens int `json:"agent_prompt_tokens"`
+		AgentPromptTokens    int `json:"agent_prompt_tokens"`
+		ToolDefinitionTokens int `json:"tool_definition_tokens"`
 	} `json:"token_usage"`
 }
 
@@ -1653,6 +1654,9 @@ func (c *client) checkSandboxFast() error {
 	}
 	if !strings.Contains(out.Answer, "42") {
 		return fmt.Errorf("expected the answer to contain the actual computed result (42), got %q -- run_python may have executed but returned something wrong", out.Answer)
+	}
+	if out.TokenUsage.ToolDefinitionTokens <= 0 {
+		return fmt.Errorf("a turn with active MCP tools reported tool_definition_tokens=0 -- the context circle would not count the tool definitions")
 	}
 	return nil
 }
@@ -4433,7 +4437,7 @@ func (c *client) checkPublicChatNoModelSettings() error {
 	if err := json.Unmarshal(raw["token_usage"], &usage); err != nil {
 		return fmt.Errorf("token_usage missing or not an object: %w", err)
 	}
-	allowed := map[string]bool{"global_prompt_tokens": true, "user_prompt_tokens": true, "agent_prompt_tokens": true, "tool_prompt_tokens": true, "history_tokens": true, "max_context_tokens": true}
+	allowed := map[string]bool{"global_prompt_tokens": true, "user_prompt_tokens": true, "agent_prompt_tokens": true, "tool_prompt_tokens": true, "tool_definition_tokens": true, "history_tokens": true, "max_context_tokens": true}
 	for k := range usage {
 		if !allowed[k] {
 			return fmt.Errorf("token_usage carries an unexpected key %q", k)

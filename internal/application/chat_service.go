@@ -198,8 +198,13 @@ type TokenUsage struct {
 	// (see resolveAgent) -- zero whenever no agent is active for this turn.
 	AgentPromptTokens int
 	ToolPromptTokens  int
-	HistoryTokens     int
-	MaxContextTokens  int
+	// ToolDefinitionTokens is the estimated size of the tool definitions (name, description and
+	// JSON schema of every tool the model can call this turn) that go out with every completion
+	// request next to the messages -- zero when no tools are active. The context budget reserves
+	// it before history is trimmed.
+	ToolDefinitionTokens int
+	HistoryTokens        int
+	MaxContextTokens     int
 }
 
 // Chat answers history using the configured chat endpoint. opts.WebSearch,
@@ -399,10 +404,15 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		messages = withLeading
 	}
 
+	// The tool definitions travel with every completion request but are not messages, so they
+	// are counted here and taken out of the budget history is trimmed to.
+	tools := toolDefsFrom(discoveredTools)
+	tokenUsage.ToolDefinitionTokens = estimateToolTokens(tools)
+
 	contextTrimmed := false
 	if eff.Settings.MaxContextTokens > 0 {
 		before := len(messages)
-		messages = trimToBudget(messages, eff.Settings.MaxContextTokens)
+		messages = trimToBudget(messages, max(1, eff.Settings.MaxContextTokens-tokenUsage.ToolDefinitionTokens))
 		contextTrimmed = len(messages) < before
 	}
 	// messages[len(leading):] is the post-trim history sent this turn --
@@ -410,7 +420,6 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// messages measured above.
 	tokenUsage.HistoryTokens = estimateTokens(messages[len(leading):])
 
-	tools := toolDefsFrom(discoveredTools)
 	// Every completion of the turn goes through recorder, which lifts the
 	// model's reasoning text off each message (see reasoningRecorder).
 	recorder := &reasoningRecorder{inner: s.completer, discard: opts.SubAgent}
@@ -676,6 +685,20 @@ func estimateTokens(messages []domain.ChatMessage) int {
 	chars := 0
 	for _, m := range messages {
 		chars += len(m.Content)
+	}
+	return chars / domain.ApproxCharsPerToken
+}
+
+// toolDefinitionOverheadChars approximates the JSON wrapper a backend puts around each tool
+// definition ({"type":"function","function":{"name":...,"description":...,"parameters":...}}).
+const toolDefinitionOverheadChars = 60
+
+// estimateToolTokens approximates the size of the tool definitions sent with a completion request,
+// by the same char-count method as estimateTokens.
+func estimateToolTokens(tools []domain.ToolDef) int {
+	chars := 0
+	for _, t := range tools {
+		chars += len(t.Name) + len(t.Description) + len(t.Parameters) + toolDefinitionOverheadChars
 	}
 	return chars / domain.ApproxCharsPerToken
 }

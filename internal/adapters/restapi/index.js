@@ -222,8 +222,8 @@
   }
 
   // tokenUsageSegments turns the backend's flat token_usage breakdown into the shape
-  // buildDonutSVG/buildDonutLegend expect -- a fixed split (global/agent/MCP prompts, your
-  // prompt, history) shared by every turn, plus a trailing "Free" segment for whatever's left of
+  // buildDonutSVG/buildDonutLegend expect -- a fixed split (global/agent/MCP prompts, tool
+  // definitions, your prompt, history) shared by every turn, plus a trailing "Free" segment for whatever's left of
   // max_context_tokens. Without that segment, buildDonutSVG normalizes the ring to the SUM OF
   // ITS OWN segments -- always a full circle of used-token colors, even a turn into a
   // 200k-token window, which misleadingly reads as "context nearly full" from the very first
@@ -235,6 +235,7 @@
     const segments = [
       { label: 'Global prompt', value: u.global_prompt_tokens || 0, color: 'var(--chart-1)' },
       { label: 'Tool prompts', value: u.tool_prompt_tokens || 0, color: 'var(--chart-2)' },
+      { label: 'Tool definitions', value: u.tool_definition_tokens || 0, color: 'var(--chart-5)' },
       { label: 'Your prompt', value: u.user_prompt_tokens || 0, color: 'var(--chart-3)' },
       { label: 'Agent prompt', value: u.agent_prompt_tokens || 0, color: 'var(--chart-4)' },
       { label: 'Conversation history', value: u.history_tokens || 0, color: 'var(--ink-muted)' },
@@ -253,7 +254,7 @@
   // once max_context_tokens is known; the mini one doesn't (too small for legible text).
   function renderTokenUsage(tokenUsage) {
     const u = tokenUsage || {};
-    const total = (u.global_prompt_tokens || 0) + (u.tool_prompt_tokens || 0) +
+    const total = (u.global_prompt_tokens || 0) + (u.tool_prompt_tokens || 0) + (u.tool_definition_tokens || 0) +
       (u.user_prompt_tokens || 0) + (u.agent_prompt_tokens || 0) + (u.history_tokens || 0);
     const segments = tokenUsageSegments(u);
     clear(chatTokenUsageMini);

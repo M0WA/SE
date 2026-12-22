@@ -4212,6 +4212,14 @@ components:
             Sum of the estimated size of every active MCP server's own
             prompt this turn (a server is active when enabled and, if
             gated_by_web_search, web search is also on for this turn).
+        tool_definition_tokens:
+          type: integer
+          description: >-
+            Estimated size of the tool definitions (name, description and
+            JSON schema of every tool the model can call this turn) that go
+            out with the request next to the messages; 0 when no tools are
+            active. Reserved out of max_context_tokens before the history
+            is trimmed.
         history_tokens:
           type: integer
           description: >-
