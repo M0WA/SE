@@ -552,13 +552,13 @@ func TestRealUnitRunner_StartStopIsActive(t *testing.T) {
 func TestRealUnitRunner_State(t *testing.T) {
 	writeFakeSystemctl(t)
 	t.Setenv("FAKE_SYSTEMCTL_ACTIVE", "vllm-chat.service")
-	t.Setenv("FAKE_SYSTEMCTL_FAILED", "llama-chat.service")
+	t.Setenv("FAKE_SYSTEMCTL_FAILED", "vllm-chat-alt.service")
 	r := realUnitRunner{}
 	ctx := context.Background()
 	for unit, want := range map[string]string{
-		"vllm-chat.service":  "active",
-		"llama-chat.service": "failed",
-		"comfyui.service":    "inactive",
+		"vllm-chat.service":     "active",
+		"vllm-chat-alt.service": "failed",
+		"comfyui.service":       "inactive",
 	} {
 		if got := r.State(ctx, unit); got != want {
 			t.Errorf("State(%s) = %q, want %q", unit, got, want)
@@ -735,17 +735,17 @@ func TestSwitchChatModel_TargetCrashFailsFastAndRollsBack(t *testing.T) {
 	c.mode = ModeChat
 	c.switchTimeout = 10 * time.Second
 	c.deadGrace = -1
-	units.states[llamaUnit] = "failed"
+	units.states[altUnit] = "failed"
 	flip := &flipReady{units: units, readyUnit: defUnit}
 	c.ready = flip
 	start := time.Now()
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	final := waitForNotInProgress(t, c)
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("did not fail fast")
 	}
 	if final.Mode != ModeChat || final.ChatModel != defModel ||
-		!strings.Contains(final.Detail, llamaUnit+" is failed") || !strings.Contains(final.Detail, "restored "+defModel) {
+		!strings.Contains(final.Detail, altUnit+" is failed") || !strings.Contains(final.Detail, "restored "+defModel) {
 		t.Fatalf("%+v", final)
 	}
 }

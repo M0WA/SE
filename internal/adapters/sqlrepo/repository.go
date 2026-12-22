@@ -454,10 +454,10 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 	}
 	if addedThinking {
 		// One-time: seeding only runs on an EMPTY table, so an already-seeded
-		// deployment would otherwise never get the thinking switch on the two
-		// shipped models. Keyed on the seed ids; only in the run that adds the column.
-		if _, err := r.db.ExecContext(ctx, `UPDATE chat_models SET thinking_supported = ?, thinking_default = (id = ?) WHERE id IN (?, ?)`,
-			true, seedThinkingDefaultOnID, seedHereticID, seedHuihuiID); err != nil {
+		// deployment would otherwise never get the thinking switch on the
+		// shipped Huihui model. Keyed on the seed id; only in the run that adds the column.
+		if _, err := r.db.ExecContext(ctx, `UPDATE chat_models SET thinking_supported = ?, thinking_default = ? WHERE id = ?`,
+			true, true, seedThinkingDefaultOnID); err != nil {
 			return fmt.Errorf("backfilling chat model thinking flags: %w", err)
 		}
 	}

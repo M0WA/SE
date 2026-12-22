@@ -4146,8 +4146,8 @@ components:
             The model's reasoning ("thinking") text for this turn, one block
             per upstream completion that returned any, in order -- for the
             chat UI to show collapsed like a tool result. Present only when
-            the backend split reasoning out of the answer (llama.cpp and
-            older vLLM "reasoning_content", newer vLLM "reasoning"), which in
+            the backend split reasoning out of the answer (older vLLM
+            "reasoning_content", newer vLLM "reasoning"), which in
             practice means the chat's thinking toggle was on; omitted
             otherwise. Display-only: never part of the answer, never counted
             in token_usage or context trimming, never sent back to the
@@ -4266,8 +4266,7 @@ components:
       type: object
       description: >-
         A model's thinking switch. When supported, requests to the model carry
-        chat_template_kwargs {"enable_thinking": <bool>} (vLLM and llama.cpp
-        --jinja both read it) and the chat page shows a per-chat Thinking
+        chat_template_kwargs {"enable_thinking": <bool>} (vLLM reads it) and the chat page shows a per-chat Thinking
         toggle starting at thinking_default; a model without it is sent
         nothing and the toggle stays hidden.
       properties:

@@ -13,10 +13,10 @@ import (
 )
 
 const (
-	defModel   = "vllm/default"
-	llamaModel = "llama/alias"
-	defUnit    = "vllm-chat.service"
-	llamaUnit  = "llama-chat.service"
+	defModel = "vllm/default"
+	altModel = "vllm/alt"
+	defUnit  = "vllm-chat.service"
+	altUnit  = "vllm-chat-alt.service"
 )
 
 type fakeState struct {
@@ -37,7 +37,7 @@ func (f *fakeState) Save(id string) error {
 
 func registryController(units unitRunner, ready readinessChecker, st stateStore) *Controller {
 	c := newTestController(units, ready)
-	c.chatModels = []ChatModelEntry{{defModel, defUnit}, {llamaModel, llamaUnit}}
+	c.chatModels = []ChatModelEntry{{defModel, defUnit}, {altModel, altUnit}}
 	c.state = st
 	c.loadSelection()
 	return c
@@ -173,7 +173,7 @@ func TestLoadSelection(t *testing.T) {
 		want string
 	}{
 		{"nothing saved", &fakeState{}, defModel},
-		{"saved ok", &fakeState{loaded: llamaModel}, llamaModel},
+		{"saved ok", &fakeState{loaded: altModel}, altModel},
 		{"unknown id", &fakeState{loaded: "zzz"}, defModel},
 		{"load error", &fakeState{loadErr: errors.New("boom")}, defModel},
 	}
@@ -200,26 +200,26 @@ func TestLoadSelection(t *testing.T) {
 
 func TestChatUnitFor(t *testing.T) {
 	c := registryController(newFakeUnits(), newFakeReady(), nil)
-	if c.chatUnitFor(llamaModel) != llamaUnit || c.chatUnitFor("zz") != defUnit {
+	if c.chatUnitFor(altModel) != altUnit || c.chatUnitFor("zz") != defUnit {
 		t.Fatal("chatUnitFor")
 	}
 }
 
 func TestDetectInitialMode_Registry(t *testing.T) {
-	// one active (llama) beats persisted
+	// one active (alt) beats persisted
 	units := newFakeUnits()
-	units.active[llamaUnit] = true
+	units.active[altUnit] = true
 	c := registryController(units, newFakeReady(), &fakeState{loaded: defModel})
 	c.DetectInitialMode(context.Background())
-	if st := c.Status(); st.Mode != ModeChat || st.ChatModel != llamaModel {
+	if st := c.Status(); st.Mode != ModeChat || st.ChatModel != altModel {
 		t.Fatalf("%+v", st)
 	}
 	// comfy active: vision, selection stays persisted
 	units = newFakeUnits()
 	units.active["comfyui.service"] = true
-	c = registryController(units, newFakeReady(), &fakeState{loaded: llamaModel})
+	c = registryController(units, newFakeReady(), &fakeState{loaded: altModel})
 	c.DetectInitialMode(context.Background())
-	if st := c.Status(); st.Mode != ModeVision || st.ChatModel != llamaModel {
+	if st := c.Status(); st.Mode != ModeVision || st.ChatModel != altModel {
 		t.Fatalf("%+v", st)
 	}
 	// none
@@ -242,11 +242,11 @@ func TestDetectInitialMode_Registry(t *testing.T) {
 func TestDetectInitialMode_TwoActiveKeepsPersisted(t *testing.T) {
 	units := newFakeUnits()
 	units.active[defUnit] = true
-	units.active[llamaUnit] = true
-	c := registryController(units, newFakeReady(), &fakeState{loaded: llamaModel})
+	units.active[altUnit] = true
+	c := registryController(units, newFakeReady(), &fakeState{loaded: altModel})
 	c.DetectInitialMode(context.Background())
 	st := c.Status()
-	if st.Mode != ModeChat || st.ChatModel != llamaModel {
+	if st.Mode != ModeChat || st.ChatModel != altModel {
 		t.Fatalf("%+v", st)
 	}
 	if !reflect.DeepEqual(units.stopped, []string{defUnit}) {
@@ -256,7 +256,7 @@ func TestDetectInitialMode_TwoActiveKeepsPersisted(t *testing.T) {
 
 func TestDetectInitialMode_TwoActiveNoneMatchesSelected(t *testing.T) {
 	units := newFakeUnits()
-	units.active[llamaUnit] = true
+	units.active[altUnit] = true
 	units.active["extra.service"] = true
 	c := registryController(units, newFakeReady(), nil)
 	c.chatModels = append(c.chatModels, ChatModelEntry{"x", "extra.service"})
@@ -270,8 +270,8 @@ func TestDetectInitialMode_TwoActiveNoneMatchesSelected(t *testing.T) {
 func TestDetectInitialMode_TwoActiveStopFails(t *testing.T) {
 	units := newFakeUnits()
 	units.active[defUnit] = true
-	units.active[llamaUnit] = true
-	units.stopErr[llamaUnit] = errors.New("nope")
+	units.active[altUnit] = true
+	units.stopErr[altUnit] = errors.New("nope")
 	c := registryController(units, newFakeReady(), nil)
 	c.DetectInitialMode(context.Background())
 	if c.Status().Mode != ModeUnknown {
@@ -281,15 +281,15 @@ func TestDetectInitialMode_TwoActiveStopFails(t *testing.T) {
 
 func TestSwitchToVisionStopsAllRegistryUnits(t *testing.T) {
 	units := newFakeUnits()
-	units.active[llamaUnit] = true
+	units.active[altUnit] = true
 	ready := newFakeReady()
 	ready.callsUntilReady["http://comfy/ready"] = 0
 	c := registryController(units, ready, nil)
 	c.mode = ModeChat
-	c.selectedModel = llamaModel
+	c.selectedModel = altModel
 	c.Switch(ModeVision)
 	waitForNotInProgress(t, c)
-	want := []string{"stop:" + defUnit, "stop:" + llamaUnit, "start:comfyui.service"}
+	want := []string{"stop:" + defUnit, "stop:" + altUnit, "start:comfyui.service"}
 	if !reflect.DeepEqual(units.calls, want) {
 		t.Fatalf("calls %v", units.calls)
 	}
@@ -297,7 +297,7 @@ func TestSwitchToVisionStopsAllRegistryUnits(t *testing.T) {
 
 func TestSwitchToVisionStopErrorOnRegistryUnit(t *testing.T) {
 	units := newFakeUnits()
-	units.stopErr[llamaUnit] = errors.New("x")
+	units.stopErr[altUnit] = errors.New("x")
 	c := registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
 	c.Switch(ModeVision)
@@ -310,13 +310,13 @@ func TestSwitchToChatStartsSelectedUnit(t *testing.T) {
 	units := newFakeUnits()
 	ready := newFakeReady()
 	ready.callsUntilReady["http://vllm/ready"] = 0
-	c := registryController(units, ready, &fakeState{loaded: llamaModel})
+	c := registryController(units, ready, &fakeState{loaded: altModel})
 	c.mode = ModeVision
 	c.Switch(ModeChat)
 	waitForNotInProgress(t, c)
 	// Every other chat unit is stopped before the selected one starts, so
 	// a leftover backend (failed rollback) can never run beside it.
-	want := []string{"stop:comfyui.service", "stop:" + defUnit, "start:" + llamaUnit}
+	want := []string{"stop:comfyui.service", "stop:" + defUnit, "start:" + altUnit}
 	if !reflect.DeepEqual(units.calls, want) {
 		t.Fatalf("calls %v", units.calls)
 	}
@@ -325,7 +325,7 @@ func TestSwitchToChatStartsSelectedUnit(t *testing.T) {
 func TestSwitchToChatStopsOtherChatUnitFirst(t *testing.T) {
 	units := newFakeUnits()
 	units.stopErr[defUnit] = errors.New("stuck")
-	c := registryController(units, newFakeReady(), &fakeState{loaded: llamaModel})
+	c := registryController(units, newFakeReady(), &fakeState{loaded: altModel})
 	c.mode = ModeVision
 	c.Switch(ModeChat)
 	st := waitForNotInProgress(t, c)
@@ -333,25 +333,25 @@ func TestSwitchToChatStopsOtherChatUnitFirst(t *testing.T) {
 		t.Fatalf("%+v", st)
 	}
 	for _, call := range units.calls {
-		if call == "start:"+llamaUnit {
+		if call == "start:"+altUnit {
 			t.Fatalf("second backend started although %s would not stop: %v", defUnit, units.calls)
 		}
 	}
 }
 
 func TestSwitchChatModel_UnknownModeRecovers(t *testing.T) {
-	for _, id := range []string{defModel, llamaModel} {
+	for _, id := range []string{defModel, altModel} {
 		t.Run(id, func(t *testing.T) { checkUnknownModeRecovery(t, id) })
 	}
 }
 
-// checkUnknownModeRecovery starts from "llama unit active, mode unknown"
+// checkUnknownModeRecovery starts from "alt unit active, mode unknown"
 // and asserts switching to id (even the id already selected) stops comfy and
 // the other unit, starts id's unit and persists the selection.
 func checkUnknownModeRecovery(t *testing.T, id string) {
 	t.Helper()
 	units := newFakeUnits()
-	units.active[llamaUnit] = true
+	units.active[altUnit] = true
 	ready := newFakeReady()
 	ready.callsUntilReady["http://vllm/ready"] = 0
 	state := &fakeState{}
@@ -370,7 +370,7 @@ func checkUnknownModeRecovery(t *testing.T, id string) {
 	unit := c.chatUnitFor(id)
 	other := defUnit
 	if unit == defUnit {
-		other = llamaUnit
+		other = altUnit
 	}
 	want := []string{"stop:comfyui.service", "stop:" + other, "start:" + unit}
 	if !reflect.DeepEqual(units.calls, want) {
@@ -403,23 +403,23 @@ func TestSwitchChatModel_Success(t *testing.T) {
 	c := registryController(units, ready, st)
 	c.mode = ModeChat
 
-	got, code, err := c.SwitchChatModel(llamaModel)
+	got, code, err := c.SwitchChatModel(altModel)
 	if err != nil || code != http.StatusAccepted {
 		t.Fatalf("%d %v", code, err)
 	}
-	if !got.InProgress || got.Mode != ModeChat || got.Target != ModeChat || got.ChatModel != llamaModel ||
-		got.Detail != "switching chat model to "+llamaModel {
+	if !got.InProgress || got.Mode != ModeChat || got.Target != ModeChat || got.ChatModel != altModel ||
+		got.Detail != "switching chat model to "+altModel {
 		t.Fatalf("in-progress status %+v", got)
 	}
 	final := waitForNotInProgress(t, c)
-	if final.Mode != ModeChat || final.ChatModel != llamaModel || final.Detail != "" {
+	if final.Mode != ModeChat || final.ChatModel != altModel || final.Detail != "" {
 		t.Fatalf("%+v", final)
 	}
-	want := []string{"stop:" + defUnit, "start:" + llamaUnit}
+	want := []string{"stop:" + defUnit, "start:" + altUnit}
 	if !reflect.DeepEqual(units.calls, want) {
 		t.Fatalf("order %v", units.calls)
 	}
-	if !reflect.DeepEqual(st.saved, []string{llamaModel}) {
+	if !reflect.DeepEqual(st.saved, []string{altModel}) {
 		t.Fatalf("saved %v", st.saved)
 	}
 }
@@ -430,9 +430,9 @@ func TestSwitchChatModel_SaveFailureReportedInDetail(t *testing.T) {
 	ready.callsUntilReady["http://vllm/ready"] = 0
 	c := registryController(units, ready, &fakeState{saveErr: errors.New("ro fs")})
 	c.mode = ModeChat
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	st := waitForNotInProgress(t, c)
-	if st.ChatModel != llamaModel || !strings.Contains(st.Detail, "ro fs") {
+	if st.ChatModel != altModel || !strings.Contains(st.Detail, "ro fs") {
 		t.Fatalf("%+v", st)
 	}
 }
@@ -448,12 +448,12 @@ func TestSwitchChatModel_NotReadyRollbackOK(t *testing.T) {
 	// because both share the URL, so make ready flip once rollback starts.
 	flip := &flipReady{units: units, readyUnit: defUnit}
 	c.ready = flip
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	final := waitForNotInProgress(t, c)
 	if final.Mode != ModeChat || final.ChatModel != defModel || !strings.Contains(final.Detail, "restored "+defModel) {
 		t.Fatalf("%+v", final)
 	}
-	want := []string{"stop:" + defUnit, "start:" + llamaUnit, "stop:" + llamaUnit, "start:" + defUnit}
+	want := []string{"stop:" + defUnit, "start:" + altUnit, "stop:" + altUnit, "start:" + defUnit}
 	if !reflect.DeepEqual(units.calls, want) {
 		t.Fatalf("calls %v", units.calls)
 	}
@@ -474,7 +474,7 @@ func TestSwitchChatModel_NotReadyRollbackFails(t *testing.T) {
 	c := registryController(units, newFakeReady(), &fakeState{})
 	c.mode = ModeChat
 	c.switchTimeout = 20 * time.Millisecond
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	final := waitForNotInProgress(t, c)
 	if final.Mode != ModeUnknown || final.ChatModel != defModel ||
 		!strings.Contains(final.Detail, "rollback to "+defModel+" failed") {
@@ -489,37 +489,37 @@ func TestSwitchChatModel_StopAndStartErrors(t *testing.T) {
 	c := registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
 	c.switchTimeout = 20 * time.Millisecond
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	if final := waitForNotInProgress(t, c); final.Mode != ModeUnknown || !strings.Contains(final.Detail, "stopping "+defUnit) {
 		t.Fatalf("%+v", final)
 	}
 	// start new fails, rollback ok
 	units = newFakeUnits()
-	units.startErr[llamaUnit] = errors.New("no unit")
+	units.startErr[altUnit] = errors.New("no unit")
 	c = registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
 	c.ready = &flipReady{units: units, readyUnit: defUnit}
-	c.SwitchChatModel(llamaModel)
-	if final := waitForNotInProgress(t, c); final.Mode != ModeChat || !strings.Contains(final.Detail, "starting "+llamaUnit) {
+	c.SwitchChatModel(altModel)
+	if final := waitForNotInProgress(t, c); final.Mode != ModeChat || !strings.Contains(final.Detail, "starting "+altUnit) {
 		t.Fatalf("%+v", final)
 	}
 	// rollback: stopping new fails
 	units = newFakeUnits()
-	units.startErr[llamaUnit] = errors.New("no unit")
-	units.stopErr[llamaUnit] = errors.New("stuck")
+	units.startErr[altUnit] = errors.New("no unit")
+	units.stopErr[altUnit] = errors.New("stuck")
 	c = registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	if final := waitForNotInProgress(t, c); final.Mode != ModeUnknown || !strings.Contains(final.Detail, "rollback") {
 		t.Fatalf("%+v", final)
 	}
 	// rollback: starting old fails
 	units = newFakeUnits()
-	units.startErr[llamaUnit] = errors.New("no unit")
+	units.startErr[altUnit] = errors.New("no unit")
 	units.startErr[defUnit] = errors.New("gone")
 	c = registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
-	c.SwitchChatModel(llamaModel)
+	c.SwitchChatModel(altModel)
 	if final := waitForNotInProgress(t, c); final.Mode != ModeUnknown || !strings.Contains(final.Detail, "starting "+defUnit) {
 		t.Fatalf("%+v", final)
 	}
@@ -530,17 +530,17 @@ func TestSwitchChatModel_VisionRecordsOnly(t *testing.T) {
 	st := &fakeState{}
 	c := registryController(units, newFakeReady(), st)
 	c.mode = ModeVision
-	got, code, err := c.SwitchChatModel(llamaModel)
-	if err != nil || code != http.StatusOK || got.ChatModel != llamaModel || got.InProgress {
+	got, code, err := c.SwitchChatModel(altModel)
+	if err != nil || code != http.StatusOK || got.ChatModel != altModel || got.InProgress {
 		t.Fatalf("%+v %d %v", got, code, err)
 	}
-	if len(units.calls) != 0 || !reflect.DeepEqual(st.saved, []string{llamaModel}) {
+	if len(units.calls) != 0 || !reflect.DeepEqual(st.saved, []string{altModel}) {
 		t.Fatalf("calls %v saved %v", units.calls, st.saved)
 	}
 	// save failure surfaces in detail
 	c = registryController(units, newFakeReady(), &fakeState{saveErr: errors.New("ro")})
 	c.mode = ModeVision
-	got, code, _ = c.SwitchChatModel(llamaModel)
+	got, code, _ = c.SwitchChatModel(altModel)
 	if code != http.StatusOK || !strings.Contains(got.Detail, "ro") {
 		t.Fatalf("%+v", got)
 	}
@@ -574,7 +574,7 @@ func TestSwitchChatModel_ConflictsWithModeSwitch(t *testing.T) {
 	c.mode = ModeChat
 	c.switchTimeout = 5 * time.Second
 	c.Switch(ModeVision) // never ready: stays in flight
-	if _, code, _ := c.SwitchChatModel(llamaModel); code != http.StatusConflict {
+	if _, code, _ := c.SwitchChatModel(altModel); code != http.StatusConflict {
 		t.Fatalf("model switch during mode switch: %d", code)
 	}
 }
@@ -584,17 +584,17 @@ func TestModeSwitchDuringModelSwitchConflicts(t *testing.T) {
 	c := registryController(units, newFakeReady(), nil)
 	c.mode = ModeChat
 	c.switchTimeout = 5 * time.Second
-	c.SwitchChatModel(llamaModel) // never ready: stays in flight
+	c.SwitchChatModel(altModel) // never ready: stays in flight
 	for _, target := range []Mode{ModeVision, ModeChat} {
 		st, code, err := c.Switch(target)
-		if code != http.StatusConflict || err == nil || !strings.Contains(err.Error(), llamaModel) {
+		if code != http.StatusConflict || err == nil || !strings.Contains(err.Error(), altModel) {
 			t.Fatalf("%s: %d %v", target, code, err)
 		}
-		if st.ChatModel != llamaModel {
+		if st.ChatModel != altModel {
 			t.Fatalf("%+v", st)
 		}
 	}
-	if _, code, err := c.SwitchChatModel(llamaModel); code != http.StatusConflict || err == nil {
+	if _, code, err := c.SwitchChatModel(altModel); code != http.StatusConflict || err == nil {
 		t.Fatalf("same id in flight: %d", code)
 	}
 }
@@ -604,8 +604,8 @@ func TestSwitchChatModel_NilStateStore(t *testing.T) {
 	ready.callsUntilReady["http://vllm/ready"] = 0
 	c := registryController(newFakeUnits(), ready, nil)
 	c.mode = ModeChat
-	c.SwitchChatModel(llamaModel)
-	if st := waitForNotInProgress(t, c); st.ChatModel != llamaModel || st.Detail != "" {
+	c.SwitchChatModel(altModel)
+	if st := waitForNotInProgress(t, c); st.ChatModel != altModel || st.Detail != "" {
 		t.Fatalf("%+v", st)
 	}
 }

@@ -4,7 +4,7 @@
 
 *`/admin/embeddings/endpoints`*
 
-Lists every configured HTTP embedding endpoint -- external OpenAI-compatible embeddings APIs, local (Ollama, llama.cpp, LM Studio) or hosted -- and is where you add, edit, or remove them. This is the management view; field-by-field configuration happens on the detail page.
+Lists every configured HTTP embedding endpoint -- external OpenAI-compatible embeddings APIs, local (Ollama, LM Studio) or hosted -- and is where you add, edit, or remove them. This is the management view; field-by-field configuration happens on the detail page.
 
 ![HTTP embedding endpoints](images/embedding-endpoints.png)
 

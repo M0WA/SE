@@ -5,7 +5,7 @@ package main
 // happens to be active. The instance has ONE global active chat model that
 // an admin picks via PUT /admin/api/chat-active-model (cmd/admin's
 // ActiveChatModelService); on a GPU deployment that makes the GPU host stop
-// the current llama.cpp backend and load the new one, so this is real,
+// the current vLLM backend and load the new one, so this is real,
 // disruptive work -- the originally active model is therefore ALWAYS
 // restored afterwards (deferred, so a failure or panic mid-run still
 // restores it) and the restore is verified by polling.

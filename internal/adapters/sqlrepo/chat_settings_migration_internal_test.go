@@ -112,7 +112,7 @@ func TestMigrateChatModelColumns_ThinkingBackfillFailureSurfaces(t *testing.T) {
 		`CREATE TABLE chat_models (id TEXT PRIMARY KEY, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER,
 			max_context_tokens INTEGER NOT NULL DEFAULT 0, completion_timeout_seconds INTEGER NOT NULL DEFAULT 0,
 			system_prompt_addition TEXT NOT NULL DEFAULT '', temperature REAL, top_p REAL, top_k INTEGER, max_output_tokens INTEGER)`,
-		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES ('qwen3_6_27b_heretic', 'H', 'm', true, 1)`,
+		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES ('huihui_qwen3_6_27b_u', 'U', 'm', true, 1)`,
 		`CREATE TRIGGER no_update BEFORE UPDATE ON chat_models BEGIN SELECT RAISE(ABORT, 'nope'); END`,
 	} {
 		if _, err := repo.db.ExecContext(ctx, q); err != nil {

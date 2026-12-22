@@ -1563,8 +1563,8 @@ func (c *client) checkChatModelSwitchStatusContract() error {
 // chatTurnUntilServed sends one plain chat turn (the instance has ONE
 // active chat model, so there is nothing to select) and retries while the
 // server answers 503 gpu_mode_unavailable (a backend reload in progress, or
-// one just finished failing), up to a 6 minute deadline -- a llama.cpp load
-// takes 30-60s, plus the stop of the old backend. Any other non-200 status
+// one just finished failing), up to a 6 minute deadline -- a vLLM chat load
+// takes about 45s to a few minutes, plus the stop of the old backend. Any other non-200 status
 // is an immediate error.
 func (c *client) chatTurnUntilServed() error {
 	deadline := time.Now().Add(6 * time.Minute)
@@ -3872,8 +3872,8 @@ const (
 )
 
 // activeModelWaitTimeout/activeModelPollInterval bound waitActiveModelIdle:
-// a healthy llama.cpp load is 30-60s each way, so 6 minutes is generous
-// without hanging a whole run on a wedged GPU host. Variables (not
+// a healthy vLLM chat load takes about 45s to a few minutes each way, so
+// 6 minutes is generous without hanging a whole run on a wedged GPU host. Variables (not
 // constants) only so the orchestration tests can shorten them.
 var (
 	activeModelWaitTimeout  = 6 * time.Minute
