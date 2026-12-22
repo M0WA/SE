@@ -1042,3 +1042,49 @@ func TestComplete_AllEmptyLeadingSystemMessagesAreDropped(t *testing.T) {
 		t.Errorf("messages = %v, want only the user message", got)
 	}
 }
+
+// TestComplete_TimeoutNamesTheLimitAndWhereToRaiseIt proves a model that does not answer within the
+// completion timeout produces an error saying so, still unwrapping to context.DeadlineExceeded.
+func TestComplete_TimeoutNamesTheLimitAndWhereToRaiseIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 1}
+	_, err := httpchat.New().Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "did not answer within 1s") || !strings.Contains(err.Error(), "completion timeout in Chat settings") {
+		t.Fatalf("err = %v, want the model-did-not-answer message", err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err should still wrap context.DeadlineExceeded: %v", err)
+	}
+}
+
+// TestComplete_CallerCancellationIsNotReportedAsAModelTimeout proves a cancelled caller context
+// keeps the plain call error: the model did not time out, the turn was cancelled.
+func TestComplete_CallerCancellationIsNotReportedAsAModelTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Read the body first: Go's server only notices a closed client connection (and cancels
+		// r.Context()) once the request body has been consumed. The timer is a safety net so a
+		// hung handler can never block srv.Close().
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(5 * time.Second):
+		}
+	}))
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, err := httpchat.New().Complete(ctx, domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 30}, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
+	if err == nil || strings.Contains(err.Error(), "did not answer within") {
+		t.Fatalf("err = %v, want a plain call error for a cancelled caller", err)
+	}
+	if !strings.Contains(err.Error(), "calling chat completions endpoint") {
+		t.Errorf("err = %v", err)
+	}
+}

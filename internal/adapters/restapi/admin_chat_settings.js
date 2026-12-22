@@ -484,7 +484,7 @@
   }
 
   const HINT_CONTEXT = '0 = auto-detect on save from the model; only works while the backend serves this model, otherwise stays 0 = no trimming. Bounds how much conversation (leading prompts plus message history, estimated by character count) is sent per turn; older messages are dropped first. Auto-detect stores 75% of the model\'s own max context length, reserving the rest for its reply.';
-  const HINT_TIMEOUT = '0 = 300s built-in default, at most 1800. How long a single completion call may take before it is given up on (every call of a turn, including tool-calling rounds, is bounded independently). A whole chat turn is additionally capped at 10 minutes, whatever this is set to.';
+  const HINT_TIMEOUT = '0 = 600s (10 min) built-in default, at most 1800. How long a single completion call may take before it is given up on (every call of a turn, including tool-calling rounds, is bounded independently). A whole chat turn is additionally capped at 10 minutes, whatever this is set to.';
   const HINT_THINKING_SUPPORTED = 'Tick when this model\'s chat template understands the enable_thinking switch (e.g. Qwen3-style reasoning models). The chat page then shows a Thinking toggle and every request to this model carries chat_template_kwargs {"enable_thinking": true/false}. Leave unticked for a model without one -- nothing is sent and the toggle stays hidden.';
   const HINT_THINKING_DEFAULT = 'Whether thinking is on for a chat that has not chosen. Ignored unless "Supports thinking switch" is ticked.';
   const HINT_ADDITION = 'Appended as a second system message, right after the global system prompt (System prompt below). Empty = none.';

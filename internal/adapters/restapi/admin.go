@@ -1584,7 +1584,7 @@ type chatEndpointRequest struct {
 	// thinking_default) are the built-in Default
 	// model entry's own values -- see domain.ChatEndpoint. MaxContextTokens
 	// 0 is auto-detected on save; CompletionTimeoutSeconds 0 means "use
-	// httpchat's own default (300s)".
+	// httpchat's own default (600s)".
 	chatSettingsFields
 	WebSearchEnabled bool   `json:"web_search_enabled"`
 	WebSearchBaseURL string `json:"web_search_base_url"`
