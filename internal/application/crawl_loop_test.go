@@ -275,7 +275,13 @@ func TestCrawlLoop_PrioritizeUnindexedFetchesFreshURLsFirst(t *testing.T) {
 		return "T", "genuegend inhalt text fuer diese seite bitte danke", nil, ""
 	}
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
-	isIndexed := func(u string) bool { return u == "http://a/known" }
+	isIndexed := func(urls []string) map[string]bool {
+		known := map[string]bool{}
+		for _, u := range urls {
+			known[u] = u == "http://a/known"
+		}
+		return known
+	}
 
 	// "known" listed first in SeedURLs, but with prioritization on and a
 	// budget of only 1 page, "fresh" (not yet indexed) must be the one
@@ -296,6 +302,38 @@ func TestCrawlLoop_PrioritizeUnindexedFetchesFreshURLsFirst(t *testing.T) {
 	}
 }
 
+// TestCrawlLoop_PrioritizeUnindexedClassifiesDiscoveredLinks proves the
+// check also applies to links found while crawling, not just the seeds: a
+// known link discovered before a fresh one is fetched after it.
+func TestCrawlLoop_PrioritizeUnindexedClassifiesDiscoveredLinks(t *testing.T) {
+	fetcher := &scopedFetcher{pages: map[string]string{
+		"http://a/":      "<html>seed</html>",
+		"http://a/known": "<html>known</html>",
+		"http://a/fresh": "<html>fresh</html>",
+	}}
+	parse := func(html, pageURL string) (string, string, []string, string) {
+		if pageURL == "http://a/" {
+			return "T", "genuegend inhalt text fuer diese seite bitte danke", []string{"http://a/known", "http://a/fresh"}, ""
+		}
+		return "T", "genuegend inhalt text fuer diese seite bitte danke", nil, ""
+	}
+	save := func(ctx context.Context, doc domain.Document) error { return nil }
+	var batches [][]string
+	isIndexed := func(urls []string) map[string]bool {
+		batches = append(batches, urls)
+		return map[string]bool{"http://a/known": true}
+	}
+
+	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/"}, MaxPages: 3, PrioritizeUnindexed: true}
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, save, nil, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"http://a/", "http://a/fresh", "http://a/known"}
+	if len(fetcher.urls) != 3 || fetcher.urls[0] != want[0] || fetcher.urls[1] != want[1] || fetcher.urls[2] != want[2] {
+		t.Errorf("expected %v, got %v", want, fetcher.urls)
+	}
+}
+
 // TestCrawlLoop_PrioritizeUnindexedStillCoversKnownURLsWhenBudgetAllows
 // proves prioritization only reorders, never drops, coverage: with enough
 // budget for both, the already-indexed URL still gets crawled after the
@@ -309,7 +347,13 @@ func TestCrawlLoop_PrioritizeUnindexedStillCoversKnownURLsWhenBudgetAllows(t *te
 		return "T", "genuegend inhalt text fuer diese seite bitte danke", nil, ""
 	}
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
-	isIndexed := func(u string) bool { return u == "http://a/known" }
+	isIndexed := func(urls []string) map[string]bool {
+		known := map[string]bool{}
+		for _, u := range urls {
+			known[u] = u == "http://a/known"
+		}
+		return known
+	}
 
 	opts := ports.CrawlOptions{
 		SeedURLs: []string{"http://a/known", "http://a/fresh"}, MaxPages: 5,
@@ -329,7 +373,7 @@ func TestCrawlLoop_PrioritizeUnindexedStillCoversKnownURLsWhenBudgetAllows(t *te
 
 // TestCrawlLoop_PrioritizeUnindexedWithNilIsIndexedBehavesAsPlainFIFO
 // proves the "asked for it but can't tell fresh from known" fallback (e.g.
-// the DocumentIDsByHost lookup failed): with isIndexed nil, order stays
+// the already-indexed lookup failed): with isIndexed nil, order stays
 // exactly the plain FIFO queue order, matching PrioritizeUnindexed=false.
 func TestCrawlLoop_PrioritizeUnindexedWithNilIsIndexedBehavesAsPlainFIFO(t *testing.T) {
 	fetcher := &scopedFetcher{pages: map[string]string{

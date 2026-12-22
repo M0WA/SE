@@ -2,6 +2,8 @@ package application_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"sync"
 	"testing"
@@ -100,30 +102,70 @@ func TestSQLCrawlerService_Crawl_HappyPath(t *testing.T) {
 	}
 }
 
-// TestSQLCrawlerService_Crawl_PrioritizeUnindexedConsultsDocumentIDsByHost
-// proves the wiring between CrawlOptions.PrioritizeUnindexed and the
-// repository: when set, Crawl looks up the seed's already-indexed
-// documents via DocumentIDsByHost before crawling (crawlLoop's own tests
-// cover the resulting fetch-order behavior in detail; this proves
-// sqlCrawlerService actually builds and passes that lookup through).
-func TestSQLCrawlerService_Crawl_PrioritizeUnindexedConsultsDocumentIDsByHost(t *testing.T) {
-	fetcher := &fakeFetcher{pages: map[string]string{"http://a/": "<html>a</html>"}}
-	robots := &fakeRobots{}
-	repo := &recordingSQLRepo{}
-	embedder := &fakeEmbedder{vec: []float32{1, 0}}
-	parse := func(html, pageURL string) (string, string, []string, string) {
-		return "A", "genuegend inhalt text fuer die seite a hier bitte danke", nil, ""
-	}
+// testDocID mirrors the crawler's document ID derivation (hash of the
+// canonical URL) so a test can mark a URL as already indexed.
+func testDocID(rawURL string) string {
+	sum := sha256.Sum256([]byte(domain.CanonicalizeURL(rawURL, false)))
+	return "doc-" + hex.EncodeToString(sum[:8])
+}
 
-	svc := application.NewSQLCrawlerService(fetcher, robots, repo, map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: embedder}, parse, nil)
+func prioritizeFixture() (*fakeFetcher, *fakeRobots, func(string, string) (string, string, []string, string), map[string]ports.EmbeddingProvider) {
+	fetcher := &fakeFetcher{pages: map[string]string{
+		"http://a/known": "<html>known</html>",
+		"http://a/fresh": "<html>fresh</html>",
+	}}
+	parse := func(html, pageURL string) (string, string, []string, string) {
+		return "T", "genuegend inhalt text fuer die seite hier bitte danke", nil, ""
+	}
+	return fetcher, &fakeRobots{}, parse, map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: &fakeEmbedder{vec: []float32{1, 0}}}
+}
+
+// TestSQLCrawlerService_Crawl_PrioritizeUnindexedConsultsExistingDocumentIDs
+// proves the wiring between CrawlOptions.PrioritizeUnindexed and the
+// repository: Crawl asks which discovered URLs are already indexed through
+// an exact ID lookup, and fetches the not-yet-indexed one first. The seeds
+// sit on a host with no other indexed documents, so only the exact lookup
+// (not a per-host list, which used to be capped) can tell them apart.
+func TestSQLCrawlerService_Crawl_PrioritizeUnindexedConsultsExistingDocumentIDs(t *testing.T) {
+	fetcher, robots, parse, embedders := prioritizeFixture()
+	repo := &recordingSQLRepo{}
+	repo.existingIDs = map[string]bool{testDocID("http://a/known"): true}
+
+	svc := application.NewSQLCrawlerService(fetcher, robots, repo, embedders, parse, nil)
 	_, err := svc.Crawl(context.Background(), ports.CrawlOptions{
-		SeedURLs: []string{"http://a/"}, MaxPages: 5, PrioritizeUnindexed: true,
+		SeedURLs: []string{"http://a/known", "http://a/fresh"}, MaxPages: 1, PrioritizeUnindexed: true,
 	}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if repo.documentIDsByHostCalls != 1 {
-		t.Errorf("expected PrioritizeUnindexed to trigger exactly one DocumentIDsByHost lookup, got %d", repo.documentIDsByHostCalls)
+	if repo.existingIDsCalls != 1 || len(repo.existingIDsArgs[0]) != 2 {
+		t.Errorf("expected one batched lookup of both seeds, got %d calls %v", repo.existingIDsCalls, repo.existingIDsArgs)
+	}
+	if repo.documentIDsByHostCalls != 0 {
+		t.Errorf("the capped per-host list must not be used, got %d calls", repo.documentIDsByHostCalls)
+	}
+	if len(repo.saved) != 1 || repo.saved[0].URL != "http://a/fresh" {
+		t.Errorf("expected the not-yet-indexed URL fetched first, saved %v", repo.saved)
+	}
+}
+
+// TestSQLCrawlerService_Crawl_PrioritizeUnindexedLookupFailureKeepsDiscoveryOrder
+// proves a failed lookup never fails the crawl: the batch is treated as
+// unknown, so seeds are fetched in the order given.
+func TestSQLCrawlerService_Crawl_PrioritizeUnindexedLookupFailureKeepsDiscoveryOrder(t *testing.T) {
+	fetcher, robots, parse, embedders := prioritizeFixture()
+	repo := &recordingSQLRepo{}
+	repo.existingIDsErr = errors.New("db down")
+
+	svc := application.NewSQLCrawlerService(fetcher, robots, repo, embedders, parse, nil)
+	_, err := svc.Crawl(context.Background(), ports.CrawlOptions{
+		SeedURLs: []string{"http://a/known", "http://a/fresh"}, MaxPages: 1, PrioritizeUnindexed: true,
+	}, nil)
+	if err != nil {
+		t.Fatalf("a failed lookup must not fail the crawl: %v", err)
+	}
+	if len(repo.saved) != 1 || repo.saved[0].URL != "http://a/known" {
+		t.Errorf("expected plain discovery order after a failed lookup, saved %v", repo.saved)
 	}
 }
 
@@ -144,8 +186,8 @@ func TestSQLCrawlerService_Crawl_PrioritizeUnindexedFalseSkipsTheLookup(t *testi
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if repo.documentIDsByHostCalls != 0 {
-		t.Errorf("expected no DocumentIDsByHost lookup when PrioritizeUnindexed is false, got %d calls", repo.documentIDsByHostCalls)
+	if repo.existingIDsCalls != 0 {
+		t.Errorf("expected no lookup when PrioritizeUnindexed is false, got %d calls", repo.existingIDsCalls)
 	}
 }
 

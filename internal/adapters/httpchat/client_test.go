@@ -781,41 +781,6 @@ func TestComplete_SendsChatTemplateKwargsOnlyWhenThinkingSet(t *testing.T) {
 	}
 }
 
-func TestModelMaxContextTokens_LlamaCppReadsServedNCtxNotTrainContext(t *testing.T) {
-	srv := modelsServer(t, []map[string]interface{}{
-		{"id": "llama-model", "meta": map[string]interface{}{"n_ctx_train": 262144, "n_ctx": 32768}},
-	})
-	tokens, ok, err := httpchat.New().ModelMaxContextTokens(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "llama-model"})
-	if err != nil || !ok || tokens != 32768 {
-		t.Errorf("got (%d, %v, %v), want (32768, true, nil)", tokens, ok, err)
-	}
-}
-
-func TestModelMaxContextTokens_IgnoresNCtxTrainWhenServedContextAbsent(t *testing.T) {
-	srv := modelsServer(t, []map[string]interface{}{
-		{"id": "llama-model", "meta": map[string]interface{}{"n_ctx_train": 262144}},
-	})
-	for name, call := range map[string]func(*httpchat.Client, context.Context, domain.ChatEndpoint) (int, bool, error){
-		"fallback": (*httpchat.Client).ModelMaxContextTokens,
-		"exact":    (*httpchat.Client).ModelMaxContextTokensExact,
-	} {
-		tokens, ok, err := call(httpchat.New(), context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "llama-model"})
-		if err != nil || ok || tokens != 0 {
-			t.Errorf("%s: n_ctx_train must never be used, got (%d, %v, %v)", name, tokens, ok, err)
-		}
-	}
-}
-
-func TestModelMaxContextTokens_PrefersMaxModelLenOverNCtx(t *testing.T) {
-	srv := modelsServer(t, []map[string]interface{}{
-		{"id": "m", "max_model_len": 8192, "meta": map[string]interface{}{"n_ctx": 4096}},
-	})
-	tokens, ok, err := httpchat.New().ModelMaxContextTokens(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"})
-	if err != nil || !ok || tokens != 8192 {
-		t.Errorf("got (%d, %v, %v), want (8192, true, nil)", tokens, ok, err)
-	}
-}
-
 func TestModelMaxContextTokensExact_MatchesOnlyTheExactID(t *testing.T) {
 	srv := modelsServer(t, []map[string]interface{}{
 		{"id": "other", "max_model_len": 4096},
@@ -896,7 +861,7 @@ func TestComplete_ParsesReasoningFieldNames(t *testing.T) {
 		message map[string]interface{}
 		want    string
 	}{
-		{"reasoning_content (llama.cpp, older vLLM)", map[string]interface{}{"content": "a", "reasoning_content": "think A"}, "think A"},
+		{"reasoning_content (older vLLM)", map[string]interface{}{"content": "a", "reasoning_content": "think A"}, "think A"},
 		{"reasoning (newer vLLM)", map[string]interface{}{"content": "a", "reasoning": "think B"}, "think B"},
 		{"both: reasoning_content wins", map[string]interface{}{"content": "a", "reasoning_content": "think A", "reasoning": "think B"}, "think A"},
 		{"empty reasoning_content falls back to reasoning", map[string]interface{}{"content": "a", "reasoning_content": "", "reasoning": "think B"}, "think B"},
@@ -1009,6 +974,35 @@ func TestComplete_MergesLeadingSystemMessagesIntoOne(t *testing.T) {
 		{"user", "hi"},
 		{"assistant", "hello"},
 		{"user", "again"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("messages = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("message %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+// TestComplete_SystemMessagesAfterTheConversationStartsAreSentAsUser is the regression test for the
+// forced-final "answer now" instruction and the leaked-tool-call nudge: they are appended after
+// assistant and tool messages, where the Qwen3.5/3.6 chat template raises "System message must be
+// at the beginning". They must reach the backend as user messages; the leading system message stays.
+func TestComplete_SystemMessagesAfterTheConversationStartsAreSentAsUser(t *testing.T) {
+	got := sentMessages(t, []domain.ChatMessage{
+		{Role: domain.ChatRoleSystem, Content: "rules"},
+		{Role: domain.ChatRoleUser, Content: "question"},
+		{Role: domain.ChatRoleAssistant, Content: "calling", ToolCalls: []domain.ToolCall{{ID: "c1", Name: "t", Arguments: "{}"}}},
+		{Role: domain.ChatRoleTool, Content: "result", ToolCallID: "c1"},
+		{Role: domain.ChatRoleSystem, Content: "answer now"},
+	})
+	want := [][2]string{
+		{"system", "rules"},
+		{"user", "question"},
+		{"assistant", "calling"},
+		{"tool", "result"},
+		{"user", "answer now"},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("messages = %v, want %v", got, want)

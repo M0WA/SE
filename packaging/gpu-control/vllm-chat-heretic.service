@@ -3,11 +3,11 @@ Description=vLLM chat server (Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16, a
 After=network-online.target vllm-embed.service
 Wants=network-online.target
 # systemd itself guarantees a single chat backend: starting this unit stops
-# vllm-chat.service, llama-chat.service and vllm-chat-huihui.service (they
+# vllm-chat.service and vllm-chat-huihui.service (they
 # carry the mirror-image Conflicts=, see vllm-chat.service.d/conflicts.conf).
 # gpu-control also stops every other registered chat unit before starting
 # this one.
-Conflicts=vllm-chat.service llama-chat.service vllm-chat-huihui.service
+Conflicts=vllm-chat.service vllm-chat-huihui.service
 
 [Service]
 # VLLM_BIND_ADDR must equal the address vllm-chat.service binds on port

@@ -257,7 +257,7 @@ func TestMigrateChatModelColumns_BackfillsThinkingFlagsOnSeededRowsOnce(t *testi
 	for _, q := range []string{
 		legacyChatModelsDDL,
 		`INSERT INTO chat_models (id, name, model, enabled, sort_order) VALUES
-			('qwen3_6_27b_heretic', 'H', 'm-h', true, 1), ('huihui_qwen3_6_27b_u', 'U', 'm-u', true, 2), ('custom', 'C', 'm-c', true, 3)`,
+			('heretic_qwen3_6_27b', 'H', 'm-h', true, 1), ('huihui_qwen3_6_27b_u', 'U', 'm-u', true, 2), ('custom', 'C', 'm-c', true, 3)`,
 	} {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatal(err)
@@ -272,7 +272,7 @@ func TestMigrateChatModelColumns_BackfillsThinkingFlagsOnSeededRowsOnce(t *testi
 	for _, m := range got {
 		flags[m.ID] = [2]bool{m.ThinkingSupported, m.ThinkingDefault}
 	}
-	if flags["qwen3_6_27b_heretic"] != [2]bool{true, false} || flags["huihui_qwen3_6_27b_u"] != [2]bool{true, true} || flags["custom"] != [2]bool{false, false} {
+	if flags["heretic_qwen3_6_27b"] != [2]bool{false, false} || flags["huihui_qwen3_6_27b_u"] != [2]bool{true, true} || flags["custom"] != [2]bool{false, false} {
 		t.Errorf("backfill: %v", flags)
 	}
 

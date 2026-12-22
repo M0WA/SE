@@ -23,8 +23,7 @@ func TestSeedDefaultChatModels_PopulatesAFreshEmptyDatabase(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []domain.ChatModel{
-		{ID: "qwen3_6_27b_heretic", Name: "Qwen3.6 27B Heretic (llama.cpp)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF", Enabled: true, Position: 10, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: false},
-		{ID: "heretic_qwen3_6_27b", Name: "Qwen3.6 27B Heretic (vLLM)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16", Enabled: true, Position: 15, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: false},
+		{ID: "heretic_qwen3_6_27b", Name: "Qwen3.6 27B Heretic (vLLM)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16", Enabled: true, Position: 10, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: false},
 		{ID: "huihui_qwen3_6_27b_u", Name: "Huihui Qwen3.6 27B (vLLM)", Model: "huihui-ai/Huihui-Qwen3.6-27B-abliterated", Enabled: true, Position: 20, MaxContextTokens: 24576, ThinkingSupported: true, ThinkingDefault: true},
 	}
 	if len(got) != len(want) {
@@ -76,7 +75,7 @@ func TestSeedDefaultChatModels_DeletingOneThenReseedingLeavesItDeleted(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0].ID != "qwen3_6_27b_heretic" || got[1].ID != "heretic_qwen3_6_27b" {
+	if len(got) != 1 || got[0].ID != "heretic_qwen3_6_27b" {
 		t.Fatalf("expected the deleted row to stay deleted, got %+v", got)
 	}
 }
@@ -104,7 +103,6 @@ func TestSeedDefaultChatModels_UpstreamIDsMatchGPUControlPackaging(t *testing.T)
 		t.Fatal(err)
 	}
 	unitFor := map[string]string{
-		"qwen3_6_27b_heretic":  "llama-chat.service",
 		"heretic_qwen3_6_27b":  "vllm-chat-heretic.service",
 		"huihui_qwen3_6_27b_u": "vllm-chat-huihui.service",
 	}
@@ -134,7 +132,7 @@ func TestSeedDefaultChatModels_UpstreamIDsMatchGPUControlPackaging(t *testing.T)
 
 // TestSeedDefaultChatModels_ContextBudgetMatchesServedContext pins each
 // seeded MaxContextTokens to the context length its gpu-control unit serves
-// (llama.cpp "-c N", vLLM "--max-model-len N") minus the completion reserve.
+// (vLLM "--max-model-len N") minus the completion reserve.
 func TestSeedDefaultChatModels_ContextBudgetMatchesServedContext(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
@@ -146,12 +144,10 @@ func TestSeedDefaultChatModels_ContextBudgetMatchesServedContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	flag := map[string]*regexp.Regexp{
-		"llama-chat.service":        regexp.MustCompile(`\s-c\s+(\d+)\b`),
 		"vllm-chat-heretic.service": regexp.MustCompile(`--max-model-len\s+(\d+)\b`),
 		"vllm-chat-huihui.service":  regexp.MustCompile(`--max-model-len\s+(\d+)\b`),
 	}
 	unitFor := map[string]string{
-		"qwen3_6_27b_heretic":  "llama-chat.service",
 		"heretic_qwen3_6_27b":  "vllm-chat-heretic.service",
 		"huihui_qwen3_6_27b_u": "vllm-chat-huihui.service",
 	}

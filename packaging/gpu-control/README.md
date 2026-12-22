@@ -4,7 +4,7 @@ A small, root-privileged HTTP control service that switches the shared
 GPU on `gpu.mo-sys.de` between its normal chat role (`vllm-chat.service`)
 and image/video generation (`comfyui.service`, running LTX-2.5), since
 both can't fit in VRAM at once. It can also reload the chat backend
-itself (vLLM or a llama.cpp GGUF server) when an administrator activates a
+itself (one of the vLLM chat units) when an administrator activates a
 different chat model in searchengine's Chat Settings -- see "Chat model
 switching" below. Backs the public chat page's "Vision"
 mode -- see `internal/adapters/httpgpumode`/`ports.GPUModeController`
@@ -40,14 +40,13 @@ stop the shared chat model for everyone.
   systemd-**disabled** throughout (never enabled), so a host reboot can
   never race it against `vllm-chat.service` coming up on its own.
 - Any extra chat unit registered in `GPU_CONTROL_CHAT_MODELS` (e.g.
-  `llama-chat.service`, a docker-run llama.cpp CUDA server on the same
-  `:8001`) -- started/stopped exactly like `vllm-chat.service`. Only one
-  chat unit ever runs at a time.
+  `vllm-chat-huihui.service`, a second vLLM server on the same `:8001`)
+  -- started/stopped exactly like `vllm-chat.service`. Only one chat unit
+  ever runs at a time.
   A chat model whose template has a thinking switch (Qwen3-style) honours
   `chat_template_kwargs.enable_thinking` in the chat-completions body --
   searchengine sends it when the model has "Supports thinking switch" ticked
-  in Chat settings (vLLM reads it natively; llama.cpp needs `--jinja`, which
-  the unit must run with).
+  in Chat settings (vLLM reads it natively).
 - `vllm-embed.service` (the embedding model backing search/indexing,
   `:8000`) is **never touched** -- it stays running in both modes, so
   search and indexing keep working regardless of chat/vision state.
@@ -141,15 +140,14 @@ is `[default -> vllm-chat.service] + GPU_CONTROL_CHAT_MODELS`; the first
 entry is the fallback selection.
 
 searchengine's admin server (`cmd/admin`) seeds a chat-model row for each
-of the three units this package ships, once, on its first start against an
-empty chat-model list: `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`
-(`llama-chat.service`), `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
+of the two units this package ships, once, on its first start against an
+empty chat-model list: `huihui-ai/Huihui-Qwen3.6-27B-abliterated`
 (`vllm-chat-huihui.service`) and
 `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16`
 (`vllm-chat-heretic.service`). The ids in `GPU_CONTROL_CHAT_MODELS` must be
 exactly those upstream ids (`internal/adapters/sqlrepo/default_chat_models.go`
 holds the seed; a test pins it to this package's units and the
-`gpu-control.env` example), and all three units, their registry entries and the
+`gpu-control.env` example), and both units, their registry entries and the
 model weights must exist on this host before switching to a seeded model
 works -- otherwise the switch fails and the previous model stays active. An
 operator who does not run them disables the rows in Chat settings.
@@ -160,10 +158,9 @@ chat (including vision->chat and recovery below) first stops *every other*
 registered chat unit, so a leftover backend can never run beside the new
 one; searchengine runs at most one admin-initiated switch at a time (and
 gpu-control itself answers `409` to a second target while one is in flight); and
-`llama-chat.service`, `vllm-chat-huihui.service` and
-`vllm-chat-heretic.service` carry `Conflicts=` naming every other chat unit
-(each of the three conflicts with the other two and with
-`vllm-chat.service`), so systemd itself stops the others; two custom units
+`vllm-chat-huihui.service` and `vllm-chat-heretic.service` carry
+`Conflicts=` naming every other chat unit (each of the two conflicts with
+the other and with `vllm-chat.service`), so systemd itself stops the others; two custom units
 beyond the shipped ones have no such pairing and rely on the first two.
 `vllm-chat.service` is host-local and not shipped by this repo, so the
 mirror-image `Conflicts=` lives in a shipped drop-in, see "Single-instance
@@ -189,9 +186,9 @@ answers 404 when no registry is configured; searchengine treats that as
 
 Switching: stop old unit, start new unit, wait for
 `GPU_CONTROL_VLLM_READY_URL` (with the bearer key), record and persist
-the new selection. A llama.cpp load takes about 30-60 s; a cold bf16 load
-of a 27B bf16 vLLM model (Huihui, measured; the Heretic BF16 model is
-about the same size) about 3-4 minutes. **Timeout:** the whole
+the new selection. A cold bf16 load of a 27B vLLM model (Huihui,
+measured; the Heretic BF16 model is about the same size) takes about 3-4
+minutes. **Timeout:** the whole
 switch (and, separately, a rollback) is bounded by
 `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` (default 300). Set it to 600 or more
 before switching to a heavy model, or the load is cut off just before it
@@ -220,41 +217,31 @@ registered chat unit.
 
 ### Register a new chat model on the host
 
-1. Put the GGUF in `/opt/models/`.
-2. Install a llama.cpp unit: the packaged `llama-chat.service` (installed
-   to `/lib/systemd/system/` but never enabled) is preconfigured for
-   `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-GGUF`; for another
-   GGUF copy it to a new name and adjust, or override `LLAMA_BIND_ADDR`,
-   `LLAMA_MODEL_FILE`, `LLAMA_MODEL_ALIAS` by setting the variables in
-   `/etc/vllm/chat.env` (its `EnvironmentFile=` settings win over the
-   unit's `Environment=` defaults regardless of order). `LLAMA_BIND_ADDR` defaults to `10.7.226.30`;
-   verify it equals the address `vllm-chat.service` listens on `:8001`
-   (`ip a`). The key is shared: the unit copies `VLLM_API_KEY` from
-   `/etc/vllm/chat.env` into `LLAMA_API_KEY` inside its own `sh -c`
-   environment and hands it to docker with a value-less `-e LLAMA_API_KEY`,
-   so the key never shows up in `ps`/`/proc/<pid>/cmdline` or `docker
-   inspect`'s command line. The container also runs with
-   `--security-opt no-new-privileges --cap-drop ALL --read-only --tmpfs
-   /tmp` (not yet verified against the real host; if llama.cpp fails to
-   start, relax those flags in the unit). Then `systemctl daemon-reload`.
+1. Download the weights on the GPU host (`hf download <model id>`, see the
+   Huihui and Heretic sections below for the exact commands).
+2. Install a vLLM unit: copy `vllm-chat-huihui.service` to a new name and
+   adjust the model and flags. It binds `${VLLM_BIND_ADDR}` (default
+   `10.7.226.30`); verify it equals the address `vllm-chat.service` listens
+   on `:8001` (`ip a`). The key is shared: the unit reads `VLLM_API_KEY`
+   from `/etc/vllm/chat.env`. Then `systemctl daemon-reload`.
 3. In `/etc/searchengine/gpu-control.env` set
    `GPU_CONTROL_DEFAULT_CHAT_MODEL=<vllm served model name>` and add
-   `<alias>=llama-chat.service` to `GPU_CONTROL_CHAT_MODELS`. Ids must equal
-   the served name (vLLM) or `--alias` (llama.cpp).
+   `<served model name>=<unit>.service` to `GPU_CONTROL_CHAT_MODELS`. Ids
+   must equal the vLLM served model name.
 4. `systemctl restart searchengine-gpu-control`.
 5. In searchengine's admin Chat page add the model to the chat-model list
-   with **Model == the alias**.
+   with **Model == the served model name**.
 
 ### Match the searchengine context budget to the unit's context length
 
 Each chat model row in searchengine's admin Chat Settings carries its own
 **Max context tokens** (the budget of conversation sent per turn). Keep it at
 or below what the unit really serves with, less the 25% reply reserve the
-admin page's auto-detect applies: `llama-chat.service` serves `-c 32768` and
-`vllm-chat-huihui.service` and `vllm-chat-heretic.service` serve
-`--max-model-len 32768`, so all three packaged models are seeded with 24576
+admin page's auto-detect applies: `vllm-chat-huihui.service` and
+`vllm-chat-heretic.service` serve `--max-model-len 32768`, so both packaged
+models are seeded with 24576
 (32768 x 0.75; a test pins the seeds to these numbers). If you change
-`-c` / `--max-model-len` in a unit (or register another model), change that model's Max context tokens to match -- 0
+`--max-model-len` in a unit (or register another model), change that model's Max context tokens to match -- 0
 ("auto-detect on save") only works while the backend serves that exact model
 at that moment, and otherwise stores 0, which means no trimming and lets an
 over-long conversation reach the backend. The same per-model page also holds
@@ -287,7 +274,7 @@ and parsed reasoning all work. One-time setup:
    wins too.
 3. Register it in `/etc/searchengine/gpu-control.env`:
    `GPU_CONTROL_CHAT_MODELS=huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service`
-   (comma-separate it from other entries; the full three-model list is in
+   (comma-separate it from other entries; the full two-model list is in
    `gpu-control.env`), and raise
    `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` to `600`.
 4. `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
@@ -307,7 +294,7 @@ Gated-DeltaNet architecture otherwise fails under vLLM 0.35 with
 
 ### The Heretic BF16 vLLM unit (`vllm-chat-heretic.service`)
 
-The package also ships `vllm-chat-heretic.service`, a third vLLM unit for
+The package also ships `vllm-chat-heretic.service`, a second vLLM unit for
 the safetensors model
 `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16` (bf16, ~54.7 GB,
 architecture `Qwen3_5ForConditionalGeneration`, the same as the Huihui
@@ -315,15 +302,13 @@ model; its chat template takes `enable_thinking`) on the same `:8001`,
 never enabled. It is a copy of the Huihui unit with only the model changed,
 so every flag and the reasoning behind it are the same (see the Huihui
 section above). It has not yet been verified live on the GPU host.
-This is the vLLM counterpart of the GGUF Heretic model that
-`llama-chat.service` serves through llama.cpp; both stay available. One-time
-setup is the Huihui unit's, with these substitutions:
+One-time setup is the Huihui unit's, with these substitutions:
 
 1. `hf download Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16`.
 2. Bind address: unchanged (`${VLLM_BIND_ADDR}`, see the Huihui steps).
 3. `GPU_CONTROL_CHAT_MODELS` entry:
    `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16=vllm-chat-heretic.service`
-   (the full three-model list is in `gpu-control.env`);
+   (the full two-model list is in `gpu-control.env`);
    `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS` of `600`.
 4. `systemctl daemon-reload && systemctl restart searchengine-gpu-control`.
 5. Admin Chat page: a model row with **Model ==
@@ -334,7 +319,7 @@ setup is the Huihui unit's, with these substitutions:
 `vllm-chat.service` is host-local, so this repo cannot edit it. The
 package installs a drop-in to
 `/lib/systemd/system/vllm-chat.service.d/conflicts.conf`
-(`Conflicts=llama-chat.service vllm-chat-huihui.service vllm-chat-heretic.service`). That path is
+(`Conflicts=vllm-chat-huihui.service vllm-chat-heretic.service`). That path is
 right even though the base unit lives elsewhere (typically
 `/etc/systemd/system/`): systemd merges `<unit>.d/*.conf` drop-ins from
 every unit search directory by unit name, the vendor directory
@@ -347,9 +332,16 @@ shipped units still stop `vllm-chat.service` when they start, and
 gpu-control stops every other registered unit itself; the drop-in only
 makes a manual `systemctl start vllm-chat` stop the alternatives too.
 
-Readiness reuses `GPU_CONTROL_VLLM_READY_URL` (`/v1/models`). llama.cpp
-serves it, but only `/health` is confirmed unauthenticated; if readiness
-never succeeds against llama.cpp, point the URL at `.../health`.
+Readiness reuses `GPU_CONTROL_VLLM_READY_URL` (`/v1/models`).
+
+### Upgrading a host that still runs `llama-chat.service`
+
+Earlier packages shipped `llama-chat.service` (a llama.cpp server). The
+package no longer ships it, and a package upgrade does not stop it. On such
+a host stop and disable it by hand:
+`systemctl disable --now llama-chat.service`. Then remove its leftover unit
+file and its entry in `GPU_CONTROL_CHAT_MODELS` in
+`/etc/searchengine/gpu-control.env`.
 
 ## Install
 

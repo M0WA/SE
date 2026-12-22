@@ -454,10 +454,10 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 	}
 	if addedThinking {
 		// One-time: seeding only runs on an EMPTY table, so an already-seeded
-		// deployment would otherwise never get the thinking switch on the two
-		// shipped models. Keyed on the seed ids; only in the run that adds the column.
-		if _, err := r.db.ExecContext(ctx, `UPDATE chat_models SET thinking_supported = ?, thinking_default = (id = ?) WHERE id IN (?, ?)`,
-			true, seedThinkingDefaultOnID, seedHereticID, seedHuihuiID); err != nil {
+		// deployment would otherwise never get the thinking switch on the
+		// shipped Huihui model. Keyed on the seed id; only in the run that adds the column.
+		if _, err := r.db.ExecContext(ctx, `UPDATE chat_models SET thinking_supported = ?, thinking_default = ? WHERE id = ?`,
+			true, true, seedThinkingDefaultOnID); err != nil {
 			return fmt.Errorf("backfilling chat model thinking flags: %w", err)
 		}
 	}
@@ -2521,6 +2521,47 @@ func (r *Repository) HostsIndexed(ctx context.Context, hosts []string) (map[stri
 				result[h] = true
 				break
 			}
+		}
+	}
+	return result, nil
+}
+
+// maxExistingDocumentIDsBatch bounds how many IDs one ExistingDocumentIDs
+// query binds, below every supported dialect's bind-parameter limit.
+const maxExistingDocumentIDsBatch = 500
+
+// ExistingDocumentIDs reports which of ids are indexed documents, by an
+// exact match on the primary key, in batches of maxExistingDocumentIDsBatch.
+// An ID absent from the result is not indexed. Unlike DocumentIDsByHost
+// there is no row cap: the answer is exact however large a site is.
+func (r *Repository) ExistingDocumentIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(ids))
+	for start := 0; start < len(ids); start += maxExistingDocumentIDsBatch {
+		end := start + maxExistingDocumentIDsBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		args := make([]interface{}, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := r.db.QueryContext(ctx, `SELECT id FROM documents WHERE id IN (`+bindMarks(len(batch))+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("querying existing document ids: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scanning existing document id: %w", err)
+			}
+			result[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
 		}
 	}
 	return result, nil

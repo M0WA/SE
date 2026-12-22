@@ -38,9 +38,8 @@ type Status struct {
 	ChatModel string `json:"chat_model,omitempty"`
 }
 
-// ChatModelEntry maps a served chat model id (vLLM served name or
-// llama.cpp --alias, equal to the admin "Model" field) to the systemd
-// unit that runs it. Only the operator's env config ever defines these;
+// ChatModelEntry maps a served chat model id (the vLLM served name, equal to
+// the admin "Model" field) to the systemd unit that runs it. Only the operator's env config ever defines these;
 // a request merely selects an id.
 type ChatModelEntry struct {
 	ID   string

@@ -149,11 +149,24 @@ func mergeLeadingSystemMessages(messages []domain.ChatMessage) []domain.ChatMess
 	return append(out, messages[n:]...)
 }
 
+// toWireMessages converts messages to the wire shape. The leading system messages become one
+// (mergeLeadingSystemMessages). A system message anywhere after the conversation has started -- the
+// "answer now" instruction of the forced final answer, the leaked-tool-call nudge -- is sent as a
+// user message instead: chat templates such as Qwen3.5/3.6's raise "System message must be at the
+// beginning" for it, and a user message carries the same instruction on every backend.
 func toWireMessages(messages []domain.ChatMessage) []wireChatMessage {
 	messages = mergeLeadingSystemMessages(messages)
+	leading := 0
+	for leading < len(messages) && messages[leading].Role == domain.ChatRoleSystem {
+		leading++
+	}
 	out := make([]wireChatMessage, len(messages))
 	for i, m := range messages {
-		out[i] = wireChatMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}
+		role := m.Role
+		if i >= leading && role == domain.ChatRoleSystem {
+			role = domain.ChatRoleUser
+		}
+		out[i] = wireChatMessage{Role: role, Content: m.Content, ToolCallID: m.ToolCallID}
 		for _, tc := range m.ToolCalls {
 			out[i].ToolCalls = append(out[i].ToolCalls, wireToolCall{
 				ID:   tc.ID,
@@ -215,9 +228,8 @@ type chatCompletionRequest struct {
 	TopK        *int     `json:"top_k,omitempty"`
 	MaxTokens   *int     `json:"max_tokens,omitempty"`
 	// ChatTemplateKwargs is the top-level chat_template_kwargs object both
-	// vLLM and llama.cpp's server (with --jinja) accept in the chat
-	// completions body. Sent only when the active model supports the
-	// thinking switch (endpoint.EnableThinking non-nil).
+	// vLLM accepts in the chat completions body. Sent only when the active
+	// model supports the thinking switch (endpoint.EnableThinking non-nil).
 	ChatTemplateKwargs map[string]any `json:"chat_template_kwargs,omitempty"`
 }
 
@@ -225,8 +237,7 @@ type chatCompletionRequest struct {
 // reasoning fields. It is deliberately separate from wireChatMessage, which
 // is also used for outgoing messages: reasoning is read from a response but
 // never written into a request. vLLM names the field "reasoning" since the
-// rename from "reasoning_content" (older vLLM, llama.cpp --jinja); accept
-// both, preferring reasoning_content when both are non-empty.
+// rename from "reasoning_content" (older vLLM versions); accept both, preferring reasoning_content when both are non-empty.
 type wireResponseMessage struct {
 	wireChatMessage
 	// Typed any, not string: a server that sends a non-string value (an
@@ -332,22 +343,6 @@ func (c *Client) callError(parent context.Context, endpoint domain.ChatEndpoint,
 type modelInfo struct {
 	ID          string `json:"id"`
 	MaxModelLen int    `json:"max_model_len"`
-	// Meta is llama.cpp's per-model block. n_ctx is the context the server
-	// actually serves; n_ctx_train (the length the model was trained for,
-	// usually much larger than what is served) is deliberately NOT decoded:
-	// trimming against it would overrun the real context.
-	Meta struct {
-		NCtx int `json:"n_ctx"`
-	} `json:"meta"`
-}
-
-// servedContext is the entry's served context length: vLLM's max_model_len,
-// else llama.cpp's meta.n_ctx; 0 when the entry reports neither.
-func (m modelInfo) servedContext() int {
-	if m.MaxModelLen > 0 {
-		return m.MaxModelLen
-	}
-	return m.Meta.NCtx
 }
 
 type modelsListResponse struct {
@@ -356,7 +351,7 @@ type modelsListResponse struct {
 
 // ModelMaxContextTokens GETs {BaseURL}/models and returns the entry
 // matching endpoint.Model's max context length, as vLLM reports via
-// "max_model_len" (or llama.cpp via "meta.n_ctx") -- auto-fills
+// "max_model_len" -- auto-fills
 // MaxContextTokens instead of requiring an admin to hand-type it.
 //
 // ok is false, not an error, when the endpoint just doesn't report this
@@ -411,12 +406,12 @@ func (c *Client) modelMaxContextTokens(ctx context.Context, endpoint domain.Chat
 		return 0, false, fmt.Errorf("httpchat: decoding models response: %w", err)
 	}
 	for _, m := range parsed.Data {
-		if m.ID == endpoint.Model && m.servedContext() > 0 {
-			return m.servedContext(), true, nil
+		if m.ID == endpoint.Model && m.MaxModelLen > 0 {
+			return m.MaxModelLen, true, nil
 		}
 	}
-	if fallbackToFirst && len(parsed.Data) > 0 && parsed.Data[0].servedContext() > 0 {
-		return parsed.Data[0].servedContext(), true, nil
+	if fallbackToFirst && len(parsed.Data) > 0 && parsed.Data[0].MaxModelLen > 0 {
+		return parsed.Data[0].MaxModelLen, true, nil
 	}
 	return 0, false, nil
 }

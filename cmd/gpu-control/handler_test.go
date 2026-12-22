@@ -255,9 +255,9 @@ func TestChatModelHandlers_GetAndPost(t *testing.T) {
 	if rec := doRequest(t, mux, http.MethodPost, "/gpu/api/chat-model", testToken, chatModelBody(defModel)); rec.Code != http.StatusOK {
 		t.Fatalf("same: %d", rec.Code)
 	}
-	rec = doRequest(t, mux, http.MethodPost, "/gpu/api/chat-model", testToken, chatModelBody(llamaModel))
+	rec = doRequest(t, mux, http.MethodPost, "/gpu/api/chat-model", testToken, chatModelBody(altModel))
 	var st Status
-	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &st) != nil || !st.InProgress || st.ChatModel != llamaModel {
+	if rec.Code != http.StatusAccepted || json.Unmarshal(rec.Body.Bytes(), &st) != nil || !st.InProgress || st.ChatModel != altModel {
 		t.Fatalf("start: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := doRequest(t, mux, http.MethodPost, "/gpu/api/chat-model", testToken, chatModelBody(defModel)); rec.Code != http.StatusConflict {

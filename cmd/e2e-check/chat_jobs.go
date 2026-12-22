@@ -931,8 +931,8 @@ func (c *client) checkChatThinkingResult() error {
 		return fmt.Errorf("the follow-up turn got an empty answer")
 	}
 	if len(first.Thinking) == 0 {
-		// Whether the backend returns reasoning is its own call (llama.cpp
-		// only with the switch on, vLLM only with a reasoning parser), so
+		// Whether the backend returns reasoning is its own call (vLLM
+		// only with a reasoning parser configured), so
 		// this is a skip, not a failure -- but a visible one.
 		return skip("the model returned no reasoning for a thinking-enabled turn (backend does not expose it); the follow-up turn still worked")
 	}

@@ -2,7 +2,7 @@ package application
 
 import (
 	"context"
-	"net/url"
+	"log"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
@@ -39,14 +39,9 @@ func NewSQLCrawlerService(
 }
 
 func (c *sqlCrawlerService) Crawl(ctx context.Context, opts ports.CrawlOptions, onPage func(domain.CrawlPageEvent)) (int, error) {
-	var isIndexed func(string) bool
+	var isIndexed func([]string) map[string]bool
 	if opts.PrioritizeUnindexed {
-		if f, err := c.buildIsIndexed(ctx, opts.SeedURLs); err == nil {
-			isIndexed = f
-		}
-		// A failed lookup just means this crawl proceeds without the
-		// prioritization optimization -- not a reason to fail the crawl
-		// itself.
+		isIndexed = c.buildIsIndexed(ctx)
 	}
 	var isDomainIndexed func([]string) map[string]bool
 	if opts.FollowIndexedDomains {
@@ -95,27 +90,34 @@ func (c *sqlCrawlerService) buildDomainIndexed(ctx context.Context) func([]strin
 	}
 }
 
-// buildIsIndexed fetches every already-indexed document ID for seeds'
-// host(s) in one query, returning a cheap, I/O-free predicate crawlLoop
-// can call per candidate URL instead of a query per URL.
-func (c *sqlCrawlerService) buildIsIndexed(ctx context.Context, seeds []string) (func(string) bool, error) {
-	hostSet := make(map[string]bool)
-	for _, s := range seeds {
-		if u, err := url.Parse(s); err == nil && u.Host != "" {
-			hostSet[u.Host] = true
-		}
-	}
-	hosts := mapKeys(hostSet)
-	ids, err := c.repo.DocumentIDsByHost(ctx, hosts)
-	if err != nil {
-		return nil, err
-	}
-	indexed := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		indexed[id] = true
-	}
+// buildIsIndexed returns a batch predicate crawlLoop calls once per set of
+// newly discovered links: one exact primary-key lookup per batch, so the
+// answer holds for any host (including hosts beyond the seeds) and for
+// sites of any size. A failed lookup reports nothing as indexed, so that
+// batch is crawled in plain discovery order rather than failing the crawl.
+func (c *sqlCrawlerService) buildIsIndexed(ctx context.Context) func(urls []string) map[string]bool {
 	stripWWW := c.settings.Get().URLAliasWWWEnabled
-	return func(rawURL string) bool {
-		return indexed[documentID(rawURL, stripWWW)]
-	}, nil
+	return func(urls []string) map[string]bool {
+		idToURLs := make(map[string][]string, len(urls))
+		ids := make([]string, 0, len(urls))
+		for _, u := range urls {
+			id := documentID(u, stripWWW)
+			if _, seen := idToURLs[id]; !seen {
+				ids = append(ids, id)
+			}
+			idToURLs[id] = append(idToURLs[id], u)
+		}
+		existing, err := c.repo.ExistingDocumentIDs(ctx, ids)
+		if err != nil {
+			log.Printf("crawl: prioritize-unindexed lookup failed, crawling this batch in discovery order: %v", err)
+			return nil
+		}
+		known := make(map[string]bool, len(urls))
+		for id := range existing {
+			for _, u := range idToURLs[id] {
+				known[u] = true
+			}
+		}
+		return known
+	}
 }
