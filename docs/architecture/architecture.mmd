@@ -8,6 +8,7 @@ flowchart LR
       ComfyUI["ComfyUI + LTX-2.5<br/>image/video generation, :8188<br/>(Vision mode only, mutually<br/>exclusive with ChatAPI)"]
       LlamaChat["llama.cpp: GGUF chat model (docker)<br/>llama-chat.service, :8001<br/>(alternative to ChatAPI, never both)"]
       VllmHuihui["vLLM: Huihui-Qwen3.6-27B-abliterated<br/>vllm-chat-huihui.service, :8001<br/>(alternative to ChatAPI, never both)"]
+      VllmHereticBF16["vLLM: Qwen3.6-27B-Abliterated-Heretic-BF16<br/>vllm-chat-heretic.service, :8001<br/>(alternative to ChatAPI, never both)"]
       GPUControl["cmd/gpu-control<br/>root, private LAN, :8002"]
     end
     SearXNG["SearXNG metasearch<br/>127.0.0.1:8888"]
@@ -126,6 +127,8 @@ flowchart LR
   GPUControl -.->|"HTTP GET, Bearer<br/>readiness poll"| LlamaChat
   GPUControl -.->|"systemctl stop/start<br/>(chat model reload)"| VllmHuihui
   GPUControl -.->|"HTTP GET, Bearer<br/>readiness poll"| VllmHuihui
+  GPUControl -.->|"systemctl stop/start<br/>(chat model reload)"| VllmHereticBF16
+  GPUControl -.->|"HTTP GET, Bearer<br/>readiness poll"| VllmHereticBF16
   GPUControl -.->|"systemctl stop/start"| ComfyUI
   GPUControl -.->|"HTTP: /prompt /history /view<br/>(generate + raw UI proxy)"| ComfyUI
   GPUControl -.->|"HTTP GET, Bearer<br/>vLLM readiness poll"| ChatAPI
