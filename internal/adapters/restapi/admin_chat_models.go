@@ -28,7 +28,7 @@ type chatSettingsFields struct {
 	// MaxContextTokens 0 = auto-detect on save (best effort), else no
 	// trimming; see domain.ChatModelSettings.
 	MaxContextTokens int `json:"max_context_tokens"`
-	// CompletionTimeoutSeconds 0 = httpchat's built-in default (300s).
+	// CompletionTimeoutSeconds 0 = httpchat's built-in default (600s).
 	CompletionTimeoutSeconds int      `json:"completion_timeout_seconds"`
 	Temperature              *float64 `json:"temperature"`
 	TopP                     *float64 `json:"top_p"`

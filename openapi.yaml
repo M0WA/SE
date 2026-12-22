@@ -4360,7 +4360,7 @@ components:
             plus retries recovering from a model that emits a tool call as
             literal text instead of a real one), each bounded
             independently by this value -- not a shared budget for the
-            whole turn. 0 (or omitted) uses the built-in default (300s). The
+            whole turn. 0 (or omitted) uses the built-in default (600s). The
             Default model entry's timeout (every ChatModel row has its own).
             Persisted (older versions silently dropped it). A negative value
             or one over 1800 is rejected with 400.
@@ -4692,7 +4692,7 @@ components:
           type: integer
           minimum: 0
           maximum: 1800
-          description: Bounds each completion call to this model; 0 (or omitted) uses the built-in default (300s).
+          description: Bounds each completion call to this model; 0 (or omitted) uses the built-in default (600s).
         system_prompt_addition:
           type: string
           maxLength: 20000

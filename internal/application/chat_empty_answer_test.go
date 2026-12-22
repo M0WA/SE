@@ -122,16 +122,17 @@ func TestChatService_EmptyAnswer_ToolsEmptyThriceSetsFlag(t *testing.T) {
 	}
 }
 
-// A retry that errors (not a cancellation) leaves the answer empty and flagged.
-func TestChatService_EmptyAnswer_RetryErrorKeepsEmptyFlag(t *testing.T) {
+// A retry that errors (not a cancellation) after an empty answer reports that error: the user
+// gets the reason (typically a timeout), not an empty reply.
+func TestChatService_EmptyAnswer_RetryErrorIsReported(t *testing.T) {
 	completer := &scriptedCompleter{steps: []scriptStep{{msg: plainMessage("")}, {err: errors.New("upstream blip")}}}
 	svc := emptyAnswerServiceWith(completer)
-	result, err := svc.Chat(context.Background(), emptyAnswerHistory, ChatOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	_, err := svc.Chat(context.Background(), emptyAnswerHistory, ChatOptions{})
+	if err == nil || !strings.Contains(err.Error(), "upstream blip") {
+		t.Fatalf("err = %v, want one naming the upstream failure", err)
 	}
-	if result.Answer != "" || !result.EmptyAnswer || completer.calls != 2 {
-		t.Fatalf("answer %q EmptyAnswer=%v calls=%d", result.Answer, result.EmptyAnswer, completer.calls)
+	if completer.calls != 2 {
+		t.Fatalf("calls = %d, want 2", completer.calls)
 	}
 }
 
@@ -190,4 +191,48 @@ func (c *scriptedCompleter) Complete(_ context.Context, _ domain.ChatEndpoint, _
 func emptyAnswerServiceWith(completer ports.ChatCompleter) *ChatService {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
 	return NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+}
+
+// withToolsService is emptyAnswerService(…, true) for any completer.
+func withToolsService(completer ports.ChatCompleter) *ChatService {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
+		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
+	}
+	return NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+}
+
+// A follow-up round that fails is not fatal when the forced final then answers: the user gets the
+// answer, no error.
+func TestChatService_FollowUpFailureIsHarmlessWhenTheForcedFinalAnswers(t *testing.T) {
+	completer := &scriptedCompleter{steps: []scriptStep{
+		{msg: toolCallMessage("c1", "web_search", argsJSON("query", "x"))},
+		{err: errors.New("timed out")},
+		{msg: plainMessage("Here is what I found.")},
+	}}
+	result, err := withToolsService(completer).Chat(context.Background(), emptyAnswerHistory, ChatOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.Answer != "Here is what I found." || result.EmptyAnswer {
+		t.Fatalf("answer %q EmptyAnswer=%v", result.Answer, result.EmptyAnswer)
+	}
+}
+
+// Every answer empty (the follow-up, the forced final) and the retry failing: nothing to show, so
+// the failure is reported.
+func TestChatService_EveryAnswerEmptyAndRetryFailsIsReported(t *testing.T) {
+	completer := &scriptedCompleter{steps: []scriptStep{
+		{msg: toolCallMessage("c1", "web_search", argsJSON("query", "x"))},
+		{msg: plainMessage("")},
+		{msg: plainMessage("")},
+		{err: errors.New("never reached with an answer")},
+	}}
+	if _, err := withToolsService(completer).Chat(context.Background(), emptyAnswerHistory, ChatOptions{}); err == nil {
+		t.Fatal("expected the retry failure to be reported when every answer was empty")
+	}
 }

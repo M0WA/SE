@@ -437,6 +437,10 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// called again mid-turn.
 	var toolResults []domain.ToolCallResult
 	currentMessages := messages
+	// completionErr is the last completion error this turn swallowed on purpose (a follow-up
+	// round, the forced final, the empty-answer retry): the turn then answers with what it has.
+	// If that leaves no real answer, it is reported instead of an empty or half-finished reply.
+	var completionErr error
 	for round := 0; round < maxHookFollowUpRounds && len(assistantMsg.ToolCalls) > 0; round++ {
 		roundResults := runToolCalls(ctx, session, assistantMsg.ToolCalls)
 		toolResults = append(toolResults, roundResults...)
@@ -450,6 +454,8 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		if err != nil {
 			// Best-effort: keep the current assistantMsg (which may still
 			// carry unresolved tool calls) rather than fail the turn.
+			completionErr = err
+			log.Printf("chat: follow-up completion failed, continuing with what the turn has: %v", err)
 			break
 		}
 		assistantMsg = nextMsg
@@ -488,6 +494,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// force-final request when that ran (so the retry keeps its "answer now"
 	// instruction), otherwise the turn's own messages.
 	retryMessages := currentMessages
+	forceFinalOK := false
 	if (answer == "" || pendingToolCalls) && len(tools) > 0 {
 		forceFinal := make([]domain.ChatMessage, 0, len(currentMessages)+1)
 		forceFinal = append(forceFinal, currentMessages...)
@@ -498,8 +505,12 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		retryMessages = forceFinal
 		if finalMsg, err := recorder.Complete(ctx, endpoint, forceFinal, nil); err == nil {
 			answer = trimAnswer(finalMsg.Content)
+			forceFinalOK = true
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResult{}, ctxErr
+		} else {
+			completionErr = err
+			log.Printf("chat: forced final completion failed: %v", err)
 		}
 	}
 
@@ -515,8 +526,19 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			answer = trimAnswer(retryMsg.Content)
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResult{}, ctxErr
+		} else {
+			completionErr = err
+			log.Printf("chat: empty-answer retry failed: %v", err)
 		}
 		emptyAnswer = answer == ""
+	}
+
+	// A completion failed along the way (typically the model timing out) and no real answer came
+	// out of it: either nothing at all, or only the narration of an unfinished tool round that
+	// the forced final could not replace. Report the failure rather than an empty reply the
+	// user would read as "the model had nothing to say".
+	if completionErr != nil && (answer == "" || (pendingToolCalls && !forceFinalOK)) {
+		return ChatResult{}, fmt.Errorf("chat: %w", completionErr)
 	}
 
 	return ChatResult{Answer: answer, EmptyAnswer: emptyAnswer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, Thinking: recorder.blocks, TokenUsage: tokenUsage}, nil

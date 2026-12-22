@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -38,7 +39,7 @@ import (
 // holds one HTTP request open, so nginx's proxy_read_timeout does not
 // apply to it. Admin-configurable per endpoint/model
 // (domain.ChatEndpoint.CompletionTimeoutSeconds).
-const requestTimeout = 300 * time.Second
+const requestTimeout = 600 * time.Second
 
 // maxHTTPClientTimeout is a generous safety ceiling on the shared
 // *http.Client itself, well above any sane admin-configured
@@ -256,6 +257,7 @@ type chatCompletionResponse struct {
 // (content and/or tool_calls, plus the split-out reasoning text when the
 // server returns one). A non-2xx status or empty choices is an error.
 func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, completionTimeout(endpoint))
 	defer cancel()
 
@@ -295,13 +297,13 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return domain.ChatMessage{}, fmt.Errorf("httpchat: calling chat completions endpoint: %w", err)
+		return domain.ChatMessage{}, c.callError(parent, endpoint, "calling chat completions endpoint", err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return domain.ChatMessage{}, fmt.Errorf("httpchat: reading response body: %w", err)
+		return domain.ChatMessage{}, c.callError(parent, endpoint, "reading response body", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return domain.ChatMessage{}, fmt.Errorf("httpchat: chat completions endpoint returned status %d: %s", resp.StatusCode, domain.TruncateWithEllipsis(domain.RedactSecret(string(body), endpoint.APIKey), 500))
@@ -315,6 +317,16 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 		return domain.ChatMessage{}, fmt.Errorf("httpchat: chat completions endpoint returned no choices")
 	}
 	return parsed.Choices[0].Message.toDomain(), nil
+}
+
+// callError wraps a failed call. When this call's own deadline expired while the caller's context
+// is still alive, the model simply did not answer in time: say so, with the limit and where to
+// raise it, instead of a bare "context deadline exceeded".
+func (c *Client) callError(parent context.Context, endpoint domain.ChatEndpoint, doing string, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
+		return fmt.Errorf("httpchat: the chat model did not answer within %s (raise this model's completion timeout in Chat settings): %w", completionTimeout(endpoint), err)
+	}
+	return fmt.Errorf("httpchat: %s: %w", doing, err)
 }
 
 type modelInfo struct {

@@ -829,12 +829,10 @@ func TestChatService_ForceFinalAnswer_NotTriggeredWhenAnswerIsNonEmpty(t *testin
 	}
 }
 
-// TestChatService_ForceFinalAnswer_FailureLeavesAnswerEmpty proves the
-// force-final call is best-effort like every other augmentation source in
-// this method: if it errors too, the turn still succeeds (no error
-// returned), just with an empty answer -- no worse than before this
-// fallback existed.
-func TestChatService_ForceFinalAnswer_FailureLeavesAnswerEmpty(t *testing.T) {
+// TestChatService_ForceFinalAnswer_FailureIsReported proves that when the force-final call errors
+// too (typically the model timing out) and no real answer exists, the turn reports that error
+// instead of returning an empty answer the user would read as "nothing to say".
+func TestChatService_ForceFinalAnswer_FailureIsReported(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
 	completer := &erroringAfterNCallsCompleter{
 		n:        maxHookFollowUpRounds + 1,
@@ -850,21 +848,15 @@ func TestChatService_ForceFinalAnswer_FailureLeavesAnswerEmpty(t *testing.T) {
 	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
-	result, err := svc.Chat(context.Background(), history, ChatOptions{})
-	if err != nil {
-		t.Fatalf("expected the force-final completion error to be swallowed, got %v", err)
-	}
-	if result.Answer != "" {
-		t.Fatalf("expected an empty answer when the force-final call itself errors, got %q", result.Answer)
+	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err == nil {
+		t.Fatal("expected the force-final completion error to be reported, got none")
 	}
 }
 
-// TestChatService_ToolFollowUpCompletionErrors_FallsBackToOriginalAnswer
-// proves a failed follow-up completion is best-effort, same convention as
-// every other augmentation source in ChatService.Chat: the turn still
-// succeeds, falling back to the empty Content of the tool-call message that
-// triggered the (now-failed) follow-up round.
-func TestChatService_ToolFollowUpCompletionErrors_FallsBackToOriginalAnswer(t *testing.T) {
+// TestChatService_ToolFollowUpCompletionErrors_IsReported proves a failed follow-up completion
+// that leaves no real answer (the forced final fails too) is reported, not turned into an empty
+// reply.
+func TestChatService_ToolFollowUpCompletionErrors_IsReported(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
 	completer := &erroringOnSecondCallCompleter{first: toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes"))}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
@@ -877,12 +869,9 @@ func TestChatService_ToolFollowUpCompletionErrors_FallsBackToOriginalAnswer(t *t
 	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	result, err := svc.Chat(context.Background(), history, ChatOptions{})
-	if err != nil {
-		t.Fatalf("expected the follow-up completion error to be swallowed, got %v", err)
-	}
-	if result.Answer != "" {
-		t.Fatalf("expected an empty answer (the tool-call message that triggered the failed follow-up has empty Content), got %q", result.Answer)
+	_, err := svc.Chat(context.Background(), history, ChatOptions{})
+	if err == nil || !strings.Contains(err.Error(), "upstream unavailable") {
+		t.Fatalf("expected the follow-up completion error to be reported, got %v", err)
 	}
 }
 
