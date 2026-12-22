@@ -3101,6 +3101,52 @@ func TestDocumentsByIDsSortedByCrawledAt_OrdersDescendingWithDeterministicTieBre
 	}
 }
 
+// TestExistingDocumentIDs_ExactAndUncappedAcrossBatches proves the lookup
+// reports exactly the stored IDs among those asked for, whatever their host
+// and however many are asked at once (more than one internal batch).
+func TestExistingDocumentIDs_ExactAndUncappedAcrossBatches(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	for _, d := range []domain.Document{
+		{ID: "doc-a", URL: "https://one.example/a", Title: "t", Text: "some text"},
+		{ID: "doc-b", URL: "https://two.example/b", Title: "t", Text: "some text"},
+	} {
+		if err := repo.SaveDocument(ctx, d, map[string][]float32{domain.EmbeddingProviderHash: []float32{1}}, 100, 2); err != nil {
+			t.Fatalf("unexpected error saving %s: %v", d.ID, err)
+		}
+	}
+	ids := make([]string, 0, 1202)
+	for i := 0; i < 600; i++ {
+		ids = append(ids, fmt.Sprintf("missing-%d", i))
+	}
+	ids = append(ids, "doc-a")
+	for i := 600; i < 1200; i++ {
+		ids = append(ids, fmt.Sprintf("missing-%d", i))
+	}
+	ids = append(ids, "doc-b")
+
+	got, err := repo.ExistingDocumentIDs(ctx, ids)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 2 || !got["doc-a"] || !got["doc-b"] {
+		t.Errorf("expected exactly doc-a and doc-b reported, got %v", got)
+	}
+}
+
+func TestExistingDocumentIDs_EmptyInputReturnsEmptyWithoutQuerying(t *testing.T) {
+	got, err := closedRepo(t).ExistingDocumentIDs(context.Background(), nil)
+	if err != nil || len(got) != 0 {
+		t.Errorf("expected an empty result and no query for no ids, got %v, %v", got, err)
+	}
+}
+
+func TestExistingDocumentIDs_ClosedDatabaseReturnsError(t *testing.T) {
+	if _, err := closedRepo(t).ExistingDocumentIDs(context.Background(), []string{"x"}); err == nil {
+		t.Error("expected an error from a closed database")
+	}
+}
+
 func TestDocumentIDsByHost_EmptyHostsReturnsEmptyWithoutQuerying(t *testing.T) {
 	repo := newTestRepo(t)
 	ids, err := repo.DocumentIDsByHost(context.Background(), nil)

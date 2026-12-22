@@ -2526,6 +2526,47 @@ func (r *Repository) HostsIndexed(ctx context.Context, hosts []string) (map[stri
 	return result, nil
 }
 
+// maxExistingDocumentIDsBatch bounds how many IDs one ExistingDocumentIDs
+// query binds, below every supported dialect's bind-parameter limit.
+const maxExistingDocumentIDsBatch = 500
+
+// ExistingDocumentIDs reports which of ids are indexed documents, by an
+// exact match on the primary key, in batches of maxExistingDocumentIDsBatch.
+// An ID absent from the result is not indexed. Unlike DocumentIDsByHost
+// there is no row cap: the answer is exact however large a site is.
+func (r *Repository) ExistingDocumentIDs(ctx context.Context, ids []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(ids))
+	for start := 0; start < len(ids); start += maxExistingDocumentIDsBatch {
+		end := start + maxExistingDocumentIDsBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		batch := ids[start:end]
+		args := make([]interface{}, len(batch))
+		for i, id := range batch {
+			args[i] = id
+		}
+		rows, err := r.db.QueryContext(ctx, `SELECT id FROM documents WHERE id IN (`+bindMarks(len(batch))+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("querying existing document ids: %w", err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scanning existing document id: %w", err)
+			}
+			result[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
 func (r *Repository) ListDocuments(ctx context.Context, limit int, host string) ([]domain.IndexedDocument, error) {
 	var query string
 	var args []interface{}

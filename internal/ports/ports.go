@@ -149,6 +149,11 @@ type SQLRepository interface {
 	// HostsIndexed reports, for each host, whether any document is already
 	// indexed for it -- used by FollowIndexedDomains to widen link scope.
 	HostsIndexed(ctx context.Context, hosts []string) (map[string]bool, error)
+	// ExistingDocumentIDs reports which of ids are already indexed
+	// documents (exact match on documents.id, no row cap) -- used by
+	// PrioritizeUnindexed to tell fresh URLs from known ones for any host,
+	// however many documents that host has.
+	ExistingDocumentIDs(ctx context.Context, ids []string) (map[string]bool, error)
 	ListDocuments(ctx context.Context, limit int, host string) ([]domain.IndexedDocument, error)
 	DeleteDocument(ctx context.Context, docID string) error
 	// RecordDocumentAlias upserts one document_aliases row: aliasURL's

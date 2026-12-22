@@ -27,7 +27,10 @@ func crawlLoop(
 	parseHTML func(html, pageURL string) (title, text string, links []string, canonicalURL string),
 	settings *domain.OperationalSettings,
 	opts ports.CrawlOptions,
-	isIndexed func(url string) bool,
+	// isIndexed batch-checks which of urls are already indexed, for
+	// opts.PrioritizeUnindexed -- nil when off. A URL absent from the
+	// result counts as not indexed.
+	isIndexed func(urls []string) map[string]bool,
 	// isDomainIndexed batch-checks whether a host already has an indexed
 	// document, for opts.FollowIndexedDomains -- nil when off.
 	isDomainIndexed func(hosts []string) map[string]bool,
@@ -86,8 +89,12 @@ func crawlLoop(
 	prioritize := opts.PrioritizeUnindexed && isIndexed != nil
 	var freshQueue, knownQueue []string
 	classify := func(urls []string) {
+		var known map[string]bool
+		if prioritize && len(urls) > 0 {
+			known = isIndexed(urls)
+		}
 		for _, u := range urls {
-			if prioritize && isIndexed(u) {
+			if known[u] {
 				knownQueue = append(knownQueue, u)
 			} else {
 				freshQueue = append(freshQueue, u)

@@ -122,6 +122,9 @@ func TestRepositorySQLPerDialect(t *testing.T) {
 		{"HostsIndexed", func(r *Repository) error { _, e := r.HostsIndexed(ctx, hosts); return e }, []wantStmt{
 			{"query", `SELECT DISTINCT host FROM documents WHERE (host = $1 OR host LIKE $2) OR (host = $3 OR host LIKE $4)`, 4, nil},
 		}},
+		{"ExistingDocumentIDs", func(r *Repository) error { _, e := r.ExistingDocumentIDs(ctx, []string{"x", "y"}); return e }, []wantStmt{
+			{"query", `SELECT id FROM documents WHERE id IN ($1, $2)`, 2, nil},
+		}},
 		{"EmbeddingsForDocs", func(r *Repository) error { _, e := r.EmbeddingsForDocs(ctx, []string{"x", "y", "z"}, "prov"); return e }, []wantStmt{
 			{"query", `SELECT de.doc_id, de.embedding, de.norm_embedding, d.pagerank FROM document_embeddings de JOIN documents d ON d.id = de.doc_id WHERE de.provider = $1 AND de.doc_id IN ($2, $3, $4)`, 4, nil},
 		}},
