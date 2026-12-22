@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.122 - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Stop startup ANN setup from waiting on table locks by @M0WA in https://github.com/M0WA/SE/pull/470
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.121...v4.13.122
+
+
 ## v4.13.121 - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
