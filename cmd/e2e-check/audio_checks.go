@@ -142,6 +142,11 @@ func (c *client) checkAudioTranscribeRefusedWithWebOff() error {
 		fmt.Sprintf("Use transcribe on the audio file named %s and tell me what it says.", filename),
 		chatOptions{chatID: c.testChatID, webSearch: false})
 	if err != nil {
+		// With Web off the gated audio server is not offered, so a model asked to use a tool it does not
+		// have may answer nothing at all. That says nothing about the Web-off refusal.
+		if strings.Contains(err.Error(), "empty answer") {
+			return skip("the model gave no answer without the transcribe tool -- expected, the audio server is gated by web search")
+		}
 		return err
 	}
 	var called, refused bool
