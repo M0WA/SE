@@ -1672,9 +1672,18 @@ func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error
 		return "", false, err
 	}
 	for _, tr := range out.ToolResults {
-		if tr.ToolName == "run_python" && tr.Err == "" {
-			return tr.Output, true, nil
+		if tr.ToolName != "run_python" || tr.Err != "" {
+			continue
 		}
+		// Only the script's own stdout counts: a traceback in stderr quotes the source, which
+		// contains both marker words.
+		var res struct {
+			Stdout string `json:"stdout"`
+		}
+		if json.Unmarshal([]byte(tr.Output), &res) != nil {
+			return "", false, nil
+		}
+		return res.Stdout, true, nil
 	}
 	return "", false, nil
 }
