@@ -132,6 +132,7 @@ func main() {
 		EmbeddingEndpoints:    repo,
 		ChatEndpoints:         repo,
 		ChatVision:            repo,
+		ChatAudioStore:        repo,
 		GPUMode:               repo,
 		DocumentJobs:          repo,
 		MCPServers:            repo,

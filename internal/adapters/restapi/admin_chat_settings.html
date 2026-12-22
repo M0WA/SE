@@ -221,6 +221,50 @@
   </section>
 
   <section class="panel">
+    <h2>Audio</h2>
+    <p class="lede" style="margin: 0 0 1rem;">Lets the chat model make use of an audio file attached to a turn. The transcription model is typically a hosted service, so this needs Web switched on for a chat -- with Web off, the "audio" tool refuses and tells the user to switch it on.</p>
+
+    <h3>Transcription</h3>
+    <div class="form-row form-row-check">
+      <label for="audio-transcribe-enabled">
+        <span class="field-wrap" data-default="Off"><input id="audio-transcribe-enabled" type="checkbox"></span>
+        Enabled
+      </label>
+      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Lets the chat model's "transcribe" tool turn an attached audio file into text using an OpenAI-compatible transcription endpoint. Needs Web switched on for a chat, since the transcription model is usually a hosted service.</span></button>
+    </div>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="audio-transcribe-base-url">Base URL</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">OpenAI-compatible API base URL, e.g. https://inference.de-txl.ionos.com/v1 -- POSTed to &lt;base_url&gt;/audio/transcriptions.</span></button>
+      </div>
+      <span class="field-wrap" data-default="(none)"><input id="audio-transcribe-base-url" class="field" type="text" placeholder="https://inference.de-txl.ionos.com/v1"></span>
+    </div>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="audio-transcribe-model">Model</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as the request's model field, e.g. openai/whisper-large-v3.</span></button>
+      </div>
+      <span class="field-wrap" data-default="(none)"><input id="audio-transcribe-model" class="field" type="text" placeholder="openai/whisper-large-v3"></span>
+    </div>
+    <div class="form-row">
+      <div class="label-row">
+        <label for="audio-transcribe-api-key">API key</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as an Authorization: Bearer header. Optional for a local server. Leave blank when editing to keep the currently stored key.</span></button>
+      </div>
+      <input id="audio-transcribe-api-key" class="field" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current key">
+    </div>
+    <div class="form-row form-row-check">
+      <label for="audio-clear-transcribe-api-key">
+        <input id="audio-clear-transcribe-api-key" type="checkbox">
+        Remove the stored API key
+      </label>
+    </div>
+
+    <button id="save-audio-settings-btn" type="button">Save audio settings</button>
+    <span id="audio-settings-status" class="error-text"></span>
+  </section>
+
+  <section class="panel">
     <h2>GPU mode (Vision)</h2>
     <p class="lede" style="margin: 0 0 1rem;">A separate capability from Image understanding above: lets the public chat page's Chat/Vision/Search toggle switch the shared self-hosted GPU between its normal chat role and image/video <em>generation</em> (ComfyUI+LTX) -- since both can't run at once on one GPU's worth of memory, switching to Vision stops the chat model until switched back.</p>
     <div class="form-row form-row-check">

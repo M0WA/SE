@@ -4,7 +4,7 @@
 
 *`/admin/chat/settings`*
 
-Configures the chat-completions backend powering Chat mode on the public search page, plus the system prompt, default agent, web-search behavior, and the per-model context budget, completion timeout, thinking switch, extra system prompt and sampling every chat turn uses. This instance's own crawled index can also be blended into those web-search results, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than via any separate setting on this page. The page is laid out top to bottom as: Chat endpoint (including the one Model dropdown), Models (the table with each model's own settings), System prompt, Agent, Web search, Context budget (a chart only; the budget itself is set per model in Models), a Save chat settings button, then Image understanding and GPU mode (Vision), each with its own Save button. Found under Chat -> Settings in the admin sidebar.
+Configures the chat-completions backend powering Chat mode on the public search page, plus the system prompt, default agent, web-search behavior, and the per-model context budget, completion timeout, thinking switch, extra system prompt and sampling every chat turn uses. This instance's own crawled index can also be blended into those web-search results, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than via any separate setting on this page. The page is laid out top to bottom as: Chat endpoint (including the one Model dropdown), Models (the table with each model's own settings), System prompt, Agent, Web search, Context budget (a chart only; the budget itself is set per model in Models), a Save chat settings button, then Image understanding, Audio and GPU mode (Vision), each with its own Save button. Found under Chat -> Settings in the admin sidebar.
 
 ![Chat Settings](images/chat-settings.png)
 
@@ -142,6 +142,26 @@ Configures what the mcp-vision MCP server's two tools can do with an image attac
 > - The vision MCP server is not gated by the chat's Web toggle. With Web off, vision_similarity still works on an attached image (it only searches this instance's own index), while vision_caption (a hosted model) and any pasted image URL are refused with a message saying internet access is switched off.
 > - The Image analyst agent (Chat -> Agents) is the suggested starting point for using either tool from the chat page.
 > - Either tool accepts an already-attached file **or** a plain image URL the model was given (e.g. one the user pasted in chat), never both at once. A pasted URL is fetched directly by mcp-vision, guarded against SSRF the same way crawling/web_fetch are — an internal/private-network URL is always rejected.
+
+## Audio
+
+Configures what the mcp-audio MCP server's `transcribe` tool can do with an audio file attached to a chat turn: turn it into text with a speech-to-text model. It has its own "Save audio settings" button, a separate request from the rest of this page above (`PATCH /admin/api/chat-audio`). Deliberately independent of the chat endpoint, of Image understanding and of search's embedding endpoints.
+
+**Transcription** points the transcribe tool at an OpenAI-compatible transcription endpoint. The tool posts the audio as `multipart/form-data` to `<base_url>/audio/transcriptions`.
+
+| Field | Meaning |
+|---|---|
+| Enabled | Master switch for the tool. Off by default. While off, transcribe reports itself "not configured" to the model (a plain tool message, not a crash). |
+| Base URL | Root URL of the endpoint, without `/audio/transcriptions`, e.g. `https://inference.de-txl.ionos.com/v1` for [IONOS AI Model Hub](infrastructure.md#hosted-ai-instead-of-self-hosting). Must be a valid http(s) URL; it is checked on save like the other endpoint URLs on this page. |
+| Model | The transcription model id sent as the `model` form field, e.g. `openai/whisper-large-v3`. |
+| API key | Sent as `Authorization: Bearer <key>`. Stored encrypted. Always blank on load; leaving it blank on save keeps the stored key. |
+| Remove the stored API key | Tick it and save to delete the stored key (for an endpoint that needs none). A key typed in the same save wins over this checkbox. |
+
+> **Worth knowing (Audio):**
+> - Transcription needs internet access, because the model is a hosted service, so it needs Web switched on for a chat. The seeded `audio` MCP server is gated by web search (see [MCP servers](mcp-servers.md)), so with Web off the tool is simply not offered; if it is called anyway it refuses with a message saying internet access is switched off.
+> - The audio file must be attached to the chat first (the model finds its id with list_files). Files over 25 MiB are rejected with a tool error: split or compress the recording.
+> - The optional `language` argument the model passes (an ISO-639-1 code such as `de`) is a hint, not a setting on this page. Without it the model auto-detects the language.
+> - The page's Save audio settings is separate from Save chat settings and Save vision settings: saving one never changes the others.
 
 ## GPU mode (Vision)
 

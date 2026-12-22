@@ -15,6 +15,7 @@ flowchart LR
     S3["S3(-compatible) bucket<br/>admin-chosen per import"]
     IONOSMon["IONOS Monitoring Service"]
     Docker["Docker daemon<br/>(local, opt-in via docker group)"]
+    ModelHub["IONOS AI Model Hub<br/>openai/whisper-large-v3<br/>/v1/audio/transcriptions"]
   end
 
   subgraph Binaries["Binaries"]
@@ -26,13 +27,14 @@ flowchart LR
     MCPSandbox["cmd/mcp-sandbox<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPFiles["cmd/mcp-files<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPVision["cmd/mcp-vision<br/>spawned stdio subprocess<br/>(not a service)"]
+    MCPAudio["cmd/mcp-audio<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPAgent["cmd/mcp-agent<br/>spawned stdio subprocess<br/>(not a service)"]
     MCPIndex["cmd/mcp-index<br/>spawned stdio subprocess<br/>(not a service)"]
   end
 
   subgraph Core["Core: domain + ports + application"]
     Domain["internal/domain<br/>BM25, hybrid ranking, PageRank,<br/>tokenizer, fuzzy match, settings"]
-    Ports["internal/ports<br/>41 interfaces"]
+    Ports["internal/ports<br/>42 interfaces"]
     App["internal/application<br/>hybridSearchService, crawlLoop,<br/>*Job (incl. search index rebuild), ChatService,<br/>ActiveChatModelService (admin), scheduler"]
   end
 
@@ -103,6 +105,7 @@ flowchart LR
   MCPClient -.->|"spawns as child process"| MCPSandbox
   MCPClient -.->|"spawns as child process"| MCPFiles
   MCPClient -.->|"spawns as child process"| MCPVision
+  MCPClient -.->|"spawns as child process"| MCPAudio
   MCPClient -.->|"spawns as child process"| MCPAgent
   MCPClient -.->|"spawns as child process"| MCPIndex
   MCPWeb -->|"web_search tool"| SearXNG
@@ -111,6 +114,8 @@ flowchart LR
   MCPSandbox -->|"HTTP, per-turn bearer token<br/>/account/api/files (file_ids)"| Search
   MCPFiles -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
   MCPVision -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
+  MCPAudio -->|"HTTP, per-turn bearer token<br/>/account/api/files"| Search
+  MCPAudio -->|"HTTPS, bearer API key<br/>transcribe tool"| ModelHub
   MCPAgent -->|"HTTP, per-turn bearer token<br/>/account/api/agent/run"| Search
   MCPVision -->|"HTTP, X-Internal-API-Key<br/>/search/api/vision-similarity"| Search
   MCPIndex -->|"HTTP, X-Internal-API-Key<br/>/search/api/index"| Search

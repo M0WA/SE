@@ -15,7 +15,7 @@
 // mocked test never exercises.
 //
 // By default (-all-models) every model-dependent check (chat, web/datetime/
-// sandbox/files tools, agents, mcp-agent, vision) runs once for EACH
+// sandbox/files tools, agents, mcp-agent, vision, audio) runs once for EACH
 // configured chat model: the built-in Default entry first, then every
 // enabled admin allow-list row by position. Each model is activated as the
 // instance's one active chat model via PUT /admin/api/chat-active-model
@@ -152,7 +152,7 @@ func main() {
 	//   - "once" checks (auth, admin CRUD, search, account, validation,
 	//     contracts) never reach the model and run a single time;
 	//   - "per-model" checks (every chat turn and every tool the model has to
-	//     call: chat/web/datetime/sandbox/files/agents/mcp-agent/vision) run
+	//     call: chat/web/datetime/sandbox/files/agents/mcp-agent/vision/audio) run
 	//     once for every chat model under test (see modelPlan), or once
 	//     against the active model with -all-models=false.
 
@@ -316,6 +316,8 @@ func main() {
 			{"image URL + vision caption (Image analyst agent)", c.checkVisionCaptionByURL},
 			{"security: image_url SSRF (blocked address) rejected", c.checkImageURLSSRFRejected},
 			{"vision caption refused with Web off", c.checkVisionCaptionRefusedWithWebOff},
+			{"file attach + audio transcribe (Audio agent-less chat, Web on)", c.checkAudioTranscribe},
+			{"audio transcribe refused with Web off", c.checkAudioTranscribeRefusedWithWebOff},
 		}
 		if *includeSlow {
 			userModel = append(userModel,
@@ -2499,6 +2501,11 @@ func (c *client) buildMCPConnectivityChecks() (connectivity, functionality []che
 				// properly at all.
 				if s.Name == "vision" {
 					return c.checkVisionServerFunctionality()
+				}
+				// Same for cmd/mcp-audio's transcribe: it needs a real attached
+				// audio file, so it gets its own throwaway chat as well.
+				if s.Name == "audio" {
+					return c.checkAudioServerFunctionality()
 				}
 				if len(tools) == 0 {
 					return skip("connectivity check didn't discover any tools to call")

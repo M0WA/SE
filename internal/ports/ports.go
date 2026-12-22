@@ -685,6 +685,22 @@ type ChatVisionStore interface {
 	SetChatVisionSettings(ctx context.Context, v domain.ChatVisionSettings) error
 }
 
+// ErrChatAudioSettingsNotConfigured is returned by ChatAudioStore.
+// GetChatAudioSettings when nothing has ever been saved.
+var ErrChatAudioSettingsNotConfigured = errors.New("chat audio settings not configured")
+
+// ChatAudioStore persists the single admin-configured
+// domain.ChatAudioSettings -- same single-row Get/Set shape as
+// ChatVisionStore, for the same reason (one active configuration, not a
+// collection).
+type ChatAudioStore interface {
+	// GetChatAudioSettings returns ErrChatAudioSettingsNotConfigured if
+	// never saved.
+	GetChatAudioSettings(ctx context.Context) (domain.ChatAudioSettings, error)
+	// SetChatAudioSettings upserts the single settings row.
+	SetChatAudioSettings(ctx context.Context, v domain.ChatAudioSettings) error
+}
+
 // ErrGPUModeSettingsNotConfigured is returned by GPUModeStore.
 // GetGPUModeSettings when nothing has ever been saved.
 var ErrGPUModeSettingsNotConfigured = errors.New("gpu mode settings not configured")
