@@ -139,8 +139,10 @@ func TestChatTurn_PerModelSettingsReachBackend(t *testing.T) {
 			}
 		}
 		contents := messageContents(body)
-		if len(contents) < 3 || contents[0] != "global prompt" || contents[1] != "model specific rules" {
-			t.Errorf("want global prompt then the model addition first, got %q", contents)
+		// The backend gets one system message: the leading prompts are merged (some chat
+		// templates reject a second system message), the global prompt first.
+		if len(contents) < 2 || contents[0] != "global prompt\n\nmodel specific rules" {
+			t.Errorf("want one system message with the global prompt then the model addition, got %q", contents)
 		}
 		if !res.ContextTrimmed || res.TokenUsage.MaxContextTokens != 60 {
 			t.Errorf("want trimming to the row's budget 60, got trimmed=%v usage=%+v", res.ContextTrimmed, res.TokenUsage)

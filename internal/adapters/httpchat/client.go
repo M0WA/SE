@@ -120,7 +120,36 @@ type wireChatMessage struct {
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 }
 
+// mergeLeadingSystemMessages joins the run of system messages at the start of messages into
+// one, separated by a blank line. ChatService sends the global prompt, the model's addition, the
+// user's, the agent's and each server's prompt (and the no-web notice) as separate leading system
+// messages, but some chat templates -- Qwen3.5/3.6's raises "System message must be at the
+// beginning" -- accept exactly one system message, and a single one is valid for every backend.
+// Empty system messages are dropped. A sequence with fewer than two leading system messages is
+// returned unchanged.
+func mergeLeadingSystemMessages(messages []domain.ChatMessage) []domain.ChatMessage {
+	n := 0
+	for n < len(messages) && messages[n].Role == domain.ChatRoleSystem {
+		n++
+	}
+	if n < 2 {
+		return messages
+	}
+	parts := make([]string, 0, n)
+	for _, m := range messages[:n] {
+		if m.Content != "" {
+			parts = append(parts, m.Content)
+		}
+	}
+	out := make([]domain.ChatMessage, 0, len(messages)-n+1)
+	if len(parts) > 0 {
+		out = append(out, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: strings.Join(parts, "\n\n")})
+	}
+	return append(out, messages[n:]...)
+}
+
 func toWireMessages(messages []domain.ChatMessage) []wireChatMessage {
+	messages = mergeLeadingSystemMessages(messages)
 	out := make([]wireChatMessage, len(messages))
 	for i, m := range messages {
 		out[i] = wireChatMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID}

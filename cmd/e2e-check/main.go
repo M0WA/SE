@@ -1672,9 +1672,18 @@ func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error
 		return "", false, err
 	}
 	for _, tr := range out.ToolResults {
-		if tr.ToolName == "run_python" && tr.Err == "" {
-			return tr.Output, true, nil
+		if tr.ToolName != "run_python" || tr.Err != "" {
+			continue
 		}
+		// Only the script's own stdout counts: a traceback in stderr quotes the source, which
+		// contains both marker words.
+		var res struct {
+			Stdout string `json:"stdout"`
+		}
+		if json.Unmarshal([]byte(tr.Output), &res) != nil {
+			return "", false, nil
+		}
+		return res.Stdout, true, nil
 	}
 	return "", false, nil
 }
@@ -3733,7 +3742,9 @@ func (c *client) checkImageURLSSRFRejected() error {
 	}
 	out, err := c.chatOnce(
 		fmt.Sprintf("Use vision_caption with image_url set to %s to describe what the image shows.", blockedImageURL),
-		chatOptions{agentID: agentID, chatID: c.testChatID})
+		// Web on: with Web off the model is told not to use the internet and declines to fetch any
+		// URL, so the SSRF guard would never be reached.
+		chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: true})
 	if err != nil {
 		return err
 	}
