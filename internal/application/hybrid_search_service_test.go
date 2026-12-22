@@ -76,6 +76,13 @@ type fakeSQLRepo struct {
 	// BM25/semantic candidate set, which -- pre-fix -- could silently miss a
 	// site: match that wasn't a strong BM25/semantic hit).
 	documentIDsByHostCalls int
+	// existingIDs, existingIDsErr, existingIDsCalls and existingIDsArgs back
+	// ExistingDocumentIDs: the IDs reported as indexed (besides docs), a
+	// forced error, and a record of each call's ID batch.
+	existingIDs      map[string]bool
+	existingIDsErr   error
+	existingIDsCalls int
+	existingIDsArgs  [][]string
 	// resolveAliasHostsResult maps a requested site host to the actual host
 	// of its canonical document, standing in for a document_aliases join --
 	// a host absent here simply resolves to nothing, mirroring a host with
@@ -343,6 +350,24 @@ func (r *fakeSQLRepo) HostsIndexed(_ context.Context, hosts []string) (map[strin
 	result := make(map[string]bool, len(hosts))
 	for _, h := range hosts {
 		result[h] = r.hostsIndexedResult[h]
+	}
+	return result, nil
+}
+
+// ExistingDocumentIDs reports the IDs in existingIDs (or in docs) as
+// indexed, recording each call's argument; existingIDsErr drives the error
+// path.
+func (r *fakeSQLRepo) ExistingDocumentIDs(_ context.Context, ids []string) (map[string]bool, error) {
+	r.existingIDsCalls++
+	r.existingIDsArgs = append(r.existingIDsArgs, ids)
+	if r.existingIDsErr != nil {
+		return nil, r.existingIDsErr
+	}
+	result := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if _, ok := r.docs[id]; ok || r.existingIDs[id] {
+			result[id] = true
+		}
 	}
 	return result, nil
 }
