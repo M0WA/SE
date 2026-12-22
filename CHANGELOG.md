@@ -1,5 +1,21 @@
 # Changelog
 
+## v4.13.121 - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Dependencies
+* chore(deps): Bump the go-minor-and-patch group across 1 directory with 5 updates by @dependabot[bot] in https://github.com/M0WA/SE/pull/449
+* chore(deps): Bump SonarSource/sonarqube-scan-action from 8.5.1 to 9.0.0 by @dependabot[bot] in https://github.com/M0WA/SE/pull/443
+### Other Changes
+* Drop llama.cpp; fix late system messages and "Prioritize pages not yet indexed" by @M0WA in https://github.com/M0WA/SE/pull/466
+* Make mcp-vision Web-aware; add the audio MCP server (transcribe); seed vision and audio rows by @M0WA in https://github.com/M0WA/SE/pull/468
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.120...v4.13.121
+
+
 ## v4.13.120 - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
