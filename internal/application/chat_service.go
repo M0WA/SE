@@ -341,7 +341,8 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// blank); (3) the sub-agent prompt; (4) opts.UserCustomPrompt; (5) the
 	// active agent's own SystemPrompt (its Description is never sent); (6)
 	// each active server's own Prompt, as its own separate message, so it
-	// reaches the model before the first completion call. Built as one
+	// reaches the model before the first completion call; (7) when the Web
+	// toggle is off, the fixed noWebSystemPrompt, last. Built as one
 	// ordered slice so trimToBudget has a single well-defined leading run
 	// to keep intact. endpoint already carries the active model's own
 	// MaxContextTokens (see applyActiveModel).
@@ -376,6 +377,13 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			leading = append(leading, msg)
 			tokenUsage.ToolPromptTokens += estimateTokens([]domain.ChatMessage{msg})
 		}
+	}
+	// Last on purpose: see noWebSystemPrompt. Counted as a global prompt, it is
+	// built in and not admin- or user-editable.
+	if !useWebSearch {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: noWebSystemPrompt}
+		leading = append(leading, msg)
+		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
 	}
 	if len(leading) > 0 {
 		withLeading := make([]domain.ChatMessage, 0, len(leading)+len(messages))

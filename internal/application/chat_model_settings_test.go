@@ -45,7 +45,7 @@ func longHistory() []domain.ChatMessage {
 func TestChatService_ModelSettings_ActiveRowBudgetTrimsAndIsEchoed(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
 	// The endpoint (Default entry) has a huge budget that must not apply.
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
+	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestChatService_ModelSettings_DefaultActiveUsesEndpointValues(t *testing.T)
 
 func TestChatService_ModelSettings_RowWithZeroBudgetDoesNotTrimDespiteEndpointBudget(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model", MaxContextTokens: 1}, "bare", completer)
+	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 1}, "bare", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestChatService_ModelSettings_SystemPromptAdditionOrderAndAccounting(t *tes
 	completer := &fakeChatCompleter{answer: "ok"}
 	servers, provider := modelToolFixtures()
 	servers.servers[0].Prompt = "server prompt"
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
+	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
 	svc.mcpServers, svc.mcpTools = servers, provider
 	// A tiny trim budget on top: the leading run must survive it.
 	history := longHistory()
@@ -173,7 +173,7 @@ func TestChatService_ModelSettings_SystemPromptAdditionAbsentWhenEmptyOrBlank(t 
 	for name, addition := range map[string]string{"empty": "", "blank": "  \n\t "} {
 		t.Run(name, func(t *testing.T) {
 			completer := &fakeChatCompleter{answer: "ok"}
-			svc := NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "d", SystemPrompt: "g"}},
+			svc := NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, Model: "d", SystemPrompt: "g"}},
 				completer, nil, nil, nil, nil,
 				&fakeChatModelStore{models: []domain.ChatModel{{ID: "m", Model: "u", Enabled: true, SystemPromptAddition: addition}}}, VisionConfig{})
 			svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "m"}})
