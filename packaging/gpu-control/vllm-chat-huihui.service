@@ -41,6 +41,10 @@ ExecStart=/opt/vllm/bin/vllm serve huihui-ai/Huihui-Qwen3.6-27B-abliterated \
 Restart=no
 # A cold bf16 load of the 27B takes roughly 3-4 minutes; leave headroom.
 TimeoutStartSec=1800
+# vLLM can take well over systemd's default 90 s to shut down (it frees the GPU, and a stop
+# during a load waits for the load to give up); past the timeout systemd SIGKILLs it and marks
+# the unit failed. gpu-control waits for the stop, so give it generous headroom.
+TimeoutStopSec=300
 
 # No [Install] section on purpose: never enabled, only started and stopped
 # by gpu-control (see GPU_CONTROL_CHAT_MODELS).
