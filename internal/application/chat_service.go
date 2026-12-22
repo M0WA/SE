@@ -326,6 +326,13 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		if opts.AgentAccessToken != "" && !opts.SubAgent {
 			env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
 		}
+		// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn
+		// (see noWebSystemPrompt). cmd/mcp-sandbox reads it to confine its network to package
+		// installs when Web is off; a server that doesn't know it simply ignores it.
+		env["SE_WEB_ENABLED"] = "0"
+		if useWebSearch {
+			env["SE_WEB_ENABLED"] = "1"
+		}
 		s.addVisionEnv(ctx, env)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()

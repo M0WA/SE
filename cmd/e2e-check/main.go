@@ -284,6 +284,8 @@ func main() {
 			{"always-on MCP tool (datetime)", c.checkDatetimeTool},
 			{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
 			{"sandbox MCP tool (run_go)", c.checkGoSandbox},
+			{"sandbox network: code is offline when Web is off", c.checkSandboxOfflineWithWebOff},
+			{"sandbox network: code can reach the internet when Web is on", c.checkSandboxOnlineWithWebOn},
 		}
 		if *includeSlow {
 			adminModel = append(adminModel, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
@@ -1653,6 +1655,68 @@ func (c *client) checkSandboxFast() error {
 		return fmt.Errorf("expected the answer to contain the actual computed result (42), got %q -- run_python may have executed but returned something wrong", out.Answer)
 	}
 	return nil
+}
+
+// sandboxReachScript prints REACHED when the sandboxed code can fetch example.com and BLOCKED
+// otherwise.
+const sandboxReachScript = "import urllib.request\n" +
+	"try:\n    urllib.request.urlopen('http://example.com', timeout=5)\n    print('REACHED')\n" +
+	"except Exception:\n    print('BLOCKED')\n"
+
+// sandboxReachResult runs the reach script through the model with the given Web toggle and
+// returns the stdout of the run_python call. ok is false when the model did not run the code at
+// all (for example it declined), which is no evidence either way.
+func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error) {
+	out, err := c.chatOnce("Use run_python to run exactly this Python script and tell me only what it prints:\n"+sandboxReachScript, chatOptions{webSearch: web})
+	if err != nil {
+		return "", false, err
+	}
+	for _, tr := range out.ToolResults {
+		if tr.ToolName == "run_python" && tr.Err == "" {
+			return tr.Output, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// checkSandboxOfflineWithWebOff proves the sandbox does not give code network access when the Web
+// toggle is off: cmd/mcp-sandbox runs in install-only mode for the turn (SE_WEB_ENABLED=0). A
+// model that declines to run the code is skipped, since that is compliant too, not a pass.
+func (c *client) checkSandboxOfflineWithWebOff() error {
+	stdout, ok, err := c.sandboxReachResult(false)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return skip("the model did not run the script (declined or no run_python call)")
+	}
+	if strings.Contains(stdout, "REACHED") {
+		return fmt.Errorf("sandboxed code reached the internet with Web off: %s", truncate([]byte(stdout), 200))
+	}
+	if !strings.Contains(stdout, "BLOCKED") {
+		return fmt.Errorf("expected BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
+	}
+	return nil
+}
+
+// checkSandboxOnlineWithWebOn is the other half: with Web on, the sandbox keeps the admin's
+// -network setting. A BLOCKED result is a skip, because the sandbox may legitimately be
+// configured without -network.
+func (c *client) checkSandboxOnlineWithWebOn() error {
+	stdout, ok, err := c.sandboxReachResult(true)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return skip("the model did not run the script (declined or no run_python call)")
+	}
+	switch {
+	case strings.Contains(stdout, "REACHED"):
+		return nil
+	case strings.Contains(stdout, "BLOCKED"):
+		return skip("sandbox has no network with Web on (mcp-sandbox probably runs without -network)")
+	}
+	return fmt.Errorf("expected REACHED or BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
 }
 
 // checkGoSandbox mirrors checkSandboxFast but forces run_go instead of

@@ -129,7 +129,24 @@ type languageConfig struct {
 	// own doc comment for why the two never share a container.
 	systemInstallScript string
 	env                 []string
+	// offlineInstallArgv/offlineRunArgv/depsEnv serve RunOptions.InstallOnlyNetwork: the package
+	// install and the code run are two separate containers sharing one scratch volume mounted at
+	// depsMount. offlineInstallArgv installs the packages into that volume (and, for Go, saves the
+	// throwaway module's go.mod/go.sum next to it); offlineRunArgv runs the code from it; depsEnv
+	// points the language's package lookup at the volume (it overrides same-named entries of env), and
+	// offlineRunEnv is extra environment for the code container only.
+	// Same injection-proofing as installArgv: package names are trailing "$@" args, never part of
+	// the script text.
+	offlineInstallArgv func(path string, packages []string) []string
+	offlineRunArgv     func(path string) []string
+	depsEnv            []string
+	// offlineRunEnv is applied on top of depsEnv for the code container only.
+	offlineRunEnv []string
 }
+
+// depsMount is where the per-call scratch volume of an install-only run is mounted in both the
+// install and the run container.
+const depsMount = "/deps"
 
 var languageConfigs = map[Language]languageConfig{
 	Python: {
@@ -144,6 +161,15 @@ var languageConfigs = map[Language]languageConfig{
 				`PYTHONPATH=/tmp/pip-packages exec python3 ` + path
 			return append([]string{"sh", "-c", script, "sh"}, packages...)
 		},
+		// Install-only network: wheels only (--only-binary), so no sdist build script runs with
+		// network access during the install. The volume holds the packages; PYTHONPATH (depsEnv)
+		// points the code run at them.
+		offlineInstallArgv: func(_ string, packages []string) []string {
+			script := `set -e; mkdir -p ` + depsMount + `/pip; pip install --quiet --no-cache-dir --only-binary=:all: --target=` + depsMount + `/pip "$@"`
+			return append([]string{"sh", "-c", script, "sh"}, packages...)
+		},
+		offlineRunArgv: func(path string) []string { return []string{"python3", path} },
+		depsEnv:        []string{"PYTHONPATH=" + depsMount + "/pip"},
 		// python:3-slim is Debian-based -- apt-get. -qq/--no-install-recommends keep it
 		// reasonably fast; DEBIAN_FRONTEND=noninteractive avoids a debconf prompt hanging the
 		// call forever on a package that has one. -o APT::Sandbox::User=root skips apt's own
@@ -178,6 +204,22 @@ var languageConfigs = map[Language]languageConfig{
 			script := `set -e; mkdir -p /tmp/sandbox-mod; cp ` + path + ` /tmp/sandbox-mod/main.go; cd /tmp/sandbox-mod; go mod init sandbox >/dev/null 2>&1; go get "$@"; exec go run main.go`
 			return append([]string{"sh", "-c", script, "sh"}, packages...)
 		},
+		// Install-only network: "go get" runs in the install container with GOMODCACHE on the
+		// volume, and the throwaway module's go.mod/go.sum are saved to the volume too. The run
+		// container restores them, and GOPROXY=off makes any module that is not already in the
+		// volume fail at once instead of trying the (absent) network.
+		offlineInstallArgv: func(path string, packages []string) []string {
+			script := `set -e; mkdir -p /tmp/sandbox-mod ` + depsMount + `/mod; cp ` + path + ` /tmp/sandbox-mod/main.go; cd /tmp/sandbox-mod; go mod init sandbox >/dev/null 2>&1; go get "$@"; ` +
+				`cp go.mod ` + depsMount + `/mod/; if [ -f go.sum ]; then cp go.sum ` + depsMount + `/mod/; fi`
+			return append([]string{"sh", "-c", script, "sh"}, packages...)
+		},
+		offlineRunArgv: func(path string) []string {
+			script := `set -e; mkdir -p /tmp/sandbox-mod; cp ` + path + ` /tmp/sandbox-mod/main.go; cp ` + depsMount + `/mod/go.mod /tmp/sandbox-mod/; ` +
+				`if [ -f ` + depsMount + `/mod/go.sum ]; then cp ` + depsMount + `/mod/go.sum /tmp/sandbox-mod/; fi; cd /tmp/sandbox-mod; exec go run main.go`
+			return []string{"sh", "-c", script, "sh"}
+		},
+		depsEnv:       []string{"GOMODCACHE=" + depsMount + "/go-mod"},
+		offlineRunEnv: []string{"GOPROXY=off"},
 		// golang:1-alpine is Alpine-based -- apk. --no-cache skips the local package index
 		// cache (pointless in a throwaway container).
 		systemInstallScript: sandboxSplitEnvVarIntoArgs + `apk add --no-cache "$@"`,
@@ -204,6 +246,14 @@ type RunOptions struct {
 	// False (the default) runs with --network none -- no reachability at
 	// all, host or internet.
 	Network bool
+	// InstallOnlyNetwork narrows Network: the code itself runs with --network none, and the
+	// network is used only to install Packages (and SystemPackages) beforehand. Packages are then
+	// installed in a separate container with network access into a per-call scratch volume, and
+	// Code runs in a second container with no network and that volume mounted at /deps. Only
+	// meaningful together with Network; ignored when Network is false. The install container
+	// itself still has unrestricted network access (a package's install step can reach any
+	// host); this mode keeps Code from doing so.
+	InstallOnlyNetwork bool
 	// Packages is zero or more package/module names to install before
 	// running Code (pip names, or Go import paths). Only takes effect when
 	// Network is also true; otherwise silently ignored. Model-supplied,
@@ -386,6 +436,90 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	if opts.Language == Go || (opts.Network && len(opts.Packages) > 0) || len(opts.SystemPackages) > 0 {
 		tmpfsSize = "1024m"
 	}
+
+	// installOnly: the code container never gets the network; the network is used only by the
+	// install container below (and by provisionImage above).
+	installOnly := opts.Network && opts.InstallOnlyNetwork
+	codeNetwork := opts.Network && !installOnly
+	codeInContainer := "/sandbox/" + cfg.filename
+	spec := containerSpec{
+		image:    image,
+		tmpfs:    tmpfsSize,
+		mounts:   []string{dir + ":/sandbox:ro"},
+		network:  codeNetwork,
+		env:      cfg.env,
+		workArgv: cfg.argv(codeInContainer),
+	}
+	switch {
+	case codeNetwork && len(opts.Packages) > 0:
+		spec.workArgv = cfg.installArgv(codeInContainer, opts.Packages)
+	case installOnly && len(opts.Packages) > 0:
+		// Two containers sharing one scratch volume: install with network, run without.
+		volume := "se-sandbox-deps-" + randomHex(8)
+		if out, err := exec.CommandContext(runCtx, r.dockerPath(), "volume", "create", volume).CombinedOutput(); err != nil {
+			return Result{}, fmt.Errorf("dockersandbox: creating the dependency volume: %w (%s)", err, out)
+		}
+		defer func() {
+			rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			_ = exec.CommandContext(rmCtx, r.dockerPath(), "volume", "rm", "-f", volume).Run()
+			cancel()
+		}()
+		depsMountArg := volume + ":" + depsMount
+		install := spec
+		install.mounts = append(append([]string{}, spec.mounts...), depsMountArg)
+		install.network = true
+		install.env = mergeEnv(cfg.env, cfg.depsEnv)
+		install.workArgv = cfg.offlineInstallArgv(codeInContainer, opts.Packages)
+		res, err := r.runContainer(runCtx, install)
+		if err != nil || res.TimedOut || res.ExitCode != 0 {
+			// The install itself failed or timed out: ordinary information for the caller, the
+			// same as the SystemPackages install failing; opts.Code never runs.
+			return res, err
+		}
+		spec.mounts = append(spec.mounts, depsMountArg)
+		spec.env = mergeEnv(mergeEnv(cfg.env, cfg.depsEnv), cfg.offlineRunEnv)
+		spec.workArgv = cfg.offlineRunArgv(codeInContainer)
+	}
+	return r.runContainer(runCtx, spec)
+}
+
+// containerSpec describes one locked-down `docker run` of this package: the image, its /tmp
+// tmpfs size, the -v mounts, whether it gets a network (and which kind, per Limits), its extra
+// environment and the command to run.
+type containerSpec struct {
+	image    string
+	tmpfs    string
+	mounts   []string
+	network  bool
+	env      []string
+	workArgv []string
+}
+
+// mergeEnv returns base with every entry of over applied on top: an entry of over replaces the
+// base entry with the same NAME, and one without a counterpart is appended.
+func mergeEnv(base, over []string) []string {
+	out := make([]string, 0, len(base)+len(over))
+	for _, b := range base {
+		name, _, _ := strings.Cut(b, "=")
+		replaced := false
+		for _, o := range over {
+			if oname, _, _ := strings.Cut(o, "="); oname == name {
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			out = append(out, b)
+		}
+	}
+	return append(out, over...)
+}
+
+// runContainer runs spec in a fresh container under the Runner's Limits and the sandbox's
+// unconditional lockdown (--cap-drop ALL, --read-only, tmpfs /tmp, no-new-privileges) and returns
+// its outcome. A non-zero exit or a timeout is a Result, not an error; the error return is for
+// infrastructure failures only (docker missing, permission denied).
+func (r *Runner) runContainer(runCtx context.Context, spec containerSpec) (Result, error) {
 	name := "se-sandbox-" + randomHex(8)
 	args := []string{
 		"run", "--name", name, "--rm",
@@ -398,12 +532,14 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 		// exec (not docker's noexec default): Go's build runs its compiled
 		// binary straight from $GOCACHE/$GOTMPDIR (/tmp). Python doesn't
 		// need it, but the same mount serves both languages.
-		"--tmpfs", "/tmp:rw,exec,size=" + tmpfsSize + ",mode=1777",
-		"-v", dir + ":/sandbox:ro",
-		"-w", "/sandbox",
+		"--tmpfs", "/tmp:rw,exec,size=" + spec.tmpfs + ",mode=1777",
 	}
+	for _, m := range spec.mounts {
+		args = append(args, "-v", m)
+	}
+	args = append(args, "-w", "/sandbox")
 	switch {
-	case !opts.Network:
+	case !spec.network:
 		args = append(args, flagNetwork, "none")
 	case r.limits.HostNetwork:
 		args = append(args, flagNetwork, "host")
@@ -412,16 +548,11 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	for _, d := range r.limits.DNS {
 		args = append(args, "--dns", d)
 	}
-	for _, e := range cfg.env {
+	for _, e := range spec.env {
 		args = append(args, "-e", e)
 	}
-	args = append(args, image)
-	codeInContainer := "/sandbox/" + cfg.filename
-	if opts.Network && len(opts.Packages) > 0 {
-		args = append(args, cfg.installArgv(codeInContainer, opts.Packages)...)
-	} else {
-		args = append(args, cfg.argv(codeInContainer)...)
-	}
+	args = append(args, spec.image)
+	args = append(args, spec.workArgv...)
 
 	cmd := exec.CommandContext(runCtx, r.dockerPath(), args...)
 	var stdout, stderr limitedBuffer
