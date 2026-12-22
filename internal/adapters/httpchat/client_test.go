@@ -963,3 +963,82 @@ func TestComplete_NeverSendsReasoningUpstream(t *testing.T) {
 		t.Errorf("request body leaks reasoning: %v", bodies)
 	}
 }
+
+// sentMessages runs one Complete call and returns the "messages" array of the request body that
+// reached the server, as role/content pairs.
+func sentMessages(t *testing.T, messages []domain.ChatMessage) [][2]string {
+	t.Helper()
+	var gotBody struct {
+		Messages []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"choices": []map[string]interface{}{{"message": map[string]interface{}{"role": "assistant", "content": "ok"}}},
+		})
+	}))
+	defer srv.Close()
+	if _, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}, messages, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out := make([][2]string, len(gotBody.Messages))
+	for i, m := range gotBody.Messages {
+		out[i] = [2]string{m.Role, m.Content}
+	}
+	return out
+}
+
+// TestComplete_MergesLeadingSystemMessagesIntoOne is the regression test for the Qwen3.5/3.6 chat
+// template, which raises "System message must be at the beginning" for a second system message:
+// the leading system messages must reach the backend as exactly one.
+func TestComplete_MergesLeadingSystemMessagesIntoOne(t *testing.T) {
+	got := sentMessages(t, []domain.ChatMessage{
+		{Role: domain.ChatRoleSystem, Content: "global"},
+		{Role: domain.ChatRoleSystem, Content: ""},
+		{Role: domain.ChatRoleSystem, Content: "agent"},
+		{Role: domain.ChatRoleSystem, Content: "no web"},
+		{Role: domain.ChatRoleUser, Content: "hi"},
+		{Role: domain.ChatRoleAssistant, Content: "hello"},
+		{Role: domain.ChatRoleUser, Content: "again"},
+	})
+	want := [][2]string{
+		{"system", "global\n\nagent\n\nno web"},
+		{"user", "hi"},
+		{"assistant", "hello"},
+		{"user", "again"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("messages = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("message %d = %v, want %v", i, got[i], want[i])
+		}
+	}
+}
+
+func TestComplete_SingleOrNoSystemMessageIsUnchanged(t *testing.T) {
+	one := sentMessages(t, []domain.ChatMessage{{Role: domain.ChatRoleSystem, Content: "only"}, {Role: domain.ChatRoleUser, Content: "hi"}})
+	if len(one) != 2 || one[0] != [2]string{"system", "only"} {
+		t.Errorf("single system message changed: %v", one)
+	}
+	none := sentMessages(t, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}})
+	if len(none) != 1 || none[0] != [2]string{"user", "hi"} {
+		t.Errorf("no system message changed: %v", none)
+	}
+}
+
+// TestComplete_AllEmptyLeadingSystemMessagesAreDropped proves a run of only-empty system messages
+// does not turn into an empty system message.
+func TestComplete_AllEmptyLeadingSystemMessagesAreDropped(t *testing.T) {
+	got := sentMessages(t, []domain.ChatMessage{
+		{Role: domain.ChatRoleSystem, Content: ""}, {Role: domain.ChatRoleSystem, Content: ""},
+		{Role: domain.ChatRoleUser, Content: "hi"},
+	})
+	if len(got) != 1 || got[0] != [2]string{"user", "hi"} {
+		t.Errorf("messages = %v, want only the user message", got)
+	}
+}
