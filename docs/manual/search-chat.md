@@ -119,7 +119,7 @@ When the model uses a tool mid-answer -- fetching a URL, running a search, writi
 
 ## Token usage indicator
 
-The small ring next to the Web checkbox tracks how much of the model's context window the conversation is using, broken into the global system prompt, MCP-server prompts, your messages, the active agent's prompt, and prior history -- hover for the full breakdown and a percentage of the context limit. It's a heads-up for when old messages start getting silently dropped: the affected answer then carries a visible note ("Older messages were dropped from context to fit the model's limit").
+The small ring next to the Web checkbox tracks how much of the model's context window the conversation is using, broken into the global system prompt (which includes the fixed no-internet notice while Web is off), MCP-server prompts, the tool definitions (the name, description and parameters of every tool the model can call, sent with every question), your own prompt, the active agent's prompt, and prior history -- hover for the full breakdown and a percentage of the context limit. The tool definitions are reserved out of the budget before history is trimmed, so a turn with many tools drops old messages sooner. With no prompts configured and no tools active, only history is non-zero. It's a heads-up for when old messages start getting silently dropped: the affected answer then carries a visible note ("Older messages were dropped from context to fit the model's limit").
 
 ## Signing out and account links
 
