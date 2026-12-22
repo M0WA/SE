@@ -315,6 +315,7 @@ func main() {
 			{"image URL + vision similarity (Image analyst agent)", c.checkImageVisionByURL},
 			{"image URL + vision caption (Image analyst agent)", c.checkVisionCaptionByURL},
 			{"security: image_url SSRF (blocked address) rejected", c.checkImageURLSSRFRejected},
+			{"vision caption refused with Web off", c.checkVisionCaptionRefusedWithWebOff},
 		}
 		if *includeSlow {
 			userModel = append(userModel,
@@ -3621,7 +3622,12 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 			return err
 		}
 	}
-	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID})
+	// The "vision" server is not gated by the Web toggle: vision_similarity on an attached image runs
+	// with Web off (this check deliberately leaves Web off for it). What needs the internet -- a
+	// pasted image URL, or vision_caption's hosted model -- is refused with Web off, so those run
+	// with Web on.
+	needsWeb := toolName == "vision_caption" || imageURL != ""
+	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: needsWeb})
 	if err != nil {
 		return err
 	}
@@ -3770,6 +3776,52 @@ func (c *client) checkImageURLSSRFRejected() error {
 	}
 	if !rejected {
 		return fmt.Errorf("expected vision_caption to reject a link-local image_url (SSRF guard), got a clean tool result instead")
+	}
+	return nil
+}
+
+// checkVisionCaptionRefusedWithWebOff proves vision_caption, which sends the image to a hosted model
+// over the internet, refuses to run when the chat has Web off. Skips when captioning is not
+// configured. The tool must be called and report the Web-off error; vision_similarity on an
+// attached image with Web off is covered by checkImageVision.
+func (c *client) checkVisionCaptionRefusedWithWebOff() error {
+	if c.testChatID == "" {
+		return skip(skipNoPinnedChat)
+	}
+	agentID, err := c.imageAnalystAgentID()
+	if err != nil {
+		return err
+	}
+	png, err := testImagePNG(3)
+	if err != nil {
+		return err
+	}
+	if _, err := c.uploadFile(c.testChatID, "e2e-check-caption-weboff.png", contentTypePNG, png); err != nil {
+		return err
+	}
+	out, err := c.chatOnce("Use vision_caption to describe the image named e2e-check-caption-weboff.png.",
+		chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: false})
+	if err != nil {
+		return err
+	}
+	var called, refused bool
+	for _, tr := range out.ToolResults {
+		if tr.ToolName != "vision_caption" {
+			continue
+		}
+		called = true
+		if strings.Contains(tr.Err, notConfiguredSubstring) {
+			return skip("vision_caption is not configured on this deployment (Chat settings -> Vision -> Captioning)")
+		}
+		if strings.Contains(strings.ToLower(tr.Err), "internet access is switched off") {
+			refused = true
+		}
+	}
+	if !called {
+		return fmt.Errorf("expected vision_caption to be called, got tool_results: %+v", out.ToolResults)
+	}
+	if !refused {
+		return fmt.Errorf("expected vision_caption to refuse with Web off, got tool_results: %+v", out.ToolResults)
 	}
 	return nil
 }

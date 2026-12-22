@@ -139,6 +139,7 @@ Configures what the mcp-vision MCP server's two tools can do with an image attac
 
 > **Worth knowing (Image understanding):**
 > - Both tools independently report themselves unavailable to the model (not an error, just a plain "not configured" message) when their own Enabled toggle is off or unconfigured — enabling one doesn't require the other.
+> - The vision MCP server is not gated by the chat's Web toggle. With Web off, vision_similarity still works on an attached image (it only searches this instance's own index), while vision_caption (a hosted model) and any pasted image URL are refused with a message saying internet access is switched off.
 > - The Image analyst agent (Chat -> Agents) is the suggested starting point for using either tool from the chat page.
 > - Either tool accepts an already-attached file **or** a plain image URL the model was given (e.g. one the user pasted in chat), never both at once. A pasted URL is fetched directly by mcp-vision, guarded against SSRF the same way crawling/web_fetch are — an internal/private-network URL is always rejected.
 
