@@ -22,6 +22,14 @@
   const saveVisionSettingsBtn = document.getElementById('save-vision-settings-btn');
   const visionSettingsStatusEl = document.getElementById('vision-settings-status');
 
+  const audioTranscribeEnabledEl = document.getElementById('audio-transcribe-enabled');
+  const audioTranscribeBaseURLEl = document.getElementById('audio-transcribe-base-url');
+  const audioTranscribeModelEl = document.getElementById('audio-transcribe-model');
+  const audioTranscribeAPIKeyEl = document.getElementById('audio-transcribe-api-key');
+  const audioClearTranscribeAPIKeyEl = document.getElementById('audio-clear-transcribe-api-key');
+  const saveAudioSettingsBtn = document.getElementById('save-audio-settings-btn');
+  const audioSettingsStatusEl = document.getElementById('audio-settings-status');
+
   const gpuModeEnabledEl = document.getElementById('gpu-mode-enabled');
   const gpuModeControlBaseURLEl = document.getElementById('gpu-mode-control-base-url');
   const gpuModeControlAPIKeyEl = document.getElementById('gpu-mode-control-api-key');
@@ -869,6 +877,52 @@
 
   saveVisionSettingsBtn.addEventListener('click', saveChatVision);
 
+  // applyChatAudio mirrors applyChatVision's API-key masking convention exactly.
+  function applyChatAudio(a) {
+    audioTranscribeEnabledEl.checked = !!a.transcribe_enabled;
+    audioTranscribeBaseURLEl.value = a.transcribe_base_url || '';
+    audioTranscribeModelEl.value = a.transcribe_model || '';
+    audioTranscribeAPIKeyEl.value = '';
+    audioTranscribeAPIKeyEl.placeholder = a.has_transcribe_api_key ? 'Leave blank to keep the current key' : '';
+    audioClearTranscribeAPIKeyEl.checked = false;
+    audioClearTranscribeAPIKeyEl.disabled = !a.has_transcribe_api_key;
+  }
+
+  async function loadChatAudio() {
+    try {
+      applyChatAudio(await getJSON('/admin/api/chat-audio'));
+    } catch (err) {
+      audioSettingsStatusEl.style.color = 'var(--accent)';
+      audioSettingsStatusEl.textContent = 'Could not load audio settings: ' + err.message;
+    }
+  }
+
+  async function saveChatAudio() {
+    setButtonLoading(saveAudioSettingsBtn, true, 'Saving…');
+    audioSettingsStatusEl.textContent = '';
+    try {
+      await patchJSON('/admin/api/chat-audio', {
+        transcribe_enabled: audioTranscribeEnabledEl.checked,
+        transcribe_base_url: audioTranscribeBaseURLEl.value,
+        transcribe_model: audioTranscribeModelEl.value,
+        transcribe_api_key: audioTranscribeAPIKeyEl.value,
+        clear_transcribe_api_key: audioClearTranscribeAPIKeyEl.checked,
+      });
+      audioSettingsStatusEl.style.color = 'var(--ink-muted)';
+      audioSettingsStatusEl.textContent = 'Saved.';
+      // Re-fetch so the API-key field reflects the masked state, same post-save refresh as
+      // saveChatVision.
+      await loadChatAudio();
+    } catch (err) {
+      audioSettingsStatusEl.style.color = 'var(--accent)';
+      audioSettingsStatusEl.textContent = 'Could not save: ' + err.message;
+    } finally {
+      setButtonLoading(saveAudioSettingsBtn, false);
+    }
+  }
+
+  saveAudioSettingsBtn.addEventListener('click', saveChatAudio);
+
   // applyGPUModeSettings mirrors applyChatEndpoint's API-key masking convention exactly.
   function applyGPUModeSettings(g) {
     gpuModeEnabledEl.checked = !!g.enabled;
@@ -920,6 +974,7 @@
   void loadChatEndpoint();
   void loadChatModels();
   void loadChatVision();
+  void loadChatAudio();
   void loadGPUModeSettings();
 
   // Node test-runner export only; no-op in a browser <script> tag.
@@ -927,6 +982,7 @@
     module.exports = {
       applyChatEndpoint, loadChatEndpoint, saveChatEndpoint, renderTokenUsageDonut, loadAgentOptions,
       applyChatVision, loadChatVision, saveChatVision, loadEmbeddingProviderOptions,
+      applyChatAudio, loadChatAudio, saveChatAudio,
       applyGPUModeSettings, loadGPUModeSettings, saveGPUModeSettings,
       renderChatModels, loadChatModels, addChatModel, deleteChatModel, saveChatModelRow,
       loadActiveModel, applyActiveModel, renderActiveModel,

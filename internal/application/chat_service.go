@@ -51,6 +51,11 @@ type ChatService struct {
 	// restapi.Handler.internalVisionAPIKey, which must hold the identical
 	// value for that call to succeed.
 	internalVisionAPIKey string
+	// audioSettings backs cmd/mcp-audio's env-var configuration (see
+	// addAudioEnv) -- nil-safe: unwired means the transcribe tool stays
+	// unconfigured. Set through SetChatAudioStore, not the constructor, so
+	// the many NewChatService call sites stay unchanged.
+	audioSettings ports.ChatAudioStore
 	// ensurer self-heals the GPU host's chat backend when it serves a model
 	// other than the active one -- nil-safe, unwired means no check.
 	ensurer ports.ChatModelEnsurer
@@ -59,6 +64,11 @@ type ChatService struct {
 // SetActiveChatModelStore wires the store holding the admin-activated chat
 // model (nil disables it: every turn then uses the endpoint's own model).
 func (s *ChatService) SetActiveChatModelStore(a ports.ActiveChatModelStore) { s.activeModel = a }
+
+// SetChatAudioStore wires the store holding the audio transcription
+// settings handed to cmd/mcp-audio per turn (nil leaves the tool
+// unconfigured).
+func (s *ChatService) SetChatAudioStore(a ports.ChatAudioStore) { s.audioSettings = a }
 
 // SetChatModelEnsurer wires the optional GPU-host chat backend reloader
 // (nil disables it); a setter rather than a constructor parameter.
@@ -339,6 +349,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 			env["SE_WEB_ENABLED"] = "1"
 		}
 		s.addVisionEnv(ctx, env)
+		s.addAudioEnv(ctx, env)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
 		if opts.SubAgent {
@@ -624,6 +635,24 @@ func (s *ChatService) addVisionEnv(ctx context.Context, env map[string]string) {
 		env["VISION_CAPTION_API_KEY"] = vs.CaptionAPIKey
 		env["VISION_CAPTION_MODEL"] = vs.CaptionModel
 	}
+}
+
+// addAudioEnv adds cmd/mcp-audio's configuration to env, in place --
+// nil-safe, and a store error (including "never saved") leaves every var
+// out so the transcribe tool reports itself not configured, never failing
+// the turn. Same convention as addVisionEnv.
+func (s *ChatService) addAudioEnv(ctx context.Context, env map[string]string) {
+	if s.audioSettings == nil {
+		return
+	}
+	as, err := s.audioSettings.GetChatAudioSettings(ctx)
+	if err != nil || !as.TranscribeEnabled {
+		return
+	}
+	env["AUDIO_TRANSCRIBE_ENABLED"] = "true"
+	env["AUDIO_TRANSCRIBE_BASE_URL"] = as.TranscribeBaseURL
+	env["AUDIO_TRANSCRIBE_MODEL"] = as.TranscribeModel
+	env["AUDIO_TRANSCRIBE_API_KEY"] = as.TranscribeAPIKey
 }
 
 // resolveAgent looks up id (opts.AgentID or endpoint.DefaultAgentID) among

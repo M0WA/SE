@@ -220,6 +220,14 @@ func TestAllDialects_UpsertChatVisionSettingsSQLNonEmpty(t *testing.T) {
 	}
 }
 
+func TestAllDialects_UpsertChatAudioSettingsSQLNonEmpty(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		if sqlrepo.NewDialect(driver).UpsertChatAudioSettingsSQL() == "" {
+			t.Errorf("expected an upsert-chat-audio-settings statement for %s", driver)
+		}
+	}
+}
+
 func TestAllDialects_UpsertGPUModeSettingsSQLNonEmpty(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
 		if sqlrepo.NewDialect(driver).UpsertGPUModeSettingsSQL() == "" {

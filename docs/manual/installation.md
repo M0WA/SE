@@ -210,7 +210,7 @@ done
 
 ## 16. (Optional) Configure the built-in MCP tool servers
 
-The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files,vision,agent}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
+The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files,vision,audio,agent,index}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
 
 ## 17. (Optional) Configure an embedding and chat inference backend
 
@@ -232,7 +232,7 @@ vllm serve Qwen/Qwen3-VL-Embedding-8B --runner pooling --convert embed --gpu-mem
 vllm serve RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic --max-model-len 32768 --enable-auto-tool-choice --tool-call-parser hermes
 ```
 
-**Seeded `agent` and `index` MCP servers.** On start, `searchengine-admin` adds an enabled MCP server row named `agent` (stdio, `/usr/bin/searchengine-mcp-agent`) and one named `index` (stdio, `/usr/bin/searchengine-mcp-index`) when that binary is installed and no row runs it yet, so the `ask_agent`/`ask_agents` tools and the `search` tool over this instance's own index work without manual setup (see [MCP servers](mcp-servers.md)). Disable the row instead of deleting it; a deleted row is created again on the next start.
+**Seeded `agent`, `index`, `vision` and `audio` MCP servers.** On start, `searchengine-admin` adds an enabled MCP server row named `agent` (stdio, `/usr/bin/searchengine-mcp-agent`), one named `index` (stdio, `/usr/bin/searchengine-mcp-index`), one named `vision` (stdio, `/usr/bin/searchengine-mcp-vision`, not gated by web search because the server is Web-aware itself) and one named `audio` (stdio, `/usr/bin/searchengine-mcp-audio`, gated by web search) when that binary is installed and no row runs it yet, so the `ask_agent`/`ask_agents` tools, the `search` tool over this instance's own index, the image tools and audio transcription work without manual setup (see [MCP servers](mcp-servers.md)). The vision and audio tools additionally need enabling and configuring on [Chat settings](chat-settings.md). Disable the row instead of deleting it; a deleted row is created again on the next start.
 
 **Seeded chat models.** On its first start against an empty chat-model list, `searchengine-admin` seeds two selectable models in [Chat settings](chat-settings.md) (Models): `Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16` and `huihui-ai/Huihui-Qwen3.6-27B-abliterated`. They are only rows in the allow-list. To actually switch to any of them, the GPU host needs (see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md)):
 

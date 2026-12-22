@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -914,5 +915,101 @@ func TestNewServer_ExposesBothTools(t *testing.T) {
 	}
 	if !names["vision_similarity"] || !names["vision_caption"] {
 		t.Errorf("expected both tools listed, got %+v", names)
+	}
+}
+
+func TestWebOffFromEnv(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		want bool
+	}{{"0", true}, {"1", false}, {"", false}, {"off", false}} {
+		t.Run("SE_WEB_ENABLED="+c.env, func(t *testing.T) {
+			t.Setenv("SE_WEB_ENABLED", c.env)
+			if got := webOffFromEnv(); got != c.want {
+				t.Errorf("webOffFromEnv() = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// With Web off, vision_similarity must not fetch a pasted image URL: it would reach the internet.
+func TestVisionSimilarityTool_WebOffRefusesImageURLWithoutFetching(t *testing.T) {
+	var fetched int
+	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fetched++
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4e, 0x47})
+	}))
+	defer imgSrv.Close()
+	similarity := &similarityTool{
+		webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), urlFetcher: testURLFetcher(),
+		enabled: true, baseURL: "http://unused.invalid", http: http.DefaultClient,
+	}
+	cs := connectedTestServer(t, similarity, disabledCaptionTool())
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "vision_similarity", Arguments: map[string]any{"image_url": imgSrv.URL + "/photo.png"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError || !strings.Contains(textContent(t, result), "Internet access is switched off") {
+		t.Fatalf("expected the Web-off error, got IsError=%v %q", result.IsError, textContent(t, result))
+	}
+	if fetched != 0 {
+		t.Errorf("the image URL was fetched %d time(s) with Web off", fetched)
+	}
+}
+
+// With Web off, vision_similarity on an attached image still works: it only searches this index.
+func TestVisionSimilarityTool_WebOffStillSearchesAnAttachedImage(t *testing.T) {
+	filesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		_, _ = w.Write([]byte{0x89, 0x50, 0x4e, 0x47})
+	}))
+	defer filesSrv.Close()
+	simSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"matches":[]}`))
+	}))
+	defer simSrv.Close()
+	similarity := &similarityTool{
+		webOff: true, files: testFilesClient(filesSrv.URL, "tok-123"), enabled: true,
+		baseURL: simSrv.URL, http: http.DefaultClient,
+	}
+	cs := connectedTestServer(t, similarity, disabledCaptionTool())
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "vision_similarity", Arguments: map[string]any{"file_id": "f1"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success with Web off, got error: %s", textContent(t, result))
+	}
+}
+
+// With Web off, vision_caption must not call the hosted captioning model, even for an attached image.
+func TestVisionCaptionTool_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
+	var calls int
+	capSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"x"}}]}`))
+	}))
+	defer capSrv.Close()
+	caption := &captionTool{
+		webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: true,
+		baseURL: capSrv.URL, http: http.DefaultClient,
+	}
+	cs := connectedTestServer(t, disabledSimilarityTool(), caption)
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "vision_caption", Arguments: map[string]any{"file_id": "f1"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !result.IsError || !strings.Contains(textContent(t, result), "internet access is switched off") {
+		t.Fatalf("expected the Web-off error, got IsError=%v %q", result.IsError, textContent(t, result))
+	}
+	if calls != 0 {
+		t.Errorf("the captioning model was called %d time(s) with Web off", calls)
 	}
 }

@@ -2,6 +2,7 @@ package sqlrepo_test
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"searchengine/internal/adapters/sqlrepo"
@@ -17,16 +18,21 @@ func TestSeedDefaultMCPServers_CreatesTheAgentRow(t *testing.T) {
 	if err := repo.SeedDefaultMCPServers(ctx, func(c string) bool { asked = append(asked, c); return true }); err != nil {
 		t.Fatal(err)
 	}
-	if len(asked) != 2 || asked[0] != sqlrepo.DefaultAgentMCPCommand || asked[1] != sqlrepo.DefaultIndexMCPCommand {
-		t.Errorf("probed %v", asked)
+	wantProbed := []string{sqlrepo.DefaultAgentMCPCommand, sqlrepo.DefaultIndexMCPCommand, sqlrepo.DefaultVisionMCPCommand, sqlrepo.DefaultAudioMCPCommand}
+	if !reflect.DeepEqual(asked, wantProbed) {
+		t.Errorf("probed %v, want %v", asked, wantProbed)
 	}
 	got, err := repo.ListMCPServers(ctx)
-	if err != nil || len(got) != 2 {
+	if err != nil || len(got) != 4 {
 		t.Fatalf("got %+v, err %v", got, err)
 	}
-	want := map[string]string{"agent": sqlrepo.DefaultAgentMCPCommand, "index": sqlrepo.DefaultIndexMCPCommand}
+	want := map[string]string{
+		"agent": sqlrepo.DefaultAgentMCPCommand, "index": sqlrepo.DefaultIndexMCPCommand,
+		"vision": sqlrepo.DefaultVisionMCPCommand, "audio": sqlrepo.DefaultAudioMCPCommand,
+	}
 	for _, s := range got {
-		if want[s.Name] != s.Command || s.Transport != "stdio" || !s.Enabled || s.GatedByWebSearch || len(s.Args) != 0 {
+		// Only audio is Web-gated: vision is Web-aware itself.
+		if want[s.Name] != s.Command || s.Transport != "stdio" || !s.Enabled || s.GatedByWebSearch != (s.Name == "audio") || len(s.Args) != 0 {
 			t.Errorf("unexpected row %+v", s)
 		}
 		delete(want, s.Name)
@@ -58,8 +64,8 @@ func TestSeedDefaultMCPServers_IsIdempotent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got, _ := repo.ListMCPServers(ctx); len(got) != 2 {
-		t.Fatalf("want 2 rows, got %+v", got)
+	if got, _ := repo.ListMCPServers(ctx); len(got) != 4 {
+		t.Fatalf("want 4 rows, got %+v", got)
 	}
 }
 
@@ -89,8 +95,8 @@ func TestSeedDefaultMCPServers_RespectsAnExistingAgentRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := repo.ListMCPServers(ctx)
-	if len(got) != 2 {
-		t.Fatalf("want the custom row plus the index row, got %+v", got)
+	if len(got) != 4 {
+		t.Fatalf("want the custom row plus the index, vision and audio rows, got %+v", got)
 	}
 	for _, s := range got {
 		if s.ID == "mine" && s.Enabled {
@@ -117,8 +123,8 @@ func TestSeedDefaultMCPServers_AvoidsAnIDCollision(t *testing.T) {
 	for _, s := range got {
 		ids[s.ID] = true
 	}
-	if len(got) != 3 || len(ids) != 3 {
-		t.Fatalf("want 3 distinct rows, got %+v", got)
+	if len(got) != 5 || len(ids) != 5 {
+		t.Fatalf("want 5 distinct rows, got %+v", got)
 	}
 }
 

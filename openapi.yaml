@@ -1891,6 +1891,50 @@ paths:
         "405": { $ref: "#/components/responses/BadRequest" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
+  /admin/api/chat-audio:
+    get:
+      tags: [admin]
+      summary: Get the current chat audio settings
+      description: >-
+        Single-row Get/Set, same shape as /admin/api/chat-vision, for the
+        first-party "audio" MCP server's "transcribe" tool (an attached
+        audio file turned into text via an OpenAI-compatible
+        /audio/transcriptions endpoint, e.g. IONOS Model Hub's
+        openai/whisper-large-v3). Never fails just because nothing's been
+        saved yet. The tool also needs Web switched on for the chat, since
+        the transcription model is a hosted service.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatAudioSettings" }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    patch:
+      tags: [admin]
+      summary: Upsert the chat audio settings
+      description: >-
+        Full replace, not a merge, for every field except
+        transcribe_api_key: since a GET/PATCH response never echoes the real
+        key back (see has_transcribe_api_key), leaving transcribe_api_key
+        blank here preserves whatever's already stored rather than clearing
+        it -- clear_transcribe_api_key is the explicit way to actually
+        remove it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChatAudioSettingsRequest" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChatAudioSettings" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
   /admin/api/gpu-mode:
     get:
       tags: [admin]
@@ -4443,6 +4487,43 @@ components:
             has_caption_api_key:
               type: boolean
               description: Whether a captioning API key is stored -- its actual value is never returned.
+            updated_at: { type: string, format: date-time }
+
+    ChatAudioSettingsOptions:
+      type: object
+      properties:
+        transcribe_enabled:
+          type: boolean
+          description: Turns on cmd/mcp-audio's "transcribe" tool. Off by default.
+        transcribe_base_url:
+          type: string
+          description: "OpenAI-compatible API base URL -- the audio file is POSTed (multipart/form-data) to <base_url>/audio/transcriptions."
+        transcribe_model:
+          type: string
+          description: Sent as the transcription request's model field, e.g. openai/whisper-large-v3.
+
+    ChatAudioSettingsRequest:
+      description: >-
+        The request shape for PATCH /admin/api/chat-audio.
+        transcribe_api_key is write-only -- a ChatAudioSettings response
+        never echoes it back (see its own has_transcribe_api_key). Leaving
+        it blank means "keep whatever is already stored," not "clear it" --
+        clear_transcribe_api_key is the explicit way to actually remove it.
+      allOf:
+        - $ref: "#/components/schemas/ChatAudioSettingsOptions"
+        - type: object
+          properties:
+            transcribe_api_key: { type: string, description: "Sent as an Authorization: Bearer header for transcription; optional. Blank preserves the existing value unless clear_transcribe_api_key is set." }
+            clear_transcribe_api_key: { type: boolean, default: false, description: "Removes the stored key instead of preserving it when transcribe_api_key is left blank." }
+
+    ChatAudioSettings:
+      allOf:
+        - $ref: "#/components/schemas/ChatAudioSettingsOptions"
+        - type: object
+          properties:
+            has_transcribe_api_key:
+              type: boolean
+              description: Whether a transcription API key is stored -- its actual value is never returned.
             updated_at: { type: string, format: date-time }
 
     GPUModeSettingsOptions:

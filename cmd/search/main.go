@@ -100,6 +100,9 @@ func main() {
 	// ... and self-heals the GPU host's single chat backend if it serves
 	// another one.
 	chatService.SetChatModelEnsurer(gpuModeService)
+	// The audio transcription settings (decrypting the API key live, same
+	// reasoning as chatVision above) go to cmd/mcp-audio as env vars.
+	chatService.SetChatAudioStore(bootstrap.NewDecryptingChatAudioStore(repo, settingsEncryptionKey))
 
 	handler := restapi.New(restapi.Config{
 		Search:               searchSvc,

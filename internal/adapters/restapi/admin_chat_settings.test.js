@@ -39,6 +39,16 @@ function baseChatVision(overrides) {
   }, overrides);
 }
 
+function baseChatAudio(overrides) {
+  return Object.assign({
+    transcribe_enabled: false,
+    transcribe_base_url: '',
+    has_transcribe_api_key: false,
+    transcribe_model: '',
+    updated_at: '2026-01-02T03:04:05Z',
+  }, overrides);
+}
+
 function baseGPUMode(overrides) {
   return Object.assign({
     enabled: false,
@@ -49,7 +59,7 @@ function baseGPUMode(overrides) {
   }, overrides);
 }
 
-function loadFixture(chatEndpoint, fetchImpl, mcpServers, agents, chatVision, embeddingEndpoints, gpuMode) {
+function loadFixture(chatEndpoint, fetchImpl, mcpServers, agents, chatVision, embeddingEndpoints, gpuMode, chatAudio) {
   setupDOM(CHAT_SETTINGS_HTML);
   const adminHelpers = requireFresh('./admin.js');
   Object.assign(global, adminHelpers);
@@ -59,6 +69,9 @@ function loadFixture(chatEndpoint, fetchImpl, mcpServers, agents, chatVision, em
     }
     if (url.includes('/admin/api/chat-vision')) {
       return { ok: true, json: async () => chatVision || baseChatVision() };
+    }
+    if (url.includes('/admin/api/chat-audio')) {
+      return { ok: true, json: async () => chatAudio || baseChatAudio() };
     }
     if (url.includes('/admin/api/gpu-mode')) {
       return { ok: true, json: async () => gpuMode || baseGPUMode() };
@@ -497,6 +510,130 @@ test('clicking "Save vision settings" invokes saveChatVision', async () => {
     return { ok: true, json: async () => baseChatVision() };
   };
   document.getElementById('save-vision-settings-btn').dispatchEvent(new window.Event('click'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(patched, true);
+});
+
+test('loadChatAudio populates every audio field from the GET response', async () => {
+  loadFixture(undefined, undefined, undefined, undefined, undefined, undefined, undefined, baseChatAudio({
+    transcribe_enabled: true,
+    transcribe_base_url: 'https://inference.example/v1',
+    transcribe_model: 'openai/whisper-large-v3',
+  }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(document.getElementById('audio-transcribe-enabled').checked, true);
+  assert.equal(document.getElementById('audio-transcribe-base-url').value, 'https://inference.example/v1');
+  assert.equal(document.getElementById('audio-transcribe-model').value, 'openai/whisper-large-v3');
+});
+
+test('loadChatAudio never populates the API key field, even when one is stored', async () => {
+  loadFixture(undefined, undefined, undefined, undefined, undefined, undefined, undefined, baseChatAudio({ has_transcribe_api_key: true }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(document.getElementById('audio-transcribe-api-key').value, '');
+  assert.equal(document.getElementById('audio-transcribe-api-key').placeholder, 'Leave blank to keep the current key');
+  assert.equal(document.getElementById('audio-clear-transcribe-api-key').disabled, false);
+});
+
+test('loadChatAudio disables "remove stored key" when nothing is stored', async () => {
+  loadFixture(undefined, undefined, undefined, undefined, undefined, undefined, undefined, baseChatAudio({ has_transcribe_api_key: false }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(document.getElementById('audio-transcribe-api-key').placeholder, '');
+  assert.equal(document.getElementById('audio-clear-transcribe-api-key').disabled, true);
+});
+
+test('applyChatAudio tolerates an empty response object', async () => {
+  const { applyChatAudio } = loadFixture();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  applyChatAudio({});
+  assert.equal(document.getElementById('audio-transcribe-enabled').checked, false);
+  assert.equal(document.getElementById('audio-transcribe-base-url').value, '');
+  assert.equal(document.getElementById('audio-transcribe-model').value, '');
+});
+
+test('loadChatAudio reports an error message on a failed fetch', async () => {
+  loadFixture(baseChatEndpoint(), async (url) => {
+    if (url.includes('/admin/api/chat-audio')) return { ok: false, status: 500, text: async () => 'chat audio down' };
+    if (url.includes('/admin/api/chat-endpoint')) return { ok: true, json: async () => baseChatEndpoint() };
+    return { ok: true, json: async () => [] };
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(document.getElementById('audio-settings-status').textContent.includes('chat audio down'), true);
+  assert.equal(document.getElementById('chat-base-url').value, 'http://localhost:8000/v1');
+});
+
+test('saveChatAudio PATCHes every field', async () => {
+  const { saveChatAudio } = loadFixture();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  document.getElementById('audio-transcribe-enabled').checked = true;
+  document.getElementById('audio-transcribe-base-url').value = 'https://inference.example/v1';
+  document.getElementById('audio-transcribe-model').value = 'openai/whisper-large-v3';
+  document.getElementById('audio-transcribe-api-key').value = 'sk-new-key';
+
+  let gotURL, gotBody;
+  global.fetch = async (url, opts) => {
+    if (url.includes('/admin/api/chat-audio') && opts && opts.method === 'PATCH') {
+      gotURL = url;
+      gotBody = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatAudio(gotBody) };
+    }
+    return { ok: true, json: async () => baseChatAudio() };
+  };
+
+  await saveChatAudio();
+
+  assert.equal(gotURL, '/admin/api/chat-audio');
+  assert.equal(gotBody.transcribe_enabled, true);
+  assert.equal(gotBody.transcribe_base_url, 'https://inference.example/v1');
+  assert.equal(gotBody.transcribe_model, 'openai/whisper-large-v3');
+  assert.equal(gotBody.transcribe_api_key, 'sk-new-key');
+  assert.equal(gotBody.clear_transcribe_api_key, false);
+  assert.equal(document.getElementById('audio-settings-status').textContent, 'Saved.');
+});
+
+test('saveChatAudio sends clear_transcribe_api_key when the "remove stored key" box is checked', async () => {
+  const { saveChatAudio } = loadFixture(undefined, undefined, undefined, undefined, undefined, undefined, undefined, baseChatAudio({ has_transcribe_api_key: true }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  document.getElementById('audio-clear-transcribe-api-key').checked = true;
+
+  let gotBody;
+  global.fetch = async (url, opts) => {
+    if (url.includes('/admin/api/chat-audio') && opts && opts.method === 'PATCH') {
+      gotBody = JSON.parse(opts.body);
+      return { ok: true, json: async () => baseChatAudio({ has_transcribe_api_key: false }) };
+    }
+    return { ok: true, json: async () => baseChatAudio() };
+  };
+  await saveChatAudio();
+  assert.equal(gotBody.clear_transcribe_api_key, true);
+});
+
+test('saveChatAudio shows an error message and re-enables the button on failure', async () => {
+  const { saveChatAudio } = loadFixture();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  global.fetch = async (url) => {
+    if (url.includes('/admin/api/chat-audio')) {
+      return { ok: false, status: 500, text: async () => 'chat audio save failed' };
+    }
+    return { ok: true, json: async () => baseChatAudio() };
+  };
+  await saveChatAudio();
+
+  assert.equal(document.getElementById('audio-settings-status').textContent.includes('chat audio save failed'), true);
+  assert.equal(document.getElementById('save-audio-settings-btn').disabled, false);
+});
+
+test('clicking "Save audio settings" invokes saveChatAudio', async () => {
+  loadFixture();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  let patched = false;
+  global.fetch = async (url, opts) => {
+    if (url.includes('/admin/api/chat-audio') && opts && opts.method === 'PATCH') {
+      patched = true;
+    }
+    return { ok: true, json: async () => baseChatAudio() };
+  };
+  document.getElementById('save-audio-settings-btn').dispatchEvent(new window.Event('click'));
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(patched, true);
 });

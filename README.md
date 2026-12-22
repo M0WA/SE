@@ -16,7 +16,7 @@ also served as a site at https://m0wa.github.io/SE/.
 | `cmd/search` | Public. Search UI, chat UI, `/search` API. |
 | `cmd/admin` | Internal. Every admin settings page and `/admin/api/*`. |
 | `cmd/crawl` | Internal only. Runs crawls, tracks job state. |
-| `cmd/mcp-{web,datetime,sandbox,files,vision,agent,index}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
+| `cmd/mcp-{web,datetime,sandbox,files,vision,audio,agent,index}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
 | `cmd/gpu-control` | Internal only, installs on the dedicated GPU host, never alongside the others. Root-privileged; switches the shared GPU between chat and Vision (image/video generation). Packaged separately -- see [packaging/gpu-control/](packaging/gpu-control/README.md). |
 
 ## Packaging
@@ -48,7 +48,7 @@ by hand after a release: `go run ./cmd/e2e-check -host <host> -creds <path>`
 (see `cmd/e2e-check/credentials.example.json` for the credentials file shape;
 never commit a real one). By default (`-all-models`, on) every
 model-dependent check (chat, web/datetime/sandbox/files tools, agents,
-`mcp-agent`, vision) runs once for each configured chat model: the built-in
+`mcp-agent`, vision, audio) runs once for each configured chat model: the built-in
 Default entry first, then every enabled admin allow-list row by position. An
 admin activates each one as the instance's active chat model via
 `PUT /admin/api/chat-active-model` (the GPU host reloads its chat backend,
@@ -63,4 +63,4 @@ that is always waited for or cancelled so it never stays running.
 `-all-models=false` runs everything once against whichever model is active and
 never switches; so does a deployment without GPU mode (logged, not a failure).
 `-include-slow` adds the slow sandbox checks (per model) and
-`-include-vision-generate` an opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the checks use the `agent` row `searchengine-admin` seeds at start (or any enabled row running mcp-agent) and skip when there is none. The run creates no MCP server rows of its own.
+`-include-vision-generate` an opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks (`ask_agent`/`ask_agents`, task cap, depth limit) need the `searchengine-mcp-agent` binary on the host: the checks use the `agent` row `searchengine-admin` seeds at start (or any enabled row running mcp-agent) and skip when there is none. The `audio` checks (`transcribe` on an uploaded WAV, and its Web-off refusal) need the `searchengine-mcp-audio` binary and the seeded `audio` row, and skip when the Chat settings page has no transcription endpoint enabled. The run creates no MCP server rows of its own.

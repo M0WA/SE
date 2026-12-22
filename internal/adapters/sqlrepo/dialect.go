@@ -14,6 +14,7 @@ type Dialect interface {
 	UpsertDocumentAliasSQL() string
 	UpsertChatEndpointSQL() string
 	UpsertChatVisionSettingsSQL() string
+	UpsertChatAudioSettingsSQL() string
 	UpsertGPUModeSettingsSQL() string
 	UpsertActiveChatModelSQL() string
 	// SeedContentDedupLockSQL atomically inserts content_dedup_lock's
@@ -83,6 +84,15 @@ func (sqliteDialect) UpsertChatVisionSettingsSQL() string {
 	          similarity_enabled=excluded.similarity_enabled, similarity_provider_id=excluded.similarity_provider_id,
 	          caption_enabled=excluded.caption_enabled, caption_base_url=excluded.caption_base_url,
 	          caption_api_key=excluded.caption_api_key, caption_model=excluded.caption_model,
+	          updated_at=excluded.updated_at`
+}
+func (sqliteDialect) UpsertChatAudioSettingsSQL() string {
+	return `INSERT INTO chat_audio_settings (id, transcribe_enabled, transcribe_base_url, transcribe_api_key, transcribe_model, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+	        ON CONFLICT(id) DO UPDATE SET
+	          transcribe_enabled=excluded.transcribe_enabled,
+	          transcribe_base_url=excluded.transcribe_base_url,
+	          transcribe_api_key=excluded.transcribe_api_key,
+	          transcribe_model=excluded.transcribe_model,
 	          updated_at=excluded.updated_at`
 }
 func (sqliteDialect) UpsertGPUModeSettingsSQL() string {
@@ -216,6 +226,20 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			caption_base_url TEXT NOT NULL DEFAULT '',
 			caption_api_key TEXT NOT NULL DEFAULT '',
 			caption_model TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		// chat_audio_settings holds the single admin-configured
+		// domain.ChatAudioSettings row (id = chatAudioRowID) -- same
+		// sentinel-row shape as chat_vision_settings, for the same reason
+		// (one active configuration). Its own table: audio transcription
+		// is a separate capability from image understanding, with its own
+		// hosted endpoint.
+		`CREATE TABLE IF NOT EXISTS chat_audio_settings (
+			id TEXT PRIMARY KEY,
+			transcribe_enabled BOOLEAN NOT NULL DEFAULT false,
+			transcribe_base_url TEXT NOT NULL DEFAULT '',
+			transcribe_api_key TEXT NOT NULL DEFAULT '',
+			transcribe_model TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL
 		)`,
 		// gpu_mode_settings holds the single admin-configured
@@ -456,6 +480,15 @@ func (mysqlDialect) UpsertChatVisionSettingsSQL() string {
 	          caption_api_key=VALUES(caption_api_key), caption_model=VALUES(caption_model),
 	          updated_at=VALUES(updated_at)`
 }
+func (mysqlDialect) UpsertChatAudioSettingsSQL() string {
+	return `INSERT INTO chat_audio_settings (id, transcribe_enabled, transcribe_base_url, transcribe_api_key, transcribe_model, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+	        ON DUPLICATE KEY UPDATE
+	          transcribe_enabled=VALUES(transcribe_enabled),
+	          transcribe_base_url=VALUES(transcribe_base_url),
+	          transcribe_api_key=VALUES(transcribe_api_key),
+	          transcribe_model=VALUES(transcribe_model),
+	          updated_at=VALUES(updated_at)`
+}
 func (mysqlDialect) UpsertGPUModeSettingsSQL() string {
 	return `INSERT INTO gpu_mode_settings (id, enabled, control_base_url, control_api_key, switch_timeout_seconds, updated_at) VALUES (?, ?, ?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE
@@ -579,6 +612,15 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			caption_base_url TEXT NOT NULL,
 			caption_api_key TEXT NOT NULL,
 			caption_model VARCHAR(255) NOT NULL,
+			updated_at VARCHAR(64) NOT NULL
+		) ENGINE=InnoDB`,
+		// See the sqlite dialect's chat_audio_settings comment.
+		`CREATE TABLE IF NOT EXISTS chat_audio_settings (
+			id VARCHAR(20) PRIMARY KEY,
+			transcribe_enabled BOOLEAN NOT NULL DEFAULT false,
+			transcribe_base_url TEXT NOT NULL,
+			transcribe_api_key TEXT NOT NULL,
+			transcribe_model VARCHAR(255) NOT NULL,
 			updated_at VARCHAR(64) NOT NULL
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's gpu_mode_settings comment.
@@ -762,6 +804,15 @@ func (postgresDialect) UpsertChatVisionSettingsSQL() string {
 	          caption_api_key=EXCLUDED.caption_api_key, caption_model=EXCLUDED.caption_model,
 	          updated_at=EXCLUDED.updated_at`
 }
+func (postgresDialect) UpsertChatAudioSettingsSQL() string {
+	return `INSERT INTO chat_audio_settings (id, transcribe_enabled, transcribe_base_url, transcribe_api_key, transcribe_model, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
+	        ON CONFLICT (id) DO UPDATE SET
+	          transcribe_enabled=EXCLUDED.transcribe_enabled,
+	          transcribe_base_url=EXCLUDED.transcribe_base_url,
+	          transcribe_api_key=EXCLUDED.transcribe_api_key,
+	          transcribe_model=EXCLUDED.transcribe_model,
+	          updated_at=EXCLUDED.updated_at`
+}
 func (postgresDialect) UpsertGPUModeSettingsSQL() string {
 	return `INSERT INTO gpu_mode_settings (id, enabled, control_base_url, control_api_key, switch_timeout_seconds, updated_at) VALUES ($1, $2, $3, $4, $5, $6)
 	        ON CONFLICT (id) DO UPDATE SET
@@ -877,6 +928,15 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			caption_base_url TEXT NOT NULL DEFAULT '',
 			caption_api_key TEXT NOT NULL DEFAULT '',
 			caption_model TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL
+		)`,
+		// See the sqlite dialect's chat_audio_settings comment.
+		`CREATE TABLE IF NOT EXISTS chat_audio_settings (
+			id TEXT PRIMARY KEY,
+			transcribe_enabled BOOLEAN NOT NULL DEFAULT false,
+			transcribe_base_url TEXT NOT NULL DEFAULT '',
+			transcribe_api_key TEXT NOT NULL DEFAULT '',
+			transcribe_model TEXT NOT NULL DEFAULT '',
 			updated_at TEXT NOT NULL
 		)`,
 		// See the sqlite dialect's gpu_mode_settings comment.

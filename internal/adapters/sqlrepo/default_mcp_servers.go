@@ -8,28 +8,38 @@ import (
 	"searchengine/internal/domain"
 )
 
-// DefaultAgentMCPCommand / DefaultIndexMCPCommand are where the .deb
-// installs the first-party mcp-agent and mcp-index binaries.
+// DefaultAgentMCPCommand and its siblings are where the .deb installs the
+// first-party mcp-agent, mcp-index, mcp-vision and mcp-audio binaries.
 const (
-	DefaultAgentMCPCommand = "/usr/bin/searchengine-mcp-agent"
-	DefaultIndexMCPCommand = "/usr/bin/searchengine-mcp-index"
+	DefaultAgentMCPCommand  = "/usr/bin/searchengine-mcp-agent"
+	DefaultIndexMCPCommand  = "/usr/bin/searchengine-mcp-index"
+	DefaultVisionMCPCommand = "/usr/bin/searchengine-mcp-vision"
+	DefaultAudioMCPCommand  = "/usr/bin/searchengine-mcp-audio"
 )
 
 // defaultMCPServers are the stdio rows SeedDefaultMCPServers keeps present.
 // binary is the substring that identifies "a row already runs this server".
+// gated seeds the row with GatedByWebSearch: "audio" is gated because its
+// transcription model is a hosted service; "vision" is not, because the
+// server itself is Web-aware (it refuses only the tools that need the
+// internet when SE_WEB_ENABLED is "0").
 var defaultMCPServers = []struct {
 	name    string
 	command string
 	binary  string
+	gated   bool
 }{
 	{name: "agent", command: DefaultAgentMCPCommand, binary: "mcp-agent"},
 	{name: "index", command: DefaultIndexMCPCommand, binary: "mcp-index"},
+	{name: "vision", command: DefaultVisionMCPCommand, binary: "mcp-vision"},
+	{name: "audio", command: DefaultAudioMCPCommand, binary: "mcp-audio", gated: true},
 }
 
 // SeedDefaultMCPServers makes sure a permanent, enabled stdio row exists for
-// each of defaultMCPServers -- "agent" (ask_agent/ask_agents) and "index"
-// (search over this instance's own crawled index) -- so those tools are
-// available without an admin adding the rows by hand.
+// each of defaultMCPServers -- "agent" (ask_agent/ask_agents), "index"
+// (search over this instance's own crawled index), "vision" (image
+// understanding) and "audio" (audio transcription, Web-gated) -- so those
+// tools are available without an admin adding the rows by hand.
 //
 // For each server it does nothing when
 //   - installed(command) is false (the binary is not on this host, e.g. a
@@ -63,12 +73,13 @@ func (r *Repository) SeedDefaultMCPServers(ctx context.Context, installed func(c
 			continue
 		}
 		row := domain.MCPServer{
-			ID:        domain.NewMCPServerID(d.name, existing),
-			Name:      d.name,
-			Transport: "stdio",
-			Command:   d.command,
-			Args:      []string{},
-			Enabled:   true,
+			ID:               domain.NewMCPServerID(d.name, existing),
+			Name:             d.name,
+			Transport:        "stdio",
+			Command:          d.command,
+			Args:             []string{},
+			Enabled:          true,
+			GatedByWebSearch: d.gated,
 		}
 		if err := r.CreateMCPServer(ctx, row); err != nil {
 			return fmt.Errorf("seeding default mcp server %q: %w", row.ID, err)

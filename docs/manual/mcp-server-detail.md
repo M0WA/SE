@@ -38,7 +38,7 @@ Turns this server on or off. A disabled server is never connected to and its too
 
 ## Gated by web search
 
-When checked, this server (and its Prompt) is only active on a turn where the chat's "Web" toggle is on — the same setting under Chat -> Settings, overridable per-question. There's no separate control; it reuses that toggle. Unchecked (default), the server is active whenever Enabled is checked, regardless of web search. This lets a server like mcp-web run only when the user has actually asked for web-grounded answers.
+When checked, this server (and its Prompt) is only active on a turn where the chat's "Web" toggle is on — the same setting under Chat -> Settings, overridable per-question. There's no separate control; it reuses that toggle. Unchecked (default), the server is active whenever Enabled is checked, regardless of web search. This lets a server like mcp-web run only when the user has actually asked for web-grounded answers. mcp-audio is checked (its row is seeded gated): transcription runs on a hosted model, so it is only offered with Web on. mcp-vision is deliberately left unchecked: with Web off it still runs vision_similarity on an attached image (that only searches this instance's own index) and refuses what needs the internet itself -- vision_caption (the captioning model is a hosted service) and any pasted image URL.
 
 ## Save and Delete
 

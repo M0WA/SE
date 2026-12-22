@@ -2264,3 +2264,79 @@ func TestChatService_WhitespaceOnlyAnswerTriggersForceFinal(t *testing.T) {
 		t.Fatalf("completion calls = %d, want 3 (initial, follow-up, force-final)", len(completer.allCalls))
 	}
 }
+
+// fakeChatAudioStore is a minimal ports.ChatAudioStore fake.
+type fakeChatAudioStore struct {
+	settings domain.ChatAudioSettings
+	err      error
+}
+
+func (f *fakeChatAudioStore) GetChatAudioSettings(context.Context) (domain.ChatAudioSettings, error) {
+	if f.err != nil {
+		return domain.ChatAudioSettings{}, f.err
+	}
+	return f.settings, nil
+}
+
+func (f *fakeChatAudioStore) SetChatAudioSettings(context.Context, domain.ChatAudioSettings) error {
+	return nil
+}
+
+func audioEnvKeys() []string {
+	return []string{"AUDIO_TRANSCRIBE_ENABLED", "AUDIO_TRANSCRIBE_BASE_URL", "AUDIO_TRANSCRIBE_MODEL", "AUDIO_TRANSCRIBE_API_KEY"}
+}
+
+// TestChatService_MCPEnv_CarriesAudioTranscribeConfigWhenEnabled proves an
+// enabled transcription setting reaches Open's env map.
+func TestChatService_MCPEnv_CarriesAudioTranscribeConfigWhenEnabled(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer, servers, provider := mcpEnvTestFixtures()
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+	svc.SetChatAudioStore(&fakeChatAudioStore{settings: domain.ChatAudioSettings{
+		TranscribeEnabled: true, TranscribeBaseURL: "https://stt.example/v1", TranscribeAPIKey: "sk-stt", TranscribeModel: "openai/whisper-large-v3",
+	}})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := map[string]string{
+		"AUDIO_TRANSCRIBE_ENABLED": "true", "AUDIO_TRANSCRIBE_BASE_URL": "https://stt.example/v1",
+		"AUDIO_TRANSCRIBE_MODEL": "openai/whisper-large-v3", "AUDIO_TRANSCRIBE_API_KEY": "sk-stt",
+	}
+	for k, v := range want {
+		if got := provider.openedEnv[k]; got != v {
+			t.Errorf("env[%s] = %q, want %q", k, got, v)
+		}
+	}
+}
+
+// TestChatService_MCPEnv_OmitsAudioConfigWhenDisabledMissingOrFailing
+// proves a disabled setting, an unwired store and a store error all leave
+// every AUDIO_* var out and never fail the turn.
+func TestChatService_MCPEnv_OmitsAudioConfigWhenDisabledMissingOrFailing(t *testing.T) {
+	cases := map[string]ports.ChatAudioStore{
+		"disabled":    &fakeChatAudioStore{settings: domain.ChatAudioSettings{TranscribeEnabled: false, TranscribeBaseURL: "https://stt.example/v1"}},
+		"nil store":   nil,
+		"store error": &fakeChatAudioStore{err: errors.New("db unavailable")},
+		"not saved":   &fakeChatAudioStore{err: ports.ErrChatAudioSettingsNotConfigured},
+	}
+	for name, store := range cases {
+		t.Run(name, func(t *testing.T) {
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+			completer, servers, provider := mcpEnvTestFixtures()
+			svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			svc.SetChatAudioStore(store)
+
+			history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+			if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			for _, k := range audioEnvKeys() {
+				if _, ok := provider.openedEnv[k]; ok {
+					t.Errorf("%s must be omitted, got env=%v", k, provider.openedEnv)
+				}
+			}
+		})
+	}
+}

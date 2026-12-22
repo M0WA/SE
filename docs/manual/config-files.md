@@ -34,7 +34,7 @@ Every file this project's packaging touches or ships, and how it gets installed.
 | `/var/lib/searchengine-gpu-control/state.json` | created at runtime (GPU host only) | Auto | gpu-control's persisted selected chat model (`GPU_CONTROL_STATE_FILE`). Safe to delete: falls back to the default model. |
 | `packaging/gpu-control/debian/{control,postinst,prerm}` | n/a -- become the separate `searchengine-gpu-control` `.deb`'s own metadata/maintainer scripts | Auto (build-time) | Package metadata, dependencies, install/removal behavior. Kept as its own package (`make deb-gpu-control`), never bundled into the main `.deb` -- see [packaging/gpu-control/README.md](https://github.com/M0WA/SE/blob/main/packaging/gpu-control/README.md). |
 | `docker-compose.yml` | n/a -- read directly from repo root by `docker compose up` | Manual (Docker Compose install only) | Defines the four-container Postgres+search+admin+crawl stack. See [Docker Compose installation](docker-installation.md). |
-| `Dockerfile` | n/a -- built into `ghcr.io/m0wa/se` images | Auto (build-time, `.github/workflows/release.yml`'s `package-docker` job) | Multi-stage build producing the distroless image all eight binaries ship in. |
+| `Dockerfile` | n/a -- built into `ghcr.io/m0wa/se` images | Auto (build-time, `.github/workflows/release.yml`'s `package-docker` job) | Multi-stage build producing the distroless image all eleven binaries ship in. |
 | `.env.example` | `.env` (git-ignored, copied by hand) | Manual | Template for `docker compose up`'s required/optional variables (`SETTINGS_ENCRYPTION_KEY`, `CRAWL_INTERNAL_TOKEN`, `POSTGRES_PASSWORD`, etc.) -- see [Docker Compose installation](docker-installation.md). |
 
 ---
