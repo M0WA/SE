@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.117 - 2026-12-22
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Tell the model not to use the internet when the Web toggle is off by @M0WA in https://github.com/M0WA/SE/pull/452
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.116...v4.13.117
+
+
 ## v4.13.116 - 2026-12-21
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
