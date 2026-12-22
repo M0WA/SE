@@ -1671,8 +1671,10 @@ const sandboxReachScript = "import urllib.request\n" +
 	"except Exception:\n    print('BLOCKED')\n"
 
 // sandboxReachResult runs the reach script through the model with the given Web toggle and
-// returns the stdout of the run_python call. ok is false when the model did not run the code at
-// all (for example it declined), which is no evidence either way.
+// returns the stdout of the last run_python call that exited cleanly. A model may first send the
+// script with literal backslash-n sequences (a SyntaxError, empty stdout, exit code 1) and then
+// retry correctly, so earlier failed calls are no evidence. ok is false when no call ran the
+// script (for example the model declined), which is no evidence either way.
 func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error) {
 	out, err := c.chatOnce("Use run_python to run exactly this Python script and tell me only what it prints:\n"+sandboxReachScript, chatOptions{webSearch: web})
 	if err != nil {
@@ -1685,14 +1687,15 @@ func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error
 		// Only the script's own stdout counts: a traceback in stderr quotes the source, which
 		// contains both marker words.
 		var res struct {
-			Stdout string `json:"stdout"`
+			ExitCode int    `json:"exit_code"`
+			Stdout   string `json:"stdout"`
 		}
-		if json.Unmarshal([]byte(tr.Output), &res) != nil {
-			return "", false, nil
+		if json.Unmarshal([]byte(tr.Output), &res) != nil || res.ExitCode != 0 {
+			continue
 		}
-		return res.Stdout, true, nil
+		stdout, ok = res.Stdout, true
 	}
-	return "", false, nil
+	return stdout, ok, nil
 }
 
 // checkSandboxOfflineWithWebOff proves the sandbox does not give code network access when the Web
