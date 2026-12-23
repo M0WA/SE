@@ -812,7 +812,7 @@ func TestResumeCrawlJob_RunsUnderTheSameExistingJobID(t *testing.T) {
 	fc := &fakeCrawler{count: 3}
 	h := restapi.New(restapi.Config{Crawler: fc, CrawlJobs: store})
 
-	h.ResumeCrawlJob(existing.ID, ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5})
+	h.ResumeCrawlJob(existing.ID, ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}, nil)
 	job := waitForJob(t, h, existing.ID)
 
 	if job.ID != existing.ID {
@@ -829,6 +829,52 @@ func TestResumeCrawlJob_RunsUnderTheSameExistingJobID(t *testing.T) {
 	if len(all) != 1 {
 		t.Errorf("expected exactly 1 job to exist after resuming (no new job created), got %d: %+v", len(all), all)
 	}
+}
+
+// TestResumeCrawlJob_CallsOnDoneAfterSuccess proves ResumeCrawlJob's onDone
+// fires once the resumed job finishes, same convention as
+// TriggerScheduledCrawl's own onDone above -- RecoverInterruptedCrawls
+// depends on this to clear a schedule's in_progress flag once a
+// crash-resumed job completes (see application.RecoverInterruptedCrawls).
+func TestResumeCrawlJob_CallsOnDoneAfterSuccess(t *testing.T) {
+	store := domain.NewCrawlJobStore()
+	existing, err := store.Create(context.Background(), domain.CrawlJobRequest{SeedURLs: []string{"http://a"}, MaxPages: 5})
+	if err != nil {
+		t.Fatalf("unexpected error seeding the existing job: %v", err)
+	}
+	if err := store.MarkRunning(context.Background(), existing.ID); err != nil {
+		t.Fatalf("unexpected error marking the seeded job running: %v", err)
+	}
+	h := restapi.New(restapi.Config{Crawler: &fakeCrawler{count: 3}, CrawlJobs: store})
+
+	done := make(chan struct{})
+	h.ResumeCrawlJob(existing.ID, ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}, func() { close(done) })
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("onDone never fired")
+	}
+	job := waitForJob(t, h, existing.ID)
+	if job.Status != domain.CrawlJobDone {
+		t.Fatalf("expected the resumed job done, got %s (err=%s)", job.Status, job.Error)
+	}
+}
+
+// TestResumeCrawlJob_NilOnDoneIsSafe proves a nil onDone (every caller that
+// doesn't need completion notification) never panics.
+func TestResumeCrawlJob_NilOnDoneIsSafe(t *testing.T) {
+	store := domain.NewCrawlJobStore()
+	existing, err := store.Create(context.Background(), domain.CrawlJobRequest{SeedURLs: []string{"http://a"}, MaxPages: 5})
+	if err != nil {
+		t.Fatalf("unexpected error seeding the existing job: %v", err)
+	}
+	if err := store.MarkRunning(context.Background(), existing.ID); err != nil {
+		t.Fatalf("unexpected error marking the seeded job running: %v", err)
+	}
+	h := restapi.New(restapi.Config{Crawler: &fakeCrawler{count: 3}, CrawlJobs: store})
+	h.ResumeCrawlJob(existing.ID, ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}, nil)
+	waitForJob(t, h, existing.ID)
 }
 
 // TestTriggerScheduledCrawl_CallsOnDoneAfterSuccess proves the completion

@@ -170,7 +170,7 @@ func (c *fakeChatStore) SetChatHistory(ctx context.Context, ownerUserID, id stri
 	return ports.ErrChatNotFound
 }
 
-func (c *fakeChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+func (c *fakeChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage, tokenUsage domain.ChatTokenUsage) (bool, error) {
 	if c.beforeAppend != nil {
 		c.beforeAppend()
 	}
@@ -190,6 +190,8 @@ func (c *fakeChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context,
 			return false, nil
 		}
 		chats[i].History = append(append([]domain.ChatMessage(nil), h...), msg)
+		usage := tokenUsage
+		chats[i].LastTokenUsage = &usage
 		return true, nil
 	}
 	return false, ports.ErrChatNotFound

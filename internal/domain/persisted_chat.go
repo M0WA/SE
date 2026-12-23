@@ -16,8 +16,29 @@ type PersistedChat struct {
 	// Thinking is the chat's own thinking-toggle value; nil follows the
 	// active model's default. Sampling holds the chat's own sampling
 	// overrides (unset fields follow the model).
-	Thinking  *bool
-	Sampling  ChatSampling
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	Thinking *bool
+	Sampling ChatSampling
+	// LastTokenUsage is the most recent completed turn's context-window
+	// token-usage breakdown, kept alongside the chat so a reload can
+	// repopulate the small usage ring without replaying the turn. Nil
+	// means no turn has completed yet for this chat (or it was saved
+	// before this field existed) -- the reload ring stays empty/zero in
+	// that case, same as the existing, intentional client behavior.
+	// Non-nil is the breakdown for the most recent completed turn.
+	LastTokenUsage *ChatTokenUsage
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
+}
+
+// ChatTokenUsage mirrors application.TokenUsage field-for-field (same
+// names, same order, same types) so a plain type conversion between the
+// two works in either direction.
+type ChatTokenUsage struct {
+	GlobalPromptTokens   int
+	UserPromptTokens     int
+	AgentPromptTokens    int
+	ToolPromptTokens     int
+	ToolDefinitionTokens int
+	HistoryTokens        int
+	MaxContextTokens     int
 }

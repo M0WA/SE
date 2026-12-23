@@ -398,3 +398,41 @@ func TestHandleAccountChats_SamplingValidation(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleAccountChats_TokenUsageOmittedThenSurfaced proves GET
+// /account/api/chats omits token_usage entirely for a chat that has never
+// completed a turn, and surfaces it (toPinnedChatResponse's conversion from
+// domain.ChatTokenUsage) once the store carries a LastTokenUsage -- the same
+// shape AppendChatMessageIfHistoryUnchanged sets after a completed turn.
+func TestHandleAccountChats_TokenUsageOmittedThenSurfaced(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
+	store := &fakeChatStore{}
+	h, cookie := chatsAuthedHandler(t, userStore, store, userStore.users[0])
+
+	_, created := createTestChat(t, h, cookie, map[string]interface{}{"title": "x"})
+
+	list := chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	if strings.Contains(list, "token_usage") {
+		t.Errorf("a chat with no completed turn must omit token_usage entirely, got %s", list)
+	}
+
+	usage := domain.ChatTokenUsage{GlobalPromptTokens: 1, UserPromptTokens: 2, AgentPromptTokens: 3, ToolPromptTokens: 4, ToolDefinitionTokens: 5, HistoryTokens: 6, MaxContextTokens: 7}
+	store.mu.Lock()
+	chats := store.byOwner["u1"]
+	for i := range chats {
+		if chats[i].ID == created.ID {
+			chats[i].LastTokenUsage = &usage
+		}
+	}
+	store.mu.Unlock()
+
+	list = chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	for _, want := range []string{
+		`"global_prompt_tokens":1`, `"user_prompt_tokens":2`, `"agent_prompt_tokens":3`,
+		`"tool_prompt_tokens":4`, `"tool_definition_tokens":5`, `"history_tokens":6`, `"max_context_tokens":7`,
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("expected list to carry %s, got %s", want, list)
+		}
+	}
+}

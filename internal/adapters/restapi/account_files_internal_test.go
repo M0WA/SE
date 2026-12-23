@@ -42,7 +42,7 @@ func (s *stubChatStore) GetChat(ctx context.Context, ownerUserID, id string) (do
 func (s *stubChatStore) SetChatHistory(ctx context.Context, ownerUserID, id string, history []domain.ChatMessage) error {
 	return nil
 }
-func (s *stubChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+func (s *stubChatStore) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage, tokenUsage domain.ChatTokenUsage) (bool, error) {
 	return false, nil
 }
 

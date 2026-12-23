@@ -891,6 +891,45 @@ test('loadPersistedChats replaces the default tab with every pinned chat, most r
   assert.equal(activeTab().id, tabs[0].id);
 });
 
+test('loadPersistedChats populates tab.tokenUsage from the server and renders a non-empty ring on first render', async () => {
+  const usage = { global_prompt_tokens: 10, user_prompt_tokens: 0, agent_prompt_tokens: 0, tool_prompt_tokens: 0, tool_definition_tokens: 0, history_tokens: 20, max_context_tokens: 1000 };
+  global.fetch = async (url) => {
+    if (url === '/account/api/chats') {
+      return {
+        ok: true,
+        json: async () => [
+          { id: 'c1', title: 'First saved', agent_id: '', history: [], created_at: '', updated_at: '', token_usage: usage },
+        ],
+      };
+    }
+    return { ok: true, json: async () => [] };
+  };
+  const { loadPersistedChats, tabs } = loadFixture();
+  await loadPersistedChats();
+
+  assert.deepEqual(tabs[0].tokenUsage, usage);
+  assert.equal(document.getElementById('chat-token-usage-summary').textContent, '30 / 1,000');
+});
+
+test('loadPersistedChats leaves tab.tokenUsage null for a chat with no stored token_usage', async () => {
+  global.fetch = async (url) => {
+    if (url === '/account/api/chats') {
+      return {
+        ok: true,
+        json: async () => [
+          { id: 'c1', title: 'First saved', agent_id: '', history: [], created_at: '', updated_at: '' },
+        ],
+      };
+    }
+    return { ok: true, json: async () => [] };
+  };
+  const { loadPersistedChats, tabs } = loadFixture();
+  await loadPersistedChats();
+
+  assert.equal(tabs[0].tokenUsage, null);
+  assert.equal(document.getElementById('chat-token-usage-summary').textContent, '0');
+});
+
 test('loadPersistedChats pins the default tab in place when the account has no pinned chats yet', async () => {
   global.fetch = async (url, opts) => {
     if (url === '/account/api/chats' && opts?.method === 'POST') {
@@ -4472,4 +4511,207 @@ test('toWireHistory drops the notice entry', () => {
   assert.deepEqual(toWireHistory([
     { role: 'user', content: 'q' }, { role: 'assistant', content: '', empty_answer: true }, { role: 'user', content: 'q2', context_trimmed: true },
   ]), [{ role: 'user', content: 'q' }, { role: 'user', content: 'q2' }]);
+});
+
+// --- buildToolResultBlocks: extracted out of renderChatMessage (same assertions the old inline
+// rendering tests already covered above, retargeted at the standalone function) -----------------
+
+test('buildToolResultBlocks returns an empty array for no/empty input', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  assert.deepEqual(buildToolResultBlocks(undefined), []);
+  assert.deepEqual(buildToolResultBlocks([]), []);
+});
+
+test('buildToolResultBlocks renders one closed .chat-hook-result per result, error-flagged', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  const nodes = buildToolResultBlocks([
+    { tool_name: 'web_search', output: '{"results":[]}' },
+    { tool_name: 'broken_tool', err: 'server timed out' },
+  ]);
+  assert.equal(nodes.length, 2);
+  assert.equal(nodes[0].tagName, 'DETAILS');
+  assert.equal(nodes[0].open, false);
+  assert.equal(nodes[0].querySelector('summary').textContent, 'web_search');
+  assert.equal(nodes[0].querySelector('pre').textContent, '{"results":[]}');
+  assert.equal(nodes[0].classList.contains('chat-hook-result-error'), false);
+  assert.equal(nodes[1].querySelector('summary').textContent, 'broken_tool');
+  assert.equal(nodes[1].querySelector('pre').textContent, 'server timed out');
+  assert.equal(nodes[1].classList.contains('chat-hook-result-error'), true);
+});
+
+test('buildToolResultBlocks renders a download link for a successful write_file result', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  const [node] = buildToolResultBlocks([
+    { tool_name: 'write_file', output: '{"id":"f1","filename":"report.txt","size":11}' },
+  ]);
+  const link = node.querySelector('.chat-hook-target a');
+  assert.equal(link.textContent, 'Download report.txt');
+  assert.equal(link.getAttribute('href'), '/account/api/files/f1');
+});
+
+test('buildToolResultBlocks renders only a summary (no download link) for a write_file result whose output is not JSON', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  const [node] = buildToolResultBlocks([
+    { tool_name: 'write_file', output: 'not json' },
+  ]);
+  assert.equal(node.querySelector('summary').textContent, 'write_file');
+  assert.equal(node.querySelector('.chat-hook-target'), null);
+});
+
+test('buildToolResultBlocks renders a two-level fold with a clickable link for a fetch tool call', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  const [node] = buildToolResultBlocks([
+    { tool_name: 'web_fetch', arguments: '{"url":"https://example.com"}', output: 'page body' },
+  ]);
+  const link = node.querySelector('.chat-hook-target a');
+  assert.equal(link.textContent, 'https://example.com');
+  assert.equal(link.getAttribute('href'), 'https://example.com');
+  assert.equal(node.querySelector('.chat-hook-response pre').textContent, 'page body');
+});
+
+test('buildToolResultBlocks renders a parsed result list for a search tool call', () => {
+  const { buildToolResultBlocks } = loadFixture();
+  const [node] = buildToolResultBlocks([
+    {
+      tool_name: 'web_search', arguments: '{"query":"cats"}',
+      output: JSON.stringify({ results: [{ title: 'Cats', url: 'https://cats.example' }] }),
+    },
+  ]);
+  const items = node.querySelectorAll('.chat-hook-results-list li a');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].textContent, 'Cats');
+  assert.equal(items[0].getAttribute('href'), 'https://cats.example');
+});
+
+// --- renderLiveTurnProgress: a running turn's tool results/thinking shown as they happen --------
+
+test('renderLiveTurnProgress does nothing for a non-active tab', () => {
+  const { renderLiveTurnProgress, activeTab, newChatTab, newChatJob } = loadFixture();
+  const original = activeTab();
+  newChatTab(); // switches the active tab away from `original`
+  const job = newChatJob({ partial: { thinking: [{ round: 1, text: 'hmm' }] } });
+  renderLiveTurnProgress(original, job);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+  assert.equal(job.liveEl, null);
+});
+
+test('renderLiveTurnProgress does nothing when the job has no partial data yet', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({});
+  renderLiveTurnProgress(activeTab(), job);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+
+  job.partial = { thinking: [], tool_results: [] };
+  renderLiveTurnProgress(activeTab(), job);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+});
+
+test('renderLiveTurnProgress creates one live message, scrolling only on creation', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const chatMessages = document.getElementById('chat-messages');
+  const scrolls = [];
+  window.HTMLElement.prototype.scrollIntoView = function (opts) { scrolls.push({ el: this, opts }); };
+
+  const job = newChatJob({ partial: { thinking: [{ round: 1, text: 'first thought' }], tool_results: [] } });
+  renderLiveTurnProgress(activeTab(), job);
+  assert.equal(chatMessages.children.length, 1);
+  const liveEl = chatMessages.children[0];
+  assert.equal(liveEl, job.liveEl);
+  assert.ok(liveEl.classList.contains('chat-msg-live'));
+  assert.ok(liveEl.classList.contains('chat-msg-assistant'));
+  assert.equal(liveEl.querySelector('.chat-thinking pre').textContent, 'first thought');
+  assert.equal(scrolls.length, 1);
+  assert.deepEqual(scrolls[0].opts, { block: 'start' });
+
+  // A second call with more progress updates the SAME element rather than creating a second one,
+  // and does not scroll again.
+  job.partial = {
+    thinking: [{ round: 1, text: 'first thought' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x' }],
+  };
+  renderLiveTurnProgress(activeTab(), job);
+  assert.equal(chatMessages.children.length, 1);
+  assert.equal(chatMessages.children[0], liveEl);
+  assert.equal(liveEl.querySelectorAll('.chat-hook-result:not(.chat-thinking)').length, 1);
+  assert.equal(scrolls.length, 1, 'must not scroll again on an update');
+});
+
+// --- pollChatJobOnce: the running branch now also surfaces live progress ------------------------
+
+test('pollChatJobOnce populates job.partial and renders live progress while still running', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [{ round: 1, text: 'reasoning...' }],
+        tool_results: [{ tool_name: 'web_search', output: 'x' }],
+      }) }
+      : undefined),
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob, chatJobConfig } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  const delay = await pollChatJobOnce(activeTab(), job);
+  assert.equal(delay, chatJobConfig.pollMs);
+  assert.deepEqual(job.partial, {
+    tool_results: [{ tool_name: 'web_search', output: 'x' }],
+    thinking: [{ round: 1, text: 'reasoning...' }],
+  });
+  const liveEl = document.getElementById('chat-messages').children[0];
+  assert.ok(liveEl.classList.contains('chat-msg-live'));
+  assert.equal(liveEl.querySelector('.chat-thinking pre').textContent, 'reasoning...');
+});
+
+test('pollChatJobOnce removes the live element once the job finishes', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [{ round: 1, text: 'reasoning...' }], tool_results: [],
+      }) }
+      : undefined),
+    result: { answer: 'final' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.notEqual(job.liveEl, null);
+  await pollChatJobOnce(activeTab(), job);
+  assert.equal(job.liveEl, null);
+  const msgs = document.getElementById('chat-messages').children;
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].querySelector('.chat-msg-bubble').textContent, 'final');
+});
+
+test('pollChatJobOnce removes the live element when the job ends in error, not just when it finishes done', async () => {
+  // Unlike the done path (finishChatJobDone), the error/cancelled path hands
+  // straight to endChatJob -- this proves endChatJob's OWN job.liveEl cleanup
+  // (not just finishChatJobDone's) actually runs.
+  const mock = mockChatJobFetch({
+    poll: (id, job) => {
+      if (job.polls === 1) {
+        return { ok: true, status: 200, json: async () => ({
+          job_id: id, status: 'running', started_at: new Date().toISOString(),
+          thinking: [{ round: 1, text: 'reasoning...' }], tool_results: [],
+        }) };
+      }
+      if (job.polls === 2) {
+        return { ok: true, status: 200, json: async () => ({ job_id: id, status: 'error', error: 'upstream exploded' }) };
+      }
+      return undefined;
+    },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.notEqual(job.liveEl, null);
+  await pollChatJobOnce(activeTab(), job);
+  assert.equal(job.liveEl, null);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
 });

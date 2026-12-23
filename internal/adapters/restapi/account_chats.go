@@ -56,6 +56,11 @@ type pinnedChatResponse struct {
 	Sampling  *domain.ChatSampling `json:"sampling"`
 	CreatedAt string               `json:"created_at"`
 	UpdatedAt string               `json:"updated_at"`
+	// TokenUsage is the most recent completed turn's context-window
+	// breakdown, omitted entirely when the chat has none yet (never
+	// completed a turn, or was saved before this field existed) -- the
+	// client's reload-time usage ring stays empty/zero in that case.
+	TokenUsage *chatTokenUsageResponse `json:"token_usage,omitempty"`
 }
 
 func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
@@ -67,11 +72,17 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 	if !c.Sampling.IsZero() {
 		sampling = &c.Sampling
 	}
+	var tokenUsage *chatTokenUsageResponse
+	if c.LastTokenUsage != nil {
+		usage := chatTokenUsageResponse(*c.LastTokenUsage)
+		tokenUsage = &usage
+	}
 	return pinnedChatResponse{
 		ID: c.ID, Title: c.Title, AgentID: c.AgentID, History: history,
 		Thinking: c.Thinking, Sampling: sampling,
-		CreatedAt: c.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt: c.UpdatedAt.UTC().Format(time.RFC3339),
+		CreatedAt:  c.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:  c.UpdatedAt.UTC().Format(time.RFC3339),
+		TokenUsage: tokenUsage,
 	}
 }
 

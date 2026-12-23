@@ -73,6 +73,10 @@ type jobFake struct {
 	// followUpEmpty/followUpFails make a multi-message (history) request
 	// answer empty / end in error.
 	followUpEmpty, followUpFails bool
+	// livePartial makes every still-"running" GET /chat/jobs/{id} response
+	// also carry a non-empty tool_results (so checkChatJobLivePartial has
+	// something to observe before the job reaches a terminal state).
+	livePartial bool
 }
 
 type fakeJob struct {
@@ -254,6 +258,11 @@ func (f *jobFake) handler() http.Handler {
 							msg["thinking"] = f.thinking
 						}
 						c["history"] = append(h, msg)
+						// Mirror the real server: a completed turn also
+						// updates the pinned chat's own token_usage (see
+						// TestCheckChatJobPinnedPersistence's token_usage
+						// assertion).
+						c["token_usage"] = map[string]any{"history_tokens": 1}
 					}
 				}
 			}
@@ -263,7 +272,11 @@ func (f *jobFake) handler() http.Handler {
 		}
 		switch j.status {
 		case "running":
-			writeJSONBody(w, http.StatusOK, map[string]any{"job_id": id, "status": "running", "elapsed_seconds": 1})
+			resp := map[string]any{"job_id": id, "status": "running", "elapsed_seconds": 1}
+			if f.livePartial {
+				resp["tool_results"] = []map[string]any{{"name": "demo", "result": "partial"}}
+			}
+			writeJSONBody(w, http.StatusOK, resp)
 		case "done":
 			done := map[string]any{
 				"job_id": id, "status": "done", "started_at": "t", "finished_at": "t",
@@ -959,6 +972,52 @@ func TestCheckChatThinkingResult(t *testing.T) {
 		f.jobError = true
 		if err := newJobClient(t, f).checkChatThinkingResult(); err == nil {
 			t.Fatal("want an error")
+		}
+	})
+}
+
+func TestCheckChatJobLivePartial(t *testing.T) {
+	t.Run("passes", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls, f.livePartial = 1, true
+		if err := newJobClient(t, f).checkChatJobLivePartial(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("finishes before any running poll: skips", func(t *testing.T) {
+		if err := newJobClient(t, newJobFake()).checkChatJobLivePartial(); !errors.Is(err, errSkip) ||
+			!strings.Contains(err.Error(), "finished before any running poll") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("running but never partial: skips", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1
+		err := newJobClient(t, f).checkChatJobLivePartial()
+		if !errors.Is(err, errSkip) || !strings.Contains(err.Error(), "never showed partial") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("gpu skips", func(t *testing.T) {
+		f := newJobFake()
+		f.jobError, f.jobGPU = true, true
+		if err := newJobClient(t, f).checkChatJobLivePartial(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("still running at the deadline fails", func(t *testing.T) {
+		f := newJobFake()
+		f.runningPolls = 1 << 30
+		err := newJobClient(t, f).checkChatJobLivePartial()
+		if err == nil || errors.Is(err, errSkip) || !strings.Contains(err.Error(), "still running after") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("503 skips", func(t *testing.T) {
+		f := newJobFake()
+		f.postStatus = 503
+		if err := newJobClient(t, f).checkChatJobLivePartial(); !errors.Is(err, errSkip) {
+			t.Fatalf("err = %v", err)
 		}
 	})
 }

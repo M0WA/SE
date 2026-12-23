@@ -2340,3 +2340,123 @@ func TestChatService_MCPEnv_OmitsAudioConfigWhenDisabledMissingOrFailing(t *test
 		})
 	}
 }
+
+// TestChatService_OnProgress_CalledDuringMultiRoundTurn is the direct
+// regression test for ChatOptions.OnProgress: a multi-tool-round turn (same
+// fixture as TestChatService_ToolRetries_SecondToolCallAlsoProcessed) must
+// call it more than once, with growing snapshots, and the LAST call's data
+// must match what the final ChatResult carries.
+func TestChatService_OnProgress_CalledDuringMultiRoundTurn(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/blocked")),
+		toolCallMessage("call_2", "web_fetch", argsJSON("url", "https://example.com/mirror")),
+		plainMessage("The mirror page says hello world."),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
+		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	type snapshot struct {
+		toolResults []domain.ToolCallResult
+		thinking    []domain.ReasoningBlock
+		usage       TokenUsage
+	}
+	var progress []snapshot
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
+	result, err := svc.Chat(context.Background(), history, ChatOptions{
+		OnProgress: func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage TokenUsage) {
+			tr := append([]domain.ToolCallResult(nil), toolResults...)
+			th := append([]domain.ReasoningBlock(nil), thinking...)
+			progress = append(progress, snapshot{toolResults: tr, thinking: th, usage: usage})
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(progress) < 2 {
+		t.Fatalf("expected OnProgress called more than once across a multi-round turn, got %d calls", len(progress))
+	}
+	// toolResults count must never shrink across calls.
+	for i := 1; i < len(progress); i++ {
+		if len(progress[i].toolResults) < len(progress[i-1].toolResults) {
+			t.Fatalf("expected toolResults snapshots to grow monotonically, call %d had %d then call %d had %d",
+				i-1, len(progress[i-1].toolResults), i, len(progress[i].toolResults))
+		}
+	}
+	last := progress[len(progress)-1]
+	if !reflect.DeepEqual(last.toolResults, result.ToolResults) {
+		t.Fatalf("expected the last OnProgress call's toolResults to match the final result, got %+v want %+v", last.toolResults, result.ToolResults)
+	}
+	if !reflect.DeepEqual(last.thinking, result.Thinking) {
+		t.Fatalf("expected the last OnProgress call's thinking to match the final result, got %+v want %+v", last.thinking, result.Thinking)
+	}
+	if last.usage != result.TokenUsage {
+		t.Fatalf("expected the last OnProgress call's usage to match the final result, got %+v want %+v", last.usage, result.TokenUsage)
+	}
+}
+
+// TestChatService_OnProgress_NoToolsNoThinking_EmptySlicesNoPanic proves a
+// plain turn (no tools configured, no reasoning text returned) either never
+// calls OnProgress or calls it once with empty (not nil-panicking) slices --
+// it must never panic regardless.
+func TestChatService_OnProgress_NoToolsNoThinking_EmptySlicesNoPanic(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{answer: "hi there"}
+	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	calls := 0
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hello"}}
+	result, err := svc.Chat(context.Background(), history, ChatOptions{
+		OnProgress: func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage TokenUsage) {
+			calls++
+			if len(toolResults) != 0 {
+				t.Errorf("expected no tool results yet, got %+v", toolResults)
+			}
+			if len(thinking) != 0 {
+				t.Errorf("expected no thinking blocks yet, got %+v", thinking)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls > 1 {
+		t.Fatalf("expected OnProgress called at most once for a single-completion, tool-free turn, got %d", calls)
+	}
+	if result.Answer != "hi there" {
+		t.Fatalf("expected normal answer unaffected by OnProgress, got %q", result.Answer)
+	}
+}
+
+// TestChatService_OnProgress_NilIsNeverCalled_MultiRoundTurn confirms the
+// nil default (every existing caller: cmd/e2e-check, tests, sub-agent runs)
+// is safe on a multi-round tool-calling turn -- the very shape most likely
+// to dereference a nil callback if the nil-check were ever dropped.
+func TestChatService_OnProgress_NilIsNeverCalled_MultiRoundTurn(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/blocked")),
+		toolCallMessage("call_2", "web_fetch", argsJSON("url", "https://example.com/mirror")),
+		plainMessage("The mirror page says hello world."),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
+		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
+	// ChatOptions{} leaves OnProgress nil -- must not panic.
+	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}

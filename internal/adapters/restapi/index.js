@@ -758,6 +758,127 @@
     return notice;
   }
 
+  // buildToolResultBlocks builds one closed-by-default .chat-hook-result <details> element per
+  // tool call result, in order -- extracted out of renderChatMessage so the exact same rendering
+  // (write_file download link / two-level fetch fold / search result list / generic fallback) can
+  // be reused for a still-running turn's live progress (see renderLiveTurnProgress), not just a
+  // finished message. Pure DOM-node building: callers decide where the returned nodes get
+  // appended. Behavior/DOM structure/classes are unchanged from the inline block this replaced.
+  function buildToolResultBlocks(toolResults) {
+    const nodes = [];
+    if (!toolResults || toolResults.length === 0) return nodes;
+    for (const tr of toolResults) {
+      const name = (tr.tool_name || '').toLowerCase();
+      const input = firstArgumentValue(tr.arguments);
+
+      if (name === 'write_file' && !tr.err) {
+        // write_file returns {id, filename, size} -- render a real download link
+        // (/account/api/files/{id}, same as the Your files page) rather than just raw JSON, so
+        // a produced artifact is immediately clickable.
+        let parsed = null;
+        try {
+          parsed = JSON.parse(tr.output);
+        } catch (e) {
+          parsed = null;
+        }
+        const details = document.createElement('details');
+        details.className = 'chat-hook-result';
+        const summary = document.createElement('summary');
+        summary.textContent = tr.tool_name;
+        details.appendChild(summary);
+        if (parsed?.id && parsed?.filename) {
+          const target = document.createElement('div');
+          target.className = 'chat-hook-target';
+          const link = document.createElement('a');
+          link.href = '/account/api/files/' + encodeURIComponent(parsed.id);
+          link.textContent = 'Download ' + parsed.filename;
+          target.appendChild(link);
+          details.appendChild(target);
+          // Also refresh #chat-files so a model-created file shows up as
+          // its own box below the transcript, not just this inline link.
+          void loadChatFiles();
+        }
+        details.appendChild(buildToolResponseFold(tr, 'Raw output'));
+        nodes.push(details);
+      } else if (name.includes('fetch') && input) {
+        // Two-level fold: outer <details> closed by default like every tool result --
+        // expanding shows the fetched link, with raw response/error in a further-nested fold.
+        const details = document.createElement('details');
+        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+        const summary = document.createElement('summary');
+        summary.textContent = tr.tool_name;
+        details.appendChild(summary);
+
+        const target = document.createElement('div');
+        target.className = 'chat-hook-target';
+        const link = document.createElement('a');
+        link.href = input;
+        link.textContent = input;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        target.appendChild(link);
+        details.appendChild(target);
+
+        details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Response'));
+        nodes.push(details);
+      } else if (name.includes('search') && input) {
+        // Same closed-by-default outer fold, but for a query string (not a link) -- a parsed
+        // result list shows once expanded, raw JSON still in the nested fold.
+        const details = document.createElement('details');
+        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+        const summary = document.createElement('summary');
+        summary.textContent = tr.tool_name;
+        details.appendChild(summary);
+
+        const target = document.createElement('div');
+        target.className = 'chat-hook-target';
+        const code = document.createElement('code');
+        code.textContent = input;
+        target.appendChild(code);
+        details.appendChild(target);
+
+        let parsed = null;
+        try {
+          parsed = JSON.parse(tr.output);
+        } catch (e) {
+          parsed = null;
+        }
+        if (parsed && Array.isArray(parsed.results) &&
+            parsed.results.every((r) => r && typeof r.title === 'string' && typeof r.url === 'string')) {
+          const list = document.createElement('ul');
+          list.className = 'chat-hook-results-list';
+          for (const r of parsed.results.slice(0, 5)) {
+            const li = document.createElement('li');
+            const a = document.createElement('a');
+            a.href = r.url;
+            a.textContent = r.title || r.url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            li.appendChild(a);
+            list.appendChild(li);
+          }
+          details.appendChild(list);
+        }
+
+        details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Raw output'));
+        nodes.push(details);
+      } else {
+        // Generic fallback: single-level, closed-by-default rendering, for any non-fetch/search
+        // tool or one without a single string argument.
+        const details = document.createElement('details');
+        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+        const summary = document.createElement('summary');
+        summary.textContent = tr.tool_name;
+        details.appendChild(summary);
+        const pre = document.createElement('pre');
+        pre.textContent = tr.err ? tr.err : tr.output;
+        details.appendChild(pre);
+        nodes.push(details);
+      }
+    }
+    return nodes;
+  }
+
   // renderChatMessage appends one {role, content} turn to #chat-messages. User/assistant are
   // told apart by alignment/tint, not a label. Assistant text is rendered as markdown (escaped
   // first); user text is shown as plain text, since typed markdown isn't meant to be
@@ -798,115 +919,7 @@
     }
 
     if (role === 'assistant' && toolResults && toolResults.length > 0) {
-      for (const tr of toolResults) {
-        const name = (tr.tool_name || '').toLowerCase();
-        const input = firstArgumentValue(tr.arguments);
-
-        if (name === 'write_file' && !tr.err) {
-          // write_file returns {id, filename, size} -- render a real download link
-          // (/account/api/files/{id}, same as the Your files page) rather than just raw JSON, so
-          // a produced artifact is immediately clickable.
-          let parsed = null;
-          try {
-            parsed = JSON.parse(tr.output);
-          } catch (e) {
-            parsed = null;
-          }
-          const details = document.createElement('details');
-          details.className = 'chat-hook-result';
-          const summary = document.createElement('summary');
-          summary.textContent = tr.tool_name;
-          details.appendChild(summary);
-          if (parsed?.id && parsed?.filename) {
-            const target = document.createElement('div');
-            target.className = 'chat-hook-target';
-            const link = document.createElement('a');
-            link.href = '/account/api/files/' + encodeURIComponent(parsed.id);
-            link.textContent = 'Download ' + parsed.filename;
-            target.appendChild(link);
-            details.appendChild(target);
-            // Also refresh #chat-files so a model-created file shows up as
-            // its own box below the transcript, not just this inline link.
-            void loadChatFiles();
-          }
-          details.appendChild(buildToolResponseFold(tr, 'Raw output'));
-          msg.appendChild(details);
-        } else if (name.includes('fetch') && input) {
-          // Two-level fold: outer <details> closed by default like every tool result --
-          // expanding shows the fetched link, with raw response/error in a further-nested fold.
-          const details = document.createElement('details');
-          details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-          const summary = document.createElement('summary');
-          summary.textContent = tr.tool_name;
-          details.appendChild(summary);
-
-          const target = document.createElement('div');
-          target.className = 'chat-hook-target';
-          const link = document.createElement('a');
-          link.href = input;
-          link.textContent = input;
-          link.target = '_blank';
-          link.rel = 'noopener noreferrer';
-          target.appendChild(link);
-          details.appendChild(target);
-
-          details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Response'));
-          msg.appendChild(details);
-        } else if (name.includes('search') && input) {
-          // Same closed-by-default outer fold, but for a query string (not a link) -- a parsed
-          // result list shows once expanded, raw JSON still in the nested fold.
-          const details = document.createElement('details');
-          details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-          const summary = document.createElement('summary');
-          summary.textContent = tr.tool_name;
-          details.appendChild(summary);
-
-          const target = document.createElement('div');
-          target.className = 'chat-hook-target';
-          const code = document.createElement('code');
-          code.textContent = input;
-          target.appendChild(code);
-          details.appendChild(target);
-
-          let parsed = null;
-          try {
-            parsed = JSON.parse(tr.output);
-          } catch (e) {
-            parsed = null;
-          }
-          if (parsed && Array.isArray(parsed.results) &&
-              parsed.results.every((r) => r && typeof r.title === 'string' && typeof r.url === 'string')) {
-            const list = document.createElement('ul');
-            list.className = 'chat-hook-results-list';
-            for (const r of parsed.results.slice(0, 5)) {
-              const li = document.createElement('li');
-              const a = document.createElement('a');
-              a.href = r.url;
-              a.textContent = r.title || r.url;
-              a.target = '_blank';
-              a.rel = 'noopener noreferrer';
-              li.appendChild(a);
-              list.appendChild(li);
-            }
-            details.appendChild(list);
-          }
-
-          details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Raw output'));
-          msg.appendChild(details);
-        } else {
-          // Generic fallback: single-level, closed-by-default rendering, for any non-fetch/search
-          // tool or one without a single string argument.
-          const details = document.createElement('details');
-          details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-          const summary = document.createElement('summary');
-          summary.textContent = tr.tool_name;
-          details.appendChild(summary);
-          const pre = document.createElement('pre');
-          pre.textContent = tr.err ? tr.err : tr.output;
-          details.appendChild(pre);
-          msg.appendChild(details);
-        }
-      }
+      for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
     }
 
     if (showNotice) msg.appendChild(buildEmptyAnswerNotice());
@@ -1450,6 +1463,7 @@
           chatId: c.id,
           thinking: typeof c.thinking === 'boolean' ? c.thinking : null,
           sampling: sanitizeSampling(c.sampling),
+          tokenUsage: c.token_usage || null,
         }));
       }
       activeTabId = tabs[0].id;
@@ -1813,6 +1827,7 @@
     return {
       id: null, phase: 'posting', startedAt: Date.now(), base: 0,
       failures: 0, firstFailureAt: 0, wake: null, ticker: null, stopped: false,
+      partial: null, liveEl: null,
       ...fields,
     };
   }
@@ -1846,6 +1861,32 @@
     if (tab.id === activeTabId && tab.job) chatStatus.textContent = jobStatusText(tab.job);
   }
 
+  // renderLiveTurnProgress shows a still-running turn's tool results/thinking as they happen,
+  // reusing the exact same rendering (buildThinkingBlock/buildToolResultBlocks) a finished message
+  // uses -- only touches the DOM for the currently visible tab, same discipline as renderJobStatus.
+  // job.liveEl is created once (on the first call that has anything to show) and reused/cleared on
+  // every later call, so repeated ~1.5s polls update the same element instead of piling up new
+  // ones. Scrolls into view only on creation, not on every update, so the user's own scroll
+  // position during a long turn isn't yanked on each poll.
+  function renderLiveTurnProgress(tab, job) {
+    if (tab.id !== activeTabId) return;
+    const partial = job.partial;
+    const thinking = normalizeThinking(partial?.thinking);
+    const toolResults = normalizeToolResults(partial?.tool_results);
+    if (!partial || (thinking.length === 0 && toolResults.length === 0)) return;
+    const isNew = !job.liveEl;
+    if (isNew) {
+      job.liveEl = document.createElement('div');
+      job.liveEl.className = 'chat-msg chat-msg-assistant chat-msg-live';
+      chatMessages.appendChild(job.liveEl);
+    }
+    const msg = job.liveEl;
+    clear(msg);
+    for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
+    for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
+    if (isNew) msg.scrollIntoView({ block: 'start' });
+  }
+
   // updateJobControls reflects the active tab's job in the compose row: Stop appears once the
   // server has accepted the turn, and Send is blocked until the turn ends.
   function updateJobControls() {
@@ -1863,6 +1904,10 @@
   // endChatJob detaches job from tab: stops its ticker and any pending wait, optionally replacing
   // the status line (only touching the DOM when tab is the visible one).
   function endChatJob(tab, job, message) {
+    if (job.liveEl) {
+      job.liveEl.remove();
+      job.liveEl = null;
+    }
     if (job.ticker) clearInterval(job.ticker);
     job.ticker = null;
     job.stopped = true;
@@ -1886,6 +1931,11 @@
   // the server already saved it into this pinned chat (and the page reloaded since), so only the
   // UI-only fields are filled in; any other length means the history moved on, so it is left alone.
   function finishChatJobDone(tab, job, data) {
+    // The live in-progress element (if any) is about to be superseded by the real final message.
+    if (job.liveEl) {
+      job.liveEl.remove();
+      job.liveEl = null;
+    }
     const content = typeof data.answer === 'string' ? data.answer : '';
     const message = {
       role: 'assistant', content: content,
@@ -1974,6 +2024,8 @@
     job.firstFailureAt = 0;
     if (data.status === 'running') {
       renderJobStatus(tab);
+      job.partial = { tool_results: data.tool_results, thinking: data.thinking };
+      renderLiveTurnProgress(tab, job);
       return chatJobConfig.pollMs;
     }
     if (data.status === 'done') {
@@ -2748,6 +2800,7 @@
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
       tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, normalizeToolResults, truncateWithin, boundedExtras, toPersistedHistory, buildThinkingBlock,
+      buildToolResultBlocks, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
       renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,

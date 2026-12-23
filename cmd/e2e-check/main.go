@@ -204,6 +204,7 @@ func main() {
 		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"chat options: GET /chat/options contract (exact keys, 401, 400s, clamp)", c.checkChatOptionsContract},
 		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
+		{"chat jobs: GET /chat/jobs/{id} carries live tool_results/thinking while still running", c.checkChatJobLivePartial},
 		{"chat jobs: another account gets 404 on a job id (poll/cancel/list)", c.checkChatJobForeignUser404(creds.TestUser, creds.TestUserPassword)},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: mcp-agent server row is configured (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
@@ -3244,6 +3245,10 @@ type pinnedChatResponse struct {
 	// Thinking/Sampling are the chat's own settings (null = follow the model).
 	Thinking *bool          `json:"thinking"`
 	Sampling map[string]any `json:"sampling"`
+	// TokenUsage is the most recent completed turn's context-window
+	// breakdown, raw so a check can just test it's present (omitted
+	// entirely until a turn has completed for this chat).
+	TokenUsage json.RawMessage `json:"token_usage,omitempty"`
 }
 
 // checkChatPin creates a pinned chat via the same endpoint the chat
