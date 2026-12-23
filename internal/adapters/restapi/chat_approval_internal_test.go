@@ -376,3 +376,136 @@ func TestBuildApprovalDescription_FallsBackToRawJSONForNonFlatArguments(t *testi
 		t.Errorf("expected empty arguments to render as no description text, got %q", buildApprovalDescription("no_args_tool", ""))
 	}
 }
+
+// blockingThenToolCompleter is a ports.ChatCompleter whose first call
+// blocks on proceed (so a test can force the job into a terminal state
+// before the tool-call message is ever delivered), then requests
+// run_shell; its second call records the messages it was given (so a test
+// can inspect the tool-result message runToolCalls built from
+// OnApprovalNeeded's return) and answers "done".
+type blockingThenToolCompleter struct {
+	proceed chan struct{}
+
+	mu           sync.Mutex
+	calls        int
+	lastMessages []domain.ChatMessage
+}
+
+func (c *blockingThenToolCompleter) Complete(ctx context.Context, _ domain.ChatEndpoint, messages []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+	c.mu.Lock()
+	c.calls++
+	n := c.calls
+	c.mu.Unlock()
+	if n == 1 {
+		<-c.proceed
+		return domain.ChatMessage{Role: domain.ChatRoleAssistant, ToolCalls: []domain.ToolCall{
+			{ID: "call_1", Name: "run_shell", Arguments: `{"command":"ls"}`},
+		}}, nil
+	}
+	c.mu.Lock()
+	c.lastMessages = messages
+	c.mu.Unlock()
+	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "done"}, nil
+}
+
+// TestRunChatJob_ApprovalRequired_JobAlreadyFinishedBeforeApprovalCheck
+// covers OnApprovalNeeded's other guard in chat.go, distinct from every
+// test above: setPendingApproval returning nil because the job already
+// reached a terminal state by the time the tool-calling loop asks for
+// approval -- here, chatJobStore's own stuck-job sweep force-finishing it
+// as an error before the model's tool-call message is even delivered,
+// rather than a user-triggered cancel racing a pending approval (that
+// path is TestRunChatJob_ApprovalRequired_JobContextEndsWhileWaiting
+// above). The completer's block/release lets the test order this
+// deterministically instead of relying on a timing race.
+func TestRunChatJob_ApprovalRequired_JobAlreadyFinishedBeforeApprovalCheck(t *testing.T) {
+	session := &fixedMCPSession{}
+	completer := &blockingThenToolCompleter{proceed: make(chan struct{})}
+	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}},
+		completer,
+		fixedMCPServerStore{servers: []domain.MCPServer{
+			{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
+		}},
+		fixedMCPToolProvider{
+			tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell"}},
+			session: session,
+		}, nil, nil, nil, application.VisionConfig{})
+
+	h := New(Config{Chat: svc})
+	job, _, err := h.chatJobs.create("alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Jump the store's clock far enough past job.startedAt that the next
+	// sweep (run by any store method, on every access) believes this
+	// still-"running" job has been stuck past
+	// chatJobMaxRuntime+chatJobStuckGrace and force-finishes it as an
+	// error -- all while the completer's first call is still blocked, i.e.
+	// strictly before the tool-calling loop has reached
+	// OnApprovalNeeded/setPendingApproval at all.
+	future := job.startedAt.Add(chatJobMaxRuntime + chatJobStuckGrace + time.Second)
+	h.chatJobs.now = func() time.Time { return future }
+
+	done := make(chan struct{})
+	go func() {
+		h.runChatJob(job, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, application.ChatOptions{}, "alice", "", false)
+		close(done)
+	}()
+
+	// Poll (any store method re-runs the sweep) until it force-finishes
+	// the still-blocked job, proving the terminal state exists before the
+	// tool-call message is ever released below.
+	deadline := time.Now().Add(5 * time.Second)
+	var v chatJobView
+	for time.Now().Before(deadline) {
+		var ok bool
+		v, ok = h.chatJobs.get("alice", job.id)
+		if ok && v.status != chatJobRunning {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if v.status != chatJobError {
+		t.Fatalf("expected the stuck-job sweep to have force-finished the job as an error before releasing the tool call, got status %q", v.status)
+	}
+
+	close(completer.proceed) // now let Complete's first call return the tool-call message
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected runChatJob to finish")
+	}
+	if session.callCount() != 0 {
+		t.Errorf("expected CallTool never invoked (the approval check must fail closed before it), got %d calls", session.callCount())
+	}
+	completer.mu.Lock()
+	calls, lastMessages := completer.calls, completer.lastMessages
+	completer.mu.Unlock()
+	if calls != 2 {
+		t.Fatalf("expected the completer called twice (tool request + follow-up), got %d", calls)
+	}
+	// The follow-up call's messages must carry a tool-result message with
+	// OnApprovalNeeded's "chat job is no longer running" error -- proof
+	// runToolCalls actually took the onApprovalNeeded-returned-error
+	// branch, reachable only via chat.go's `p == nil` guard
+	// (setPendingApproval found the job already finished).
+	found := false
+	for _, m := range lastMessages {
+		if m.Role == domain.ChatRoleTool && strings.Contains(m.Content, "chat job is no longer running") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a tool-result message carrying the no-longer-running denial, got %+v", lastMessages)
+	}
+
+	// A late finish() from the completed turn (chat.go:651) must be a
+	// no-op on an already-terminal job -- the sweep's error state must
+	// never get overwritten back to "done".
+	final, ok := h.chatJobs.get("alice", job.id)
+	if !ok || final.status != chatJobError {
+		t.Fatalf("expected the job to remain in the sweep's error state, got %+v ok=%v", final, ok)
+	}
+}
