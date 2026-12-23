@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.126 - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* ci: replace softprops/action-gh-release with gh CLI by @M0WA in https://github.com/M0WA/SE/pull/481
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.125...v4.13.126
+
+
 ## v4.13.125 - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
