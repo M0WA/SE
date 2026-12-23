@@ -1,0 +1,28 @@
+[Unit]
+Description=SE local-mcp-agent - outbound-only relay client executing shell/file jobs on this machine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=searchengine-local-mcp-agent
+Group=searchengine-local-mcp-agent
+EnvironmentFile=/etc/searchengine/local-mcp-agent.env
+ExecStart=/usr/bin/searchengine-local-mcp-agent
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+# Deliberately no ProtectSystem=strict/ProtectHome here, unlike
+# searchengine-gpu-control.service -- run_shell intentionally runs
+# arbitrary commands as this unprivileged user (only its cwd, and
+# read_file/write_file, are confined to LOCAL_MCP_AGENT_ALLOWLIST_ROOT;
+# see cmd/local-mcp-agent's own doc comments), so broadly restricting
+# this process's own filesystem view would silently break commands that
+# read/write anywhere this user's real Unix permissions already allow.
+# The operator's choice of allowlist root, plus running as a dedicated
+# unprivileged user rather than root, is the actual security boundary.
+LogsDirectory=searchengine-local-mcp-agent
+LogsDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

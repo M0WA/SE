@@ -756,7 +756,7 @@ test('pinTab and a rename resync send the assistant message\'s thinking and tool
   await resyncPersistedChat(tab);
   const expected = [
     { role: 'user', content: 'q' },
-    { role: 'assistant', content: 'a', thinking: [{ round: 1, text: 't' }], tool_results: [{ tool_name: 'web_search', arguments: '', output: 'o', err: '' }] },
+    { role: 'assistant', content: 'a', thinking: [{ round: 1, text: 't' }], tool_results: [{ tool_name: 'web_search', arguments: '', output: 'o', err: '', round: 1 }] },
   ];
   assert.deepEqual(bodies.map((b) => b.method), ['POST', 'PATCH']);
   for (const b of bodies) assert.deepEqual(b.body.history, expected);
@@ -1025,7 +1025,7 @@ test('serializeTab/deserializeTab round trip a tab\'s title and history', () => 
   // plain user turn that never had them.
   assert.deepEqual(parsed.history, [
     { role: 'user', content: 'hi', context_trimmed: false, tool_results: [], thinking: [] },
-    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', arguments: '', output: 'x', err: '' }], thinking: [] },
+    { role: 'assistant', content: 'hello', context_trimmed: true, tool_results: [{ tool_name: 'web_search', arguments: '', output: 'x', err: '', round: 1 }], thinking: [] },
   ]);
 });
 
@@ -1276,13 +1276,16 @@ test('sendChatMessage renders each thinking entry as a folded, closed Thinking b
   assert.equal(blocks[0].querySelector('summary').textContent, 'Thinking (step 1)');
   assert.equal(blocks[0].querySelector('pre').textContent, 'first thought\nline two');
   assert.equal(blocks[1].querySelector('summary').textContent, 'Thinking (step 2)');
-  // Thinking comes before the answer bubble; the tool result folds come after it.
+  // Thinking and tool results interleave in chronological (round) order, all above the answer
+  // bubble: round 1's thinking, then round 1's tool result (the lone tool_results entry, with no
+  // round of its own, defaults to round 1 -- see normalizeToolResults), then round 2's thinking.
   const kids = Array.from(assistantMsg.children);
   const bubbleIdx = kids.findIndex((el) => el.classList.contains('chat-msg-bubble'));
+  const tool = assistantMsg.querySelector('.chat-hook-result:not(.chat-thinking)');
   assert.equal(kids.indexOf(blocks[0]), 0);
-  assert.equal(kids.indexOf(blocks[1]), 1);
-  assert.ok(bubbleIdx > 1);
-  assert.ok(kids.indexOf(assistantMsg.querySelector('.chat-hook-result:not(.chat-thinking)')) > bubbleIdx);
+  assert.equal(kids.indexOf(tool), 1);
+  assert.equal(kids.indexOf(blocks[1]), 2);
+  assert.ok(bubbleIdx > 2, 'the answer bubble comes after every thinking/tool-result block');
 });
 
 test('a single thinking entry is labeled plain Thinking', async () => {
@@ -1358,7 +1361,7 @@ test('thinking and tool results never go to the model, but a pinned chat PATCH k
   assert.deepEqual(last.history[1], {
     role: 'assistant', content: 'answer one',
     thinking: [{ round: 1, text: 'SECRET-THOUGHT' }],
-    tool_results: [{ tool_name: 'web_search', arguments: '{"q":"x"}', output: 'SECRET-TOOL-OUTPUT', err: '' }],
+    tool_results: [{ tool_name: 'web_search', arguments: '{"q":"x"}', output: 'SECRET-TOOL-OUTPUT', err: '', round: 1 }],
   });
   for (const m of last.history) {
     if (m.role === 'user') assert.deepEqual(Object.keys(m).sort(), ['content', 'role']);
@@ -1427,7 +1430,7 @@ test('import sanitizes hostile tool_results like thinking', () => {
     { role: 'assistant', content: 'b', tool_results: [{ tool_name: 'ok', output: 5 }, { output: 'nameless' }, null] },
   ] }));
   assert.deepEqual(tab.history[0].tool_results, []);
-  assert.deepEqual(tab.history[1].tool_results, [{ tool_name: 'ok', arguments: '', output: '', err: '' }]);
+  assert.deepEqual(tab.history[1].tool_results, [{ tool_name: 'ok', arguments: '', output: '', err: '', round: 1 }]);
 });
 
 test('loadPersistedChats restores stored thinking and tool results and renders them folded like the live reply', async () => {
@@ -1445,7 +1448,7 @@ test('loadPersistedChats restores stored thinking and tool results and renders t
   const h = tabs[0].history;
   assert.deepEqual(h[0].thinking, []);
   assert.deepEqual(h[1].thinking, [{ round: 1, text: 'stored thought' }]);
-  assert.deepEqual(h[1].tool_results, [{ tool_name: 'web_search', arguments: '{"query":"cats"}', output: '{"results":[]}', err: '' }]);
+  assert.deepEqual(h[1].tool_results, [{ tool_name: 'web_search', arguments: '{"query":"cats"}', output: '{"results":[]}', err: '', round: 1 }]);
   assert.deepEqual([h[2].thinking, h[2].tool_results], [[], []]);
   const msgs = document.getElementById('chat-messages').children;
   assert.equal(msgs[0].querySelector('.chat-thinking'), null);
@@ -1456,7 +1459,7 @@ test('loadPersistedChats restores stored thinking and tool results and renders t
   assert.ok(kids.indexOf(msgs[1].querySelector('.chat-thinking')) < bubbleIdx, 'thinking above the answer');
   const tool = msgs[1].querySelector('.chat-hook-result:not(.chat-thinking)');
   assert.equal(tool.querySelector('summary').textContent, 'web_search');
-  assert.ok(kids.indexOf(tool) > bubbleIdx, 'tool calls after the answer bubble, like the live reply');
+  assert.ok(kids.indexOf(tool) < bubbleIdx, 'tool calls above the answer too, interleaved chronologically with thinking');
 });
 
 test('stored hostile thinking/tool strings stay inert text after a reload', async () => {
@@ -1481,7 +1484,7 @@ test('normalizeToolResults keeps only named entries and coerces the text fields'
   const { normalizeToolResults } = loadFixture();
   assert.deepEqual(normalizeToolResults('nope'), []);
   assert.deepEqual(normalizeToolResults([null, { tool_name: '' }, { tool_name: 5 }, { tool_name: 'a', output: 3, err: 'e', arguments: 'g' }]),
-    [{ tool_name: 'a', arguments: 'g', output: '', err: 'e' }]);
+    [{ tool_name: 'a', arguments: 'g', output: '', err: 'e', round: 4 }]);
 });
 
 test('truncateWithin cuts on a UTF-8 boundary with a visible marker and is idempotent', () => {
@@ -4636,6 +4639,83 @@ test('renderLiveTurnProgress creates one live message, scrolling only on creatio
   assert.equal(scrolls.length, 1, 'must not scroll again on an update');
 });
 
+test('renderLiveTurnProgress interleaves thinking and tool results in round (chronological) order', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: {
+    thinking: [{ round: 1, text: 'first thought' }, { round: 2, text: 'second thought' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x', round: 1 }],
+  } });
+  renderLiveTurnProgress(activeTab(), job);
+  const kids = Array.from(job.liveEl.children);
+  assert.equal(kids.length, 3);
+  assert.equal(kids[0].querySelector('summary').textContent, 'Thinking (step 1)');
+  assert.equal(kids[1].classList.contains('chat-hook-result'), true);
+  assert.equal(kids[1].classList.contains('chat-thinking'), false);
+  assert.equal(kids[2].querySelector('summary').textContent, 'Thinking (step 2)');
+});
+
+test('renderLiveTurnProgress keeps a manually-expanded fold open when a new step arrives', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: {
+    thinking: [{ round: 1, text: 'first thought' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x', round: 1 }],
+  } });
+  renderLiveTurnProgress(activeTab(), job);
+
+  // The user expands both blocks.
+  const [thinkingBlock, resultBlock] = job.liveEl.children;
+  thinkingBlock.open = true;
+  resultBlock.open = true;
+
+  // A new round arrives (a second thinking round and a second tool result) -- a full rebuild must
+  // not re-fold the ones the user already opened, and the newly-added ones still start closed.
+  job.partial = {
+    thinking: [{ round: 1, text: 'first thought' }, { round: 2, text: 'second thought' }],
+    tool_results: [
+      { tool_name: 'web_search', output: 'x', round: 1 },
+      { tool_name: 'write_file', output: '{}', round: 2 },
+    ],
+  };
+  renderLiveTurnProgress(activeTab(), job);
+
+  const kids = Array.from(job.liveEl.children);
+  assert.equal(kids.length, 4);
+  // Chronological order: round 1's thinking, round 1's tool result, round 2's thinking, round
+  // 2's tool result.
+  assert.equal(kids[0].open, true, 'previously-opened thinking block must stay open');
+  assert.equal(kids[1].open, true, 'previously-opened tool-result fold must stay open');
+  assert.equal(kids[2].open, false, 'a newly-added thinking block must still start closed');
+  assert.equal(kids[3].open, false, 'a newly-added tool-result fold must still start closed');
+});
+
+test('renderLiveTurnProgress keeps a nested raw-output fold open across a rebuild', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: {
+    thinking: [],
+    tool_results: [{ tool_name: 'web_fetch', arguments: '{"url":"https://example.test"}', output: 'body', round: 1 }],
+  } });
+  renderLiveTurnProgress(activeTab(), job);
+
+  const outer = job.liveEl.children[0];
+  outer.open = true;
+  outer.querySelector('details').open = true; // the nested "Response" fold
+
+  job.partial = {
+    thinking: [],
+    tool_results: [
+      { tool_name: 'web_fetch', arguments: '{"url":"https://example.test"}', output: 'body', round: 1 },
+      { tool_name: 'web_search', arguments: '{"query":"q"}', output: '{}', round: 2 },
+    ],
+  };
+  renderLiveTurnProgress(activeTab(), job);
+
+  const kids = Array.from(job.liveEl.children);
+  assert.equal(kids.length, 2);
+  assert.equal(kids[0].open, true, 'outer fold must stay open');
+  assert.equal(kids[0].querySelector('details').open, true, 'nested fold must stay open');
+  assert.equal(kids[1].open, false);
+});
+
 // --- pollChatJobOnce: the running branch now also surfaces live progress ------------------------
 
 test('pollChatJobOnce populates job.partial and renders live progress while still running', async () => {
@@ -4714,4 +4794,137 @@ test('pollChatJobOnce removes the live element when the job ends in error, not j
   await pollChatJobOnce(activeTab(), job);
   assert.equal(job.liveEl, null);
   assert.equal(document.getElementById('chat-messages').children.length, 0);
+});
+
+// --- buildApprovalPrompt / renderLiveTurnProgress: the Approve/Deny control for a RequireApproval
+// tool call (see chatJobRunningBody.pending_approval) -------------------------------------------
+
+test('renderLiveTurnProgress renders the approval prompt even with no thinking/tool-result progress yet', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({
+    id: 'job1',
+    partial: { thinking: [], tool_results: [], pending_approval: { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' } },
+  });
+  renderLiveTurnProgress(activeTab(), job);
+  const prompt = job.liveEl.querySelector('.chat-approval-prompt');
+  assert.ok(prompt);
+  assert.match(prompt.querySelector('.chat-approval-text').textContent, /laptop/);
+  assert.match(prompt.querySelector('.chat-approval-text').textContent, /run_shell\(command=ls\)/);
+  const buttons = prompt.querySelectorAll('button');
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].textContent, 'Approve');
+  assert.equal(buttons[1].textContent, 'Deny');
+});
+
+test('buildApprovalPrompt Approve click POSTs {approved:true}, disables buttons, and wakes the job', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ job_id: 'job1', approved: true }), text: async () => '' };
+  };
+  let woke = false;
+  const job = { id: 'job1', partial: { pending_approval: { server_name: 's', tool_name: 't', description: 'd' } }, wake: () => { woke = true; } };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn, denyBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  // The POST itself is async -- let the microtask queue drain before asserting its effects.
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/chat/jobs/job1/approve');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: true });
+  assert.equal(approveBtn.disabled, true);
+  assert.equal(denyBtn.disabled, true);
+  assert.equal(job.partial.pending_approval, null);
+  assert.ok(woke);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Approved/);
+});
+
+test('buildApprovalPrompt Deny click POSTs {approved:false}', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+  };
+  const job = { id: 'job2', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [, denyBtn] = box.querySelectorAll('button');
+  denyBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: false });
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Denied/);
+});
+
+test('buildApprovalPrompt re-enables both buttons and shows an error when the approve POST fails', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  global.fetch = async () => ({ ok: false, status: 409, text: async () => 'no pending approval for this chat job' });
+  const job = { id: 'job3', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn, denyBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(approveBtn.disabled, false);
+  assert.equal(denyBtn.disabled, false);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Could not record decision/);
+});
+
+test('buildApprovalPrompt re-enables both buttons and shows an error on a network failure', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  global.fetch = async () => { throw new Error('network down'); };
+  const job = { id: 'job4', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(approveBtn.disabled, false);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /could not reach the server/);
+});
+
+test('pollChatJobOnce surfaces pending_approval into job.partial and renders it live', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [], tool_results: [],
+        pending_approval: { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' },
+      }) }
+      : undefined),
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.deepEqual(job.partial.pending_approval, { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' });
+  const liveEl = document.getElementById('chat-messages').children[0];
+  assert.ok(liveEl.querySelector('.chat-approval-prompt'));
+});
+
+test('pollChatJobOnce leaves job.partial exactly as before when there is no pending_approval', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [{ round: 1, text: 'x' }], tool_results: [],
+      }) }
+      : undefined),
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.deepEqual(job.partial, { tool_results: [], thinking: [{ round: 1, text: 'x' }] });
 });

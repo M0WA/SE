@@ -41,6 +41,8 @@ type ToolResultRecord struct {
 	Arguments string `json:"arguments,omitempty"`
 	Output    string `json:"output,omitempty"`
 	Err       string `json:"err,omitempty"`
+	// Round mirrors ToolCallResult.Round -- see its own doc comment.
+	Round int `json:"round"`
 }
 
 // ToolResultRecords converts a turn's tool outcomes to their persisted shape.
@@ -50,7 +52,7 @@ func ToolResultRecords(results []ToolCallResult) []ToolResultRecord {
 	}
 	out := make([]ToolResultRecord, len(results))
 	for i, r := range results {
-		out[i] = ToolResultRecord{ToolName: r.ToolName, Arguments: r.Arguments, Output: r.Output, Err: r.Err}
+		out[i] = ToolResultRecord{ToolName: r.ToolName, Arguments: r.Arguments, Output: r.Output, Err: r.Err, Round: r.Round}
 	}
 	return out
 }
@@ -139,15 +141,20 @@ func SanitizeMessageExtras(m ChatMessage) ChatMessage {
 		thinking = append(thinking, ReasoningBlock{Round: round, Text: TruncateWithin(b.Text, MaxThinkingBlockBytes)})
 	}
 	var results []ToolResultRecord
-	for _, r := range m.ToolResults {
+	for i, r := range m.ToolResults {
 		if r.ToolName == "" {
 			continue
+		}
+		round := r.Round
+		if round < 1 {
+			round = i + 1
 		}
 		results = append(results, ToolResultRecord{
 			ToolName:  TruncateWithin(r.ToolName, MaxToolNameBytes),
 			Arguments: TruncateWithin(r.Arguments, MaxToolResultFieldBytes),
 			Output:    TruncateWithin(r.Output, MaxToolResultFieldBytes),
 			Err:       TruncateWithin(r.Err, MaxToolResultFieldBytes),
+			Round:     round,
 		})
 	}
 	if len(thinking) > MaxThinkingBlocksPerMessage {

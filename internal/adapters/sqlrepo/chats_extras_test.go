@@ -12,7 +12,7 @@ func extrasAnswer(content, marker string) domain.ChatMessage {
 	return domain.ChatMessage{
 		Role: domain.ChatRoleAssistant, Content: content,
 		Thinking:    []domain.ReasoningBlock{{Round: 1, Text: "THINK-" + marker}},
-		ToolResults: []domain.ToolResultRecord{{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT-" + marker, Err: ""}},
+		ToolResults: []domain.ToolResultRecord{{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT-" + marker, Err: "", Round: 1}},
 	}
 }
 

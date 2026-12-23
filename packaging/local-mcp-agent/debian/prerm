@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    if systemctl is-active --quiet searchengine-local-mcp-agent; then
+        systemctl stop searchengine-local-mcp-agent
+    fi
+    systemctl disable searchengine-local-mcp-agent.service || true
+fi
+exit 0

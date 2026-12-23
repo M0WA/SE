@@ -12,10 +12,27 @@ const (
 	accountMCPServerNotFound     = "mcp server not found"
 )
 
+// normalizedUserMCPServerKind defaults a blank request Kind to
+// domain.MCPServerKindDirect -- validateUserMCPServerRequest has already
+// rejected anything else, so a caller past that check may rely on the
+// result being exactly one of the two known values.
+func normalizedUserMCPServerKind(req mcpServerRequest) string {
+	if req.Kind == "" {
+		return domain.MCPServerKindDirect
+	}
+	return req.Kind
+}
+
 // validateUserMCPServerRequest is validateMCPServerRequest's self-service
 // counterpart -- a regular user may only configure "http" transport, never
 // "stdio" (real local command execution, admin-only -- see
 // ports.UserMCPServerStore). Reuses admin.go's request/response types as-is.
+// Kind splits the base_url rule in two: a "direct" (default, blank Kind)
+// row needs one, an owner-typed endpoint reached as-is; a "relay" row must
+// NOT carry one from the client at all -- it's computed server-side from
+// the row's own ID once created (see handleAccountMCPServers) and is
+// never client-editable again (handleAccountUpdateMCPServer enforces that
+// by simply never reading req.BaseURL for an existing relay row).
 func validateUserMCPServerRequest(w http.ResponseWriter, req mcpServerRequest) bool {
 	if req.Name == "" {
 		http.Error(w, "name must not be empty", http.StatusBadRequest)
@@ -25,12 +42,48 @@ func validateUserMCPServerRequest(w http.ResponseWriter, req mcpServerRequest) b
 		http.Error(w, `transport must be "http"`, http.StatusBadRequest)
 		return false
 	}
-	if req.BaseURL == "" {
-		http.Error(w, "base_url must not be empty", http.StatusBadRequest)
+	switch req.Kind {
+	case "", domain.MCPServerKindDirect:
+		if req.BaseURL == "" {
+			http.Error(w, "base_url must not be empty", http.StatusBadRequest)
+			return false
+		}
+	case domain.MCPServerKindRelay:
+		if req.BaseURL != "" {
+			http.Error(w, `base_url must not be set for a "relay" server -- it is computed automatically`, http.StatusBadRequest)
+			return false
+		}
+	default:
+		http.Error(w, `kind must be "direct" or "relay"`, http.StatusBadRequest)
 		return false
 	}
 	return true
 }
+
+// relayBaseURLFor computes the BaseURL a newly-created Kind="relay" row
+// gets automatically: https://<host>/mcp-relay/<id>, scheme/host taken
+// from the very request that created it. nginx forwards both the
+// original Host and X-Forwarded-Proto to search-server (see
+// packaging/nginx/searchengine.conf), so this is the real public URL
+// behind the actual deployed proxy, not just whatever a bare dev run
+// happens to bind -- same reasoning as isHTTPS. The user never types this
+// URL themselves; see validateUserMCPServerRequest.
+func relayBaseURLFor(r *http.Request, id string) string {
+	scheme := "http"
+	if isHTTPS(r) {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host + "/mcp-relay/" + id
+}
+
+// msgRelayAPIKeyRequired is returned when a Kind="relay" row would end up
+// with no APIKey at all: mcpclient only attaches an Authorization header
+// when APIKey is non-empty (see mcpclient.connect), and the mcp-relay HTTP
+// handlers authenticate every request against this exact value -- an empty
+// key would mean "no auth", which would break the relay entirely rather
+// than just being a looser setting, so it's rejected instead of silently
+// accepted.
+const msgRelayAPIKeyRequired = `api_key must not be empty for a "relay" server`
 
 // handleAccountMCPServers lists (GET) or creates (POST) the calling
 // session's own MCP servers -- no ID in the URL, scoped to userID, same
@@ -60,17 +113,37 @@ func (h *Handler) handleAccountMCPServers(w http.ResponseWriter, r *http.Request
 		if !validateUserMCPServerRequest(w, req) {
 			return
 		}
+		kind := normalizedUserMCPServerKind(req)
+		if kind == domain.MCPServerKindRelay && req.APIKey == "" {
+			http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+			return
+		}
 		existing, err := h.userMCPServers.ListUserMCPServers(r.Context(), userID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		existingIDs := existingIDSet(existing, func(s domain.MCPServer) string { return s.ID })
+		// A "relay" row's ID is a random opaque token, never the name-derived
+		// slug every other row uses -- domain.NewMCPServerID only dedupes
+		// within THIS owner's rows, but the ID also becomes a path segment
+		// reachable with no userID at all (GetUserMCPServerByID, the
+		// mcp-relay HTTP endpoints), so it must not collide across owners
+		// either; see that port method's own doc comment.
+		id := domain.NewMCPServerID(req.Name, existingIDSet(existing, func(s domain.MCPServer) string { return s.ID }))
+		if kind == domain.MCPServerKindRelay {
+			id = randomToken()
+		}
 		s := domain.MCPServer{
-			ID: domain.NewMCPServerID(req.Name, existingIDs), Name: req.Name,
+			ID: id, Name: req.Name,
 			Transport: "http", BaseURL: req.BaseURL,
 			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
 			Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+			RequireApproval: req.RequireApproval, Kind: kind,
+		}
+		if kind == domain.MCPServerKindRelay {
+			// BaseURL is computed, never taken from the client -- see
+			// relayBaseURLFor and validateUserMCPServerRequest.
+			s.BaseURL = relayBaseURLFor(r, s.ID)
 		}
 		if err := h.userMCPServers.CreateUserMCPServer(r.Context(), userID, s); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -134,11 +207,11 @@ func (h *Handler) handleAccountUpdateMCPServer(w http.ResponseWriter, r *http.Re
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var existingAPIKey string
+	var existing domain.MCPServer
 	found := false
 	for _, s := range servers {
 		if s.ID == id {
-			existingAPIKey = s.APIKey
+			existing = s
 			found = true
 			break
 		}
@@ -147,11 +220,26 @@ func (h *Handler) handleAccountUpdateMCPServer(w http.ResponseWriter, r *http.Re
 		http.Error(w, accountMCPServerNotFound, http.StatusNotFound)
 		return
 	}
-	apiKey := h.resolveUpdatedAPIKey(existingAPIKey, req.APIKey, req.ClearAPIKey)
+	apiKey := h.resolveUpdatedAPIKey(existing.APIKey, req.APIKey, req.ClearAPIKey)
+	// Kind/BaseURL are never editable once set, same treatment as ID/
+	// Transport above -- req.Kind/req.BaseURL are validated (so a client
+	// can't smuggle a mismatched pair past validateUserMCPServerRequest)
+	// but never actually applied here; a relay row keeps its own
+	// server-computed BaseURL regardless of what the request sent.
+	kind := existing.EffectiveKind()
+	baseURL := req.BaseURL
+	if kind == domain.MCPServerKindRelay {
+		baseURL = existing.BaseURL
+	}
 	s := domain.MCPServer{
-		ID: id, Name: req.Name, Transport: "http", BaseURL: req.BaseURL,
+		ID: id, Name: req.Name, Transport: "http", BaseURL: baseURL,
 		APIKey: apiKey, Enabled: req.Enabled,
 		Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+		RequireApproval: req.RequireApproval, Kind: kind,
+	}
+	if kind == domain.MCPServerKindRelay && s.APIKey == "" {
+		http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+		return
 	}
 	err = h.userMCPServers.UpdateUserMCPServer(r.Context(), userID, s)
 	respondOrNotFound(w, err, ports.ErrUserMCPServerNotFound, accountMCPServerNotFound, toMCPServerResponse(s))

@@ -84,6 +84,16 @@ func (f *fakeUserMCPServerStore) UpdateUserMCPServer(ctx context.Context, userID
 func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID, id string) error {
 	return nil
 }
+func (f *fakeUserMCPServerStore) GetUserMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	for _, servers := range f.byUser {
+		for _, s := range servers {
+			if s.ID == id {
+				return s, nil
+			}
+		}
+	}
+	return domain.MCPServer{}, ports.ErrUserMCPServerNotFound
+}
 
 // fakeAgentStore is a minimal ports.AgentStore fake -- a small local copy,
 // same reasoning as fakeMCPServerStore's own doc comment above.
@@ -543,6 +553,195 @@ func TestChatService_MCPServersConfigured_ToolCallPopulatesToolResults(t *testin
 	}
 }
 
+// approvalCall records one OnApprovalNeeded invocation.
+type approvalCall struct {
+	serverName, toolName, argumentsJSON string
+}
+
+// TestChatService_ApprovalRequired_ApprovedRunsTheTool proves a
+// RequireApproval server's tool call still reaches session.CallTool when
+// OnApprovalNeeded approves it, and that the callback receives the owning
+// server's name, the tool name, and the model-supplied arguments verbatim.
+func TestChatService_ApprovalRequired_ApprovedRunsTheTool(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
+		plainMessage("done"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
+		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "file1\nfile2"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	var calls []approvalCall
+	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
+		calls = append(calls, approvalCall{serverName, toolName, argumentsJSON})
+		return true, nil
+	}}
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	result, err := svc.Chat(context.Background(), history, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(calls) != 1 || calls[0].serverName != "local agent" || calls[0].toolName != "run_shell" || calls[0].argumentsJSON != argsJSON("command", "ls") {
+		t.Fatalf("expected exactly 1 approval call with the right details, got %+v", calls)
+	}
+	if len(result.ToolResults) != 1 || result.ToolResults[0].Err != "" || result.ToolResults[0].Output != "file1\nfile2" {
+		t.Fatalf("expected the approved call to actually run, got %+v", result.ToolResults)
+	}
+	if len(provider.session.calls) != 1 {
+		t.Fatalf("expected CallTool invoked exactly once, got %d", len(provider.session.calls))
+	}
+}
+
+// TestChatService_ApprovalRequired_DeniedNeverRunsTheTool proves a false
+// return from OnApprovalNeeded reports a clear denial and never reaches
+// session.CallTool at all.
+func TestChatService_ApprovalRequired_DeniedNeverRunsTheTool(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "run_shell", argsJSON("command", "rm -rf /")),
+		plainMessage("done"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
+		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
+		return false, nil
+	}}
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	result, err := svc.Chat(context.Background(), history, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.ToolResults) != 1 || result.ToolResults[0].Err == "" || result.ToolResults[0].Output != "" {
+		t.Fatalf("expected a denial Err and empty Output, got %+v", result.ToolResults)
+	}
+	if !strings.Contains(result.ToolResults[0].Err, "denied") {
+		t.Errorf("expected the Err to read as a denial, got %q", result.ToolResults[0].Err)
+	}
+	if len(provider.session.calls) != 0 {
+		t.Fatalf("expected CallTool never invoked for a denied call, got %d calls", len(provider.session.calls))
+	}
+}
+
+// TestChatService_ApprovalRequired_CallbackErrorDeniesTheTool proves an
+// OnApprovalNeeded error is treated the same as an explicit denial -- fail
+// closed, never a silent pass-through to CallTool.
+func TestChatService_ApprovalRequired_CallbackErrorDeniesTheTool(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
+		plainMessage("done"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
+		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
+		return false, errors.New("timed out waiting for approval")
+	}}
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	result, err := svc.Chat(context.Background(), history, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.ToolResults) != 1 || !strings.Contains(result.ToolResults[0].Err, "timed out waiting for approval") {
+		t.Fatalf("expected the callback's error surfaced in Err, got %+v", result.ToolResults)
+	}
+	if len(provider.session.calls) != 0 {
+		t.Fatalf("expected CallTool never invoked when the approval check errors, got %d calls", len(provider.session.calls))
+	}
+}
+
+// TestChatService_ApprovalRequired_NoHandlerFailsClosed proves a
+// RequireApproval server's tool is denied (never run) when no
+// OnApprovalNeeded is wired at all -- the safe default, not a silent
+// bypass of the gate.
+func TestChatService_ApprovalRequired_NoHandlerFailsClosed(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
+		plainMessage("done"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
+		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	result, err := svc.Chat(context.Background(), history, ChatOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(result.ToolResults) != 1 || result.ToolResults[0].Err == "" {
+		t.Fatalf("expected a denial with no handler configured, got %+v", result.ToolResults)
+	}
+	if len(provider.session.calls) != 0 {
+		t.Fatalf("expected CallTool never invoked with no approval handler, got %d calls", len(provider.session.calls))
+	}
+}
+
+// TestChatService_ApprovalNotRequired_HandlerNeverCalled proves a normal
+// (RequireApproval=false) server's tool call never invokes
+// OnApprovalNeeded at all -- every pre-existing server keeps working
+// exactly as before, even with the callback wired for some OTHER server.
+func TestChatService_ApprovalNotRequired_HandlerNeverCalled(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
+		toolCallMessage("call_1", "web_search", argsJSON("query", "x")),
+		plainMessage("done"),
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "web", Name: "web", Transport: "http", BaseURL: "http://example.test", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools:   []domain.MCPTool{{ServerID: "web", ServerName: "web", Name: "web_search", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
+		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	calledAtAll := false
+	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
+		calledAtAll = true
+		return false, nil
+	}}
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	result, err := svc.Chat(context.Background(), history, opts)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calledAtAll {
+		t.Error("expected OnApprovalNeeded never called for a server with RequireApproval=false")
+	}
+	if len(result.ToolResults) != 1 || result.ToolResults[0].Err != "" || result.ToolResults[0].Output != "top result" {
+		t.Fatalf("expected the ungated call to run normally, got %+v", result.ToolResults)
+	}
+}
+
 // TestChatService_ToolFires_FeedsResultsBackForFinalAnswer proves a tool
 // call triggers a follow-up completion call (exactly one here, since the
 // follow-up's own answer doesn't itself request a tool call -- see
@@ -995,7 +1194,7 @@ func TestToolResultMessages_CorrelatesByToolCallID(t *testing.T) {
 // depends on.
 func TestRunToolCalls_NilSession_FailsEveryCall(t *testing.T) {
 	calls := []domain.ToolCall{{ID: "call_1", Name: "web_search", Arguments: argsJSON("query", "x")}}
-	got := runToolCalls(context.Background(), nil, calls)
+	got := runToolCalls(context.Background(), nil, calls, nil, nil)
 	if len(got) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(got))
 	}

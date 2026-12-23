@@ -1,0 +1,27 @@
+Package: searchengine-local-mcp-agent
+Version: 1.0.0
+Section: net
+Priority: optional
+Architecture: amd64
+Maintainer: Your Name <your-email@example.com>
+Depends: libc6 (>= 2.31), systemd, adduser
+Description: Outbound-only relay client for chat-initiated local commands
+ A standalone binary an operator runs on their OWN machine (never on
+ se.mo-sys.de) that repeatedly long-polls a relay endpoint on
+ searchengine's own chat backend for jobs, executes them locally
+ (run_shell/read_file/write_file, the last two confined to a single
+ configured allowlist root directory), and posts the result back.
+ Purely outbound: it never listens on any port, never terminates TLS,
+ and needs no public DNS name or port-forwarding -- zero inbound network
+ exposure on the operator's machine. See
+ https://github.com/M0WA/SE/blob/main/packaging/local-mcp-agent/README.md.
+ .
+ Whether any individual job is allowed to run at all is enforced by the
+ backend's own generalized approval gate before it is ever sent here --
+ this binary carries no confirmation logic of its own; it executes
+ whatever job it receives and reports the result honestly.
+ .
+ Deliberately packaged separately from the main searchengine package --
+ it installs on an arbitrary operator machine, runs as its own dedicated
+ unprivileged user, and holds a distinct secret
+ (LOCAL_MCP_AGENT_TOKEN), none of which belong on se.mo-sys.de itself.

@@ -206,6 +206,8 @@ func main() {
 		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
 		{"chat jobs: GET /chat/jobs/{id} carries live tool_results/thinking while still running", c.checkChatJobLivePartial},
 		{"chat jobs: another account gets 404 on a job id (poll/cancel/list)", c.checkChatJobForeignUser404(creds.TestUser, creds.TestUserPassword)},
+		{"chat jobs: approve endpoint 404/409 contract (no live approval to resolve)", c.checkChatJobApproveContract},
+		{"mcp-relay: unknown server id is 404 on every route", c.checkMCPRelayUnknownIDRejected},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: mcp-agent server row is configured (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
@@ -254,6 +256,7 @@ func main() {
 			{"chat extras: tool results + thinking saved on the assistant message, kept by a resync and the next turn", c.checkChatExtrasPersistAcrossReload},
 			{"account: file upload rejects an oversized file", c.checkUploadSizeLimitEnforced},
 			{"account: personal MCP server (http-only)", c.checkAccountMCPServerCRUD},
+			{"account: relay MCP server (kind=relay, mints id/base_url, mcp-relay auth contract)", c.checkAccountRelayMCPServerCRUD},
 			{"account: change password (round trip)", c.checkAccountPasswordRoundTrip(creds.TestUser, creds.TestUserPassword)},
 		})
 	}
@@ -828,6 +831,10 @@ type toolResult struct {
 	ToolName string `json:"tool_name"`
 	Output   string `json:"output"`
 	Err      string `json:"err"`
+	// Round is the same completion-call number as the thinkingBlock.Round of
+	// the completion that requested this call -- lets a client interleave
+	// thinking and tool-call results in true chronological order.
+	Round int `json:"round"`
 }
 
 // thinkingBlock is one entry of a finished chat job's "thinking" array.

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -e
+if ! id searchengine-local-mcp-agent >/dev/null 2>&1; then
+    adduser --system --no-create-home --group searchengine-local-mcp-agent
+fi
+chown searchengine-local-mcp-agent:searchengine-local-mcp-agent /etc/searchengine/local-mcp-agent.env
+chmod 640 /etc/searchengine/local-mcp-agent.env
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable searchengine-local-mcp-agent.service
+    systemctl start searchengine-local-mcp-agent.service || true
+fi
+echo "searchengine-local-mcp-agent installed. Set LOCAL_MCP_AGENT_SERVER_ID, LOCAL_MCP_AGENT_TOKEN and LOCAL_MCP_AGENT_ALLOWLIST_ROOT in /etc/searchengine/local-mcp-agent.env, grant the searchengine-local-mcp-agent user read/write access to that allowlist directory, then: systemctl restart searchengine-local-mcp-agent"
+exit 0

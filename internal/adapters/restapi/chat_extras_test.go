@@ -96,7 +96,7 @@ func TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch(t *testing.T) {
 		if len(a.Thinking) != 2 || a.Thinking[1] != (domain.ReasoningBlock{Round: 3, Text: "THINK-2"}) {
 			t.Errorf("%s: thinking = %+v", label, a.Thinking)
 		}
-		if len(a.ToolResults) != 1 || a.ToolResults[0] != (domain.ToolResultRecord{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT"}) {
+		if len(a.ToolResults) != 1 || a.ToolResults[0] != (domain.ToolResultRecord{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT", Round: 1}) {
 			t.Errorf("%s: tool results = %+v", label, a.ToolResults)
 		}
 	}
@@ -115,7 +115,7 @@ func TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch(t *testing.T) {
 	assertExtras("stored after patch", f.list(t)[0].History)
 
 	// The wire JSON names: thinking/round/text and tool_results/tool_name/arguments/output.
-	for _, needle := range []string{`"thinking":[{"round":1,"text":"THINK"}`, `"tool_results":[{"tool_name":"web_search","arguments":"{\"query\":\"x\"}","output":"OUT"}]`} {
+	for _, needle := range []string{`"thinking":[{"round":1,"text":"THINK"}`, `"tool_results":[{"tool_name":"web_search","arguments":"{\"query\":\"x\"}","output":"OUT","round":1}]`} {
 		if !strings.Contains(rec.Body.String(), needle) {
 			t.Errorf("response lacks %s: %s", needle, rec.Body.String())
 		}

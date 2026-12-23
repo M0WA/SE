@@ -20,6 +20,7 @@
   const promptEl = document.getElementById('server-prompt');
   const enabledEl = document.getElementById('server-enabled');
   const gatedEl = document.getElementById('server-gated-by-web-search');
+  const requireApprovalEl = document.getElementById('server-require-approval');
   const saveBtn = document.getElementById('server-save-btn');
   const deleteBtn = document.getElementById('server-delete-btn');
   const formStatusEl = document.getElementById('server-form-status');
@@ -73,6 +74,7 @@
     promptEl.value = s.prompt || '';
     enabledEl.checked = s.enabled;
     gatedEl.checked = s.gated_by_web_search;
+    requireApprovalEl.checked = !!s.require_approval;
 
     updateTransportVisibility();
     form.hidden = false;
@@ -90,6 +92,7 @@
       prompt: promptEl.value,
       enabled: enabledEl.checked,
       gated_by_web_search: gatedEl.checked,
+      require_approval: requireApprovalEl.checked,
     };
   }
 

@@ -21,7 +21,11 @@ nginx must split traffic between search-server and admin-server by path:
   `/account_mcp_server.js`, `/account/api/mcp-servers...`), `/vision/api/mode`,
   `/vision/api/generate`, `/vision/api/result`,
   `/vision/api/asset`, `/agents`, `/chat` and its subpaths (`/chat/options`,
-  `/chat/jobs`, `/chat/jobs/{id}`) -> search-server, `http://127.0.0.1:8080`
+  `/chat/jobs`, `/chat/jobs/{id}`, `/chat/jobs/{id}/approve`),
+  `/mcp-relay/{id}` and its subpaths (`/mcp-relay/{id}/next-job`,
+  `/mcp-relay/{id}/jobs/{jobID}/result` -- the standalone host-agent
+  binary's own outbound endpoints, see `cmd/local-mcp-agent`'s own README)
+  -> search-server, `http://127.0.0.1:8080`
   (`/account/api/chats` and its subpaths have their own `location` block
   only to raise `client_max_body_size` to 16 MiB, see "Request body size")
 - `/login`, `/logout`, `/admin` and its subpaths (`/admin.js`,
@@ -70,6 +74,15 @@ phone that dropped the connection mid-turn lost the answer. The job store
 lives in search-server's memory, so there is nothing to share between
 nginx workers. `/chat/jobs/...` is a plain `/chat` prefix, covered by
 `location /` -- no extra `location` block is needed.
+
+`GET /mcp-relay/{id}/next-job` is a long-poll too -- the standalone
+host-agent binary (`cmd/local-mcp-agent`, running on a user's own
+machine, never this deployment) blocks on it for up to ~45s at a time
+(`relayNextJobTimeout`, `internal/adapters/restapi/mcp_relay.go`),
+comfortably inside this same 300s window. `/mcp-relay/{id}` and its
+subpaths are a plain prefix too (not `/admin`/`/login`/`/logout`),
+covered by the same catch-all `location /` -- no extra `location` block
+needed for these either.
 
 ## Request body size
 

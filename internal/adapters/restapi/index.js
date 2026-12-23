@@ -662,20 +662,22 @@
 
   // normalizeToolResults keeps only well-formed tool-result entries from a stored chat's, an
   // imported export's or a job result's "tool_results": an object with a non-empty string
-  // tool_name; arguments/output/err become strings ('' when absent or not a string). Anything
-  // else is dropped rather than rendered.
+  // tool_name; arguments/output/err become strings ('' when absent or not a string). round
+  // defaults to the entry's position (same convention as normalizeThinking's round), covering
+  // data from before this field existed. Anything else is dropped rather than rendered.
   function normalizeToolResults(raw) {
     if (!Array.isArray(raw)) return [];
     const out = [];
-    for (const t of raw) {
-      if (!t || typeof t.tool_name !== 'string' || t.tool_name === '') continue;
+    raw.forEach((t, i) => {
+      if (!t || typeof t.tool_name !== 'string' || t.tool_name === '') return;
       out.push({
         tool_name: t.tool_name,
         arguments: typeof t.arguments === 'string' ? t.arguments : '',
         output: typeof t.output === 'string' ? t.output : '',
         err: typeof t.err === 'string' ? t.err : '',
+        round: Number.isInteger(t.round) && t.round > 0 ? t.round : i + 1,
       });
-    }
+    });
     return out;
   }
 
@@ -717,6 +719,7 @@
       arguments: truncateWithin(r.arguments, EXTRAS_LIMITS.toolFieldBytes),
       output: truncateWithin(r.output, EXTRAS_LIMITS.toolFieldBytes),
       err: truncateWithin(r.err, EXTRAS_LIMITS.toolFieldBytes),
+      round: r.round,
     }));
     thinking = thinking.slice(-EXTRAS_LIMITS.thinkingBlocks);
     results = results.slice(-EXTRAS_LIMITS.toolResults);
@@ -879,24 +882,37 @@
     return nodes;
   }
 
+  // buildInterleavedProgressBlocks merges one turn's thinking blocks and tool-result blocks into
+  // a single list in true chronological order, instead of two separate groups (every thinking
+  // block, then every tool result) -- entry.round/tr.round number the same completion-call
+  // sequence (see domain.ReasoningBlock.Round/domain.ToolCallResult.Round's own doc comments), so
+  // a stable sort by round reproduces the actual order of events: one round's thinking (if any)
+  // always comes before that round's own tool-call results, which come before the next round's.
+  function buildInterleavedProgressBlocks(thinking, toolResults) {
+    const items = thinking.map((entry) => ({ round: entry.round, build: () => buildThinkingBlock(entry, thinking.length) }));
+    for (const tr of toolResults) items.push({ round: tr.round, build: () => buildToolResultBlocks([tr])[0] });
+    items.sort((a, b) => a.round - b.round);
+    return items.map((it) => it.build());
+  }
+
   // renderChatMessage appends one {role, content} turn to #chat-messages. User/assistant are
   // told apart by alignment/tint, not a label. Assistant text is rendered as markdown (escaped
   // first); user text is shown as plain text, since typed markdown isn't meant to be
   // reinterpreted. contextTrimmed (assistant-only) surfaces the backend's context_trimmed flag --
   // since the client resends full history but the backend silently drops the oldest messages to
   // fit budget, without this note a user couldn't tell the answer was generated on a partial
-  // conversation. toolResults (assistant-only) is one closed-by-default <details> per MCP tool
-  // call, keeping raw output/error available without cluttering the answer. thinking
-  // (assistant-only, display-only) is one closed-by-default <details> per model reasoning step,
-  // shown above the answer. emptyAnswer (assistant-only, display-only) replaces the answer bubble
-  // with the empty-answer notice, shown after any thinking/tool-result blocks. Token usage is NOT rendered here -- see renderTokenUsage's
-  // persistent summary instead.
+  // conversation. toolResults/thinking (assistant-only) are interleaved in chronological order
+  // (see buildInterleavedProgressBlocks) above the answer -- below the user's prompt and above
+  // the response, matching the order the turn actually happened in, not grouped by kind.
+  // emptyAnswer (assistant-only, display-only) replaces the answer bubble with the empty-answer
+  // notice, shown after the thinking/tool-result blocks. Token usage is NOT rendered here -- see
+  // renderTokenUsage's persistent summary instead.
   function renderChatMessage(role, content, contextTrimmed, toolResults, thinking, emptyAnswer) {
     const msg = document.createElement('div');
     msg.className = role === 'user' ? 'chat-msg chat-msg-user' : 'chat-msg chat-msg-assistant';
 
-    if (role === 'assistant' && Array.isArray(thinking) && thinking.length > 0) {
-      for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
+    if (role === 'assistant' && ((Array.isArray(thinking) && thinking.length > 0) || (toolResults && toolResults.length > 0))) {
+      for (const node of buildInterleavedProgressBlocks(thinking || [], toolResults || [])) msg.appendChild(node);
     }
 
     const showNotice = role === 'assistant' && emptyAnswer === true;
@@ -916,10 +932,6 @@
       note.className = 'chat-context-note';
       note.textContent = 'Older messages were dropped from context to fit the model’s limit.';
       msg.appendChild(note);
-    }
-
-    if (role === 'assistant' && toolResults && toolResults.length > 0) {
-      for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
     }
 
     if (showNotice) msg.appendChild(buildEmptyAnswerNotice());
@@ -1861,9 +1873,79 @@
     if (tab.id === activeTabId && tab.job) chatStatus.textContent = jobStatusText(tab.job);
   }
 
+  // buildApprovalPrompt builds the inline Approve/Deny control shown while a RequireApproval
+  // tool call is blocked waiting on a human decision (see chatJobRunningBody.pending_approval,
+  // runChatJob's OnApprovalNeeded closure). server_name/tool_name/description are the backend's
+  // own human-readable rendering (buildApprovalDescription) -- this never reformats them itself.
+  // Clicking either button disables both at once (no double-submit), POSTs
+  // /chat/jobs/{id}/approve with {approved}, then wakes the poll loop so the turn's next state
+  // (resumed, or its final answer) shows up immediately rather than waiting for the next
+  // scheduled poll. A network/non-OK response re-enables both buttons with an inline error,
+  // same recovery pattern as stopChatJob.
+  function buildApprovalPrompt(job, pendingApproval) {
+    const box = document.createElement('div');
+    box.className = 'chat-approval-prompt';
+    box.setAttribute('role', 'alert');
+
+    const text = document.createElement('p');
+    text.className = 'chat-approval-text';
+    text.textContent = '"' + pendingApproval.server_name + '" wants to run ' + pendingApproval.description;
+    box.appendChild(text);
+
+    const statusEl = document.createElement('p');
+    statusEl.className = 'chat-approval-status';
+    box.appendChild(statusEl);
+
+    const buttons = document.createElement('div');
+    buttons.className = 'chat-approval-buttons';
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.textContent = 'Approve';
+    const denyBtn = document.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'text-button';
+    denyBtn.textContent = 'Deny';
+    buttons.appendChild(approveBtn);
+    buttons.appendChild(denyBtn);
+    box.appendChild(buttons);
+
+    async function resolve(approved) {
+      approveBtn.disabled = true;
+      denyBtn.disabled = true;
+      statusEl.textContent = approved ? 'Approving…' : 'Denying…';
+      try {
+        const resp = await fetch('/chat/jobs/' + encodeURIComponent(job.id) + '/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved }),
+        });
+        if (!resp.ok) {
+          statusEl.textContent = 'Could not record decision: ' + (await resp.text()).trim();
+          approveBtn.disabled = false;
+          denyBtn.disabled = false;
+          return;
+        }
+        // Optimistically drop it from job.partial so a render before the next poll lands
+        // doesn't show a now-resolved prompt again.
+        if (job.partial) job.partial.pending_approval = null;
+        statusEl.textContent = approved ? 'Approved — resuming…' : 'Denied — resuming…';
+        if (job.wake) job.wake();
+      } catch (err) {
+        statusEl.textContent = 'Could not record decision: could not reach the server.';
+        approveBtn.disabled = false;
+        denyBtn.disabled = false;
+      }
+    }
+    approveBtn.addEventListener('click', () => void resolve(true));
+    denyBtn.addEventListener('click', () => void resolve(false));
+    return box;
+  }
+
   // renderLiveTurnProgress shows a still-running turn's tool results/thinking as they happen,
   // reusing the exact same rendering (buildThinkingBlock/buildToolResultBlocks) a finished message
   // uses -- only touches the DOM for the currently visible tab, same discipline as renderJobStatus.
+  // Also renders the Approve/Deny control (buildApprovalPrompt) whenever job.partial carries a
+  // pending_approval, even if there is no thinking/tool-result progress yet to show alongside it.
   // job.liveEl is created once (on the first call that has anything to show) and reused/cleared on
   // every later call, so repeated ~1.5s polls update the same element instead of piling up new
   // ones. Scrolls into view only on creation, not on every update, so the user's own scroll
@@ -1873,7 +1955,8 @@
     const partial = job.partial;
     const thinking = normalizeThinking(partial?.thinking);
     const toolResults = normalizeToolResults(partial?.tool_results);
-    if (!partial || (thinking.length === 0 && toolResults.length === 0)) return;
+    const pendingApproval = partial?.pending_approval || null;
+    if (!partial || (thinking.length === 0 && toolResults.length === 0 && !pendingApproval)) return;
     const isNew = !job.liveEl;
     if (isNew) {
       job.liveEl = document.createElement('div');
@@ -1881,9 +1964,30 @@
       chatMessages.appendChild(job.liveEl);
     }
     const msg = job.liveEl;
+    // Preserve each progress block's open/closed state (and its own nested raw-output fold, if
+    // any) across a full rebuild -- every poll rebuilds from scratch (buildThinkingBlock/
+    // buildToolResultBlocks are closed by default), and thinking/toolResults only ever grow
+    // during one turn with earlier entries' position and content unchanged, so a block's position
+    // in the merged chronological list (see buildInterleavedProgressBlocks) is a stable key.
+    // :scope > -- direct children only: a tool block's own nested fold carries the same
+    // .chat-hook-result class as every top-level block and would otherwise be double-counted.
+    const openState = [...msg.querySelectorAll(':scope > details')].map((d) => ({
+      open: d.open,
+      nestedOpen: d.querySelector('details')?.open || false,
+    }));
     clear(msg);
-    for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
-    for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
+    const nodes = buildInterleavedProgressBlocks(thinking, toolResults);
+    nodes.forEach((node, i) => {
+      const state = openState[i];
+      if (!state) return;
+      if (state.open) node.open = true;
+      if (state.nestedOpen) {
+        const nested = node.querySelector('details');
+        if (nested) nested.open = true;
+      }
+    });
+    for (const node of nodes) msg.appendChild(node);
+    if (pendingApproval) msg.appendChild(buildApprovalPrompt(job, pendingApproval));
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
 
@@ -1939,7 +2043,7 @@
     const content = typeof data.answer === 'string' ? data.answer : '';
     const message = {
       role: 'assistant', content: content,
-      context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
+      context_trimmed: data.context_trimmed, tool_results: normalizeToolResults(data.tool_results),
       thinking: normalizeThinking(data.thinking),
     };
     // An empty answer (the server flags it with empty_answer; a blank answer alone is treated the
@@ -2025,6 +2129,10 @@
     if (data.status === 'running') {
       renderJobStatus(tab);
       job.partial = { tool_results: data.tool_results, thinking: data.thinking };
+      // Only set when the backend actually has one pending (see
+      // chatJobRunningBody.pending_approval) -- keeps job.partial's shape identical to before
+      // this field existed whenever there is nothing to approve.
+      if (data.pending_approval) job.partial.pending_approval = data.pending_approval;
       renderLiveTurnProgress(tab, job);
       return chatJobConfig.pollMs;
     }
@@ -2225,6 +2333,9 @@
           if (Array.isArray(list)) serverJobs = list;
         }
       } catch (err) {
+        // Deliberately swallowed: serverJobs is already null, and the loop below treats that the
+        // same as an empty list (serverJobs || []) -- a failed /chat/jobs fetch here just means
+        // this resume pass re-attaches nothing this time, not a hard failure worth surfacing.
         serverJobs = null;
       }
       const attached = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));
@@ -2800,7 +2911,7 @@
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
       tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, normalizeToolResults, truncateWithin, boundedExtras, toPersistedHistory, buildThinkingBlock,
-      buildToolResultBlocks, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
+      buildToolResultBlocks, buildApprovalPrompt, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
       renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,
