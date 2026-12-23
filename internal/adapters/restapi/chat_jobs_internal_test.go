@@ -464,6 +464,19 @@ func TestChatJobStore_SetPartial_FinishedJobIsANoOp(t *testing.T) {
 	}
 }
 
+// TestChatJobStore_SetPendingApproval_FinishedJobReturnsNil proves a job
+// that finished (or was cancelled) in the gap between the tool-calling
+// loop checking and this call has nothing left to approve into -- the
+// same still-running guard setPartial/finishLocked already use.
+func TestChatJobStore_SetPendingApproval_FinishedJobReturnsNil(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	s.finish(j, chatJobOutcome{status: chatJobDone, result: &chatResponse{Answer: "done"}})
+	if p := s.setPendingApproval(j, "srv", "tool", "desc"); p != nil {
+		t.Errorf("expected nil for a finished job, got %+v", p)
+	}
+}
+
 // TestChatJobView_Body_RunningWithPartial extends TestChatJobView_Bodies'
 // coverage of chatJobRunningBody: a stored partial's non-empty fields are
 // rendered into the running job's own poll body, and a nil/empty partial

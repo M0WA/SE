@@ -1311,6 +1311,37 @@ button:focus-visible {
   color: var(--ink-muted);
 }
 
+/* .chat-approval-prompt is the inline Approve/Deny control shown inside a still-running turn's
+   live progress (see renderLiveTurnProgress/buildApprovalPrompt in index.js) while a
+   RequireApproval tool call is blocked on a human decision -- deliberately NOT styled as a
+   .chat-hook-result fold (it isn't a result to inspect, it's a decision to make), so it reads as
+   its own distinct, always-open box instead of something collapsed by default like every other
+   tool-progress element here. */
+.chat-approval-prompt {
+  margin-top: 0.5rem;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+  background: var(--accent-soft);
+}
+
+.chat-approval-text {
+  margin: 0 0 0.5rem;
+  font-size: 0.85rem;
+}
+
+.chat-approval-status {
+  margin: 0 0 0.5rem;
+  min-height: 1.1em;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+}
+
+.chat-approval-buttons {
+  display: flex;
+  gap: 0.6rem;
+}
+
 /* .chat-token-usage: a persistent running-total badge next to the Web
    checkbox (see #chat-token-usage in index.html), not per-turn like the
    answer itself -- reuses the .hint/.hint-bubble pattern (see above) so

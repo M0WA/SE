@@ -1141,6 +1141,15 @@ type mcpServerRequest struct {
 	Enabled          bool     `json:"enabled"`
 	Prompt           string   `json:"prompt"`
 	GatedByWebSearch bool     `json:"gated_by_web_search"`
+	// RequireApproval gates every tool call from this server behind an
+	// explicit human decision -- see domain.MCPServer's own doc comment.
+	// false (default) preserves every pre-existing server's behavior
+	// exactly.
+	RequireApproval bool `json:"require_approval"`
+	// Kind is self-service-only (see account_mcp_servers.go's own
+	// validateUserMCPServerRequest) -- always ignored here, an admin-
+	// configured row's Kind is always "".
+	Kind string `json:"kind,omitempty"`
 	// ClearAPIKey mirrors embeddingEndpointRequest.ClearAPIKey exactly --
 	// see that field's doc comment.
 	ClearAPIKey bool `json:"clear_api_key"`
@@ -1159,6 +1168,11 @@ type mcpServerResponse struct {
 	Enabled          bool   `json:"enabled"`
 	Prompt           string `json:"prompt"`
 	GatedByWebSearch bool   `json:"gated_by_web_search"`
+	RequireApproval  bool   `json:"require_approval"`
+	// Kind is always "direct" on an admin-configured row (see
+	// domain.MCPServer.EffectiveKind) -- present for shape symmetry with
+	// the self-service response, never anything but "direct" here.
+	Kind string `json:"kind,omitempty"`
 }
 
 func toMCPServerResponse(s domain.MCPServer) mcpServerResponse {
@@ -1166,6 +1180,7 @@ func toMCPServerResponse(s domain.MCPServer) mcpServerResponse {
 		ID: s.ID, Name: s.Name, Transport: s.Transport, Command: s.Command, Args: s.Args,
 		BaseURL: s.BaseURL, HasAPIKey: s.APIKey != "", Enabled: s.Enabled,
 		Prompt: s.Prompt, GatedByWebSearch: s.GatedByWebSearch,
+		RequireApproval: s.RequireApproval, Kind: s.EffectiveKind(),
 	}
 }
 
@@ -1240,6 +1255,7 @@ func (h *Handler) handleAdminMCPServers(w http.ResponseWriter, r *http.Request) 
 			Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
 			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
 			Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+			RequireApproval: req.RequireApproval,
 		}
 		if err := h.mcpServers.CreateMCPServer(r.Context(), s); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1312,6 +1328,7 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 		ID: id, Name: req.Name, Transport: req.Transport, Command: req.Command, Args: req.Args,
 		BaseURL: req.BaseURL, APIKey: apiKey, Enabled: req.Enabled,
 		Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+		RequireApproval: req.RequireApproval,
 	}
 	err = h.mcpServers.UpdateMCPServer(r.Context(), s)
 	respondOrNotFound(w, err, ports.ErrMCPServerNotFound, msgMCPServerNotFound, toMCPServerResponse(s))

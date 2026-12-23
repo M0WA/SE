@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -502,6 +504,55 @@ func (h *Handler) saveChatHistoryAtJobStart(ctx context.Context, userID, chatID 
 // fresh context: the turn's own may already be cancelled or expired).
 const chatPersistTimeout = 10 * time.Second
 
+// chatApprovalTimeout bounds how long runChatJob's OnApprovalNeeded
+// closure waits for a human decision (POST /chat/jobs/{id}/approve)
+// before auto-denying with a clear "timed out" reason instead of a bare
+// denial. 3 minutes: long enough that someone mid-conversation, glancing
+// back at the tab after being prompted, has a real chance to see and act
+// on it; short enough that a forgotten/ignored prompt doesn't hold one of
+// the caller's limited running-job slots (chatJobsMaxRunningPerUser, 3)
+// for anywhere near chatJobMaxRuntime's own 10-minute ceiling on the whole
+// turn. A var, not a const, so a test can shrink it instead of actually
+// waiting 3 real minutes.
+var chatApprovalTimeout = 3 * time.Minute
+
+// maxApprovalDescriptionChars bounds buildApprovalDescription's rendered
+// text, the same defensive-truncation treatment maxHookOutputCharsForModel
+// gives a tool's own output -- a pathological argument blob must not blow
+// up the job body a poll reads.
+const maxApprovalDescriptionChars = 500
+
+// buildApprovalDescription renders a human-readable one-line summary of a
+// pending tool call for the chat UI's approval prompt: the tool name plus
+// a best-effort "key=value, ..." rendering of argumentsJSON's own
+// top-level fields, so a reviewer sees "run_shell(command=rm -rf /,
+// cwd=/tmp)" rather than a raw, harder-to-skim JSON blob. Falls back to
+// the raw JSON verbatim when it isn't a flat object (nested/array values,
+// or simply not valid JSON) rather than guessing further.
+func buildApprovalDescription(toolName, argumentsJSON string) string {
+	return domain.TruncateWithNote(toolName+"("+summarizeToolArguments(argumentsJSON)+")", maxApprovalDescriptionChars)
+}
+
+func summarizeToolArguments(argumentsJSON string) string {
+	if argumentsJSON == "" {
+		return ""
+	}
+	var args map[string]any
+	if err := json.Unmarshal([]byte(argumentsJSON), &args); err != nil {
+		return argumentsJSON
+	}
+	keys := make([]string, 0, len(args))
+	for k := range args {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%v", k, args[k]))
+	}
+	return strings.Join(parts, ", ")
+}
+
 // runChatJob runs one turn to completion on job.ctx -- detached from the
 // request that created it (CLAUDE.md's fire-and-forget pattern: never
 // r.Context(), which cancels the instant the client disconnects) and bound
@@ -541,6 +592,33 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 			Thinking:    toThinkingBlockResponses(thinking),
 			TokenUsage:  chatTokenUsageResponse(usage),
 		})
+	}
+	// OnApprovalNeeded is only ever actually invoked by ChatService.Chat for
+	// a tool whose owning server has RequireApproval set (see
+	// application.buildToolApprovals) -- every other turn never reaches
+	// this closure at all. It records the pending approval on this job
+	// (visible to a concurrent poll via chatJobRunningBody.PendingApproval)
+	// and blocks until one of three things resolves it: POST
+	// /chat/jobs/{id}/approve delivers a decision (handleChatJobApprove ->
+	// chatJobStore.resolvePendingApproval), chatApprovalTimeout elapses
+	// with no decision (auto-deny, a clear timeout reason rather than a
+	// bare "denied"), or the job's own context ends first (the turn itself
+	// was cancelled or hit chatJobMaxRuntime while still waiting).
+	opts.OnApprovalNeeded = func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
+		p := h.chatJobs.setPendingApproval(job, serverName, toolName, buildApprovalDescription(toolName, argumentsJSON))
+		if p == nil {
+			return false, errors.New("chat job is no longer running")
+		}
+		select {
+		case approved := <-p.decision:
+			return approved, nil
+		case <-time.After(chatApprovalTimeout):
+			h.chatJobs.clearPendingApproval(job)
+			return false, errors.New("timed out waiting for approval")
+		case <-ctx.Done():
+			h.chatJobs.clearPendingApproval(job)
+			return false, ctx.Err()
+		}
 	}
 	result, err := h.chat.Chat(job.ctx, messages, opts)
 	if h.finishInterruptedChatJob(job) {
@@ -637,6 +715,23 @@ type chatJobRunningBody struct {
 	ToolResults    []toolCallResultResponse `json:"tool_results,omitempty"`
 	Thinking       []thinkingBlockResponse  `json:"thinking,omitempty"`
 	TokenUsage     *chatTokenUsageResponse  `json:"token_usage,omitempty"`
+	// PendingApproval is set only while a RequireApproval tool call is
+	// blocked waiting on POST /chat/jobs/{id}/approve -- see
+	// chatJobStore.pendingApproval and runChatJob's OnApprovalNeeded
+	// closure. Omitted (absent) the rest of the time, same convention as
+	// every other optional field here.
+	PendingApproval *pendingApprovalResponse `json:"pending_approval,omitempty"`
+}
+
+// pendingApprovalResponse is the wire shape of one chatJobStore.
+// pendingApproval, naming the owning server/tool and a human-readable
+// rendering of the call (see buildApprovalDescription) -- never the raw
+// arguments JSON directly, so the chat UI never needs its own
+// argument-formatting logic.
+type pendingApprovalResponse struct {
+	ServerName  string `json:"server_name"`
+	ToolName    string `json:"tool_name"`
+	Description string `json:"description"`
 }
 
 // writeNoStoreJSON is writeJSON with Cache-Control: no-store, for job and
@@ -660,6 +755,12 @@ func (v chatJobView) body() any {
 			}
 			usage := v.partial.TokenUsage
 			rb.TokenUsage = &usage
+		}
+		if v.pendingApproval != nil {
+			rb.PendingApproval = &pendingApprovalResponse{
+				ServerName: v.pendingApproval.serverName, ToolName: v.pendingApproval.toolName,
+				Description: v.pendingApproval.description,
+			}
 		}
 		return rb
 	case chatJobDone:
@@ -716,6 +817,51 @@ func (h *Handler) handleChatJobDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeNoStoreJSON(w, http.StatusOK, map[string]string{"job_id": v.id, "status": v.status})
+}
+
+// chatJobApproveRequest is POST /chat/jobs/{id}/approve's body.
+type chatJobApproveRequest struct {
+	Approved bool `json:"approved"`
+}
+
+// msgNoPendingApproval is handleChatJobApprove's 409 body for a job that
+// exists but has nothing awaiting a decision right now (already resolved,
+// timed out, or there never was one this turn).
+const msgNoPendingApproval = "no pending approval for this chat job"
+
+// handleChatJobApprove resolves one of the caller's own running jobs'
+// current pending approval (see chatJobStore.pendingApproval) -- the same
+// ownership check GET /chat/jobs/{id} uses (chatJobOwner), since this is
+// just another action on an already-owned job, not a new resource. 404 for
+// an unknown/foreign/expired id (indistinguishable, same as every other
+// job endpoint); 409 if the job exists but has no pending approval right
+// now, same "nothing to act on" convention handleChatJobDelete's
+// idempotent-on-a-finished-job behavior doesn't need but this genuinely
+// does (unlike cancelling a finished job, approving when there's nothing
+// to approve is a real client error worth surfacing distinctly).
+func (h *Handler) handleChatJobApprove(w http.ResponseWriter, r *http.Request) {
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	req, ok := decodeJSON[chatJobApproveRequest](w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	resolved, found := h.chatJobs.resolvePendingApproval(owner, id, req.Approved)
+	if !found {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, chatJobNotFound, http.StatusNotFound)
+		return
+	}
+	if !resolved {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Error(w, msgNoPendingApproval, http.StatusConflict)
+		return
+	}
+	writeNoStoreJSON(w, http.StatusOK, map[string]any{"job_id": id, "approved": req.Approved})
 }
 
 // chatJobSummary is one GET /chat/jobs entry: no answers.

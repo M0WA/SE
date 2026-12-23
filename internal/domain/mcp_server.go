@@ -44,6 +44,47 @@ type MCPServer struct {
 	// "stdio" transport when true, defense-in-depth against a personal row
 	// reaching local command execution.
 	SelfService bool
+	// RequireApproval gates every tool call owned by this server behind an
+	// explicit human decision before it runs -- see
+	// application.ChatOptions.OnApprovalNeeded and
+	// restapi's POST /chat/jobs/{id}/approve. false (default) preserves
+	// every pre-existing server's behavior exactly: a tool call runs at
+	// once, no gate at all. Admin-settable on MCPServerStore rows,
+	// user-settable on UserMCPServerStore rows -- same opt-in convention
+	// as GatedByWebSearch.
+	RequireApproval bool
+	// Kind distinguishes a UserMCPServerStore row's connection style --
+	// never meaningful on an admin-configured (MCPServerStore) row, always
+	// "" there. "" and MCPServerKindDirect both mean the same thing (every
+	// row before this field existed): BaseURL is whatever the owner typed
+	// in, reached directly, exactly as always -- see EffectiveKind.
+	// MCPServerKindRelay means this row is actually served by this very
+	// instance, at /mcp-relay/{ID} (BaseURL is computed and stored once at
+	// creation, never client-editable again -- see
+	// restapi/account_mcp_servers.go), bridging real tool EXECUTION to a
+	// separate host-agent binary that long-polls this instance over
+	// plain outbound HTTPS (see internal/adapters/restapi/mcp_relay.go).
+	Kind string
+}
+
+// MCPServerKindDirect/MCPServerKindRelay are the two values
+// MCPServer.Kind may hold on a self-service row -- see that field's own
+// doc comment. A fresh row always stores one of these two literally
+// (never ""); EffectiveKind treats a legacy/blank value the same as
+// MCPServerKindDirect so a row predating this field keeps working
+// unchanged.
+const (
+	MCPServerKindDirect = "direct"
+	MCPServerKindRelay  = "relay"
+)
+
+// EffectiveKind returns s.Kind, defaulting a blank value (every row
+// created before Kind existed) to MCPServerKindDirect.
+func (s MCPServer) EffectiveKind() string {
+	if s.Kind == "" {
+		return MCPServerKindDirect
+	}
+	return s.Kind
 }
 
 // MCPTool is one tool discovered from an active MCPServer's tools/list

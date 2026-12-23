@@ -334,3 +334,18 @@ test('candidateBody sends an empty id in "new" mode', async () => {
   const { candidateBody } = require('./admin_mcp_server.js');
   assert.equal(candidateBody().id, '');
 });
+
+test('applyServer sets the require_approval checkbox from the server', async () => {
+  loadFixture('mcp_web', async () => ({ ok: true, json: async () => baseServer({ require_approval: true }) }));
+  await flush();
+  assert.equal(document.getElementById('server-require-approval').checked, true);
+});
+
+test('requestBody sends require_approval from the checkbox', async () => {
+  const { requestBody } = loadFixture('new');
+  await flush();
+  document.getElementById('server-name').value = 'x';
+  assert.equal(requestBody().require_approval, false);
+  document.getElementById('server-require-approval').checked = true;
+  assert.equal(requestBody().require_approval, true);
+});

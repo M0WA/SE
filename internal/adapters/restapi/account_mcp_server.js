@@ -6,15 +6,56 @@
   const statusEl = document.getElementById('server-status');
   const form = document.getElementById('server-form');
   const nameEl = document.getElementById('server-name');
+  const kindRowEl = document.getElementById('server-kind-row');
+  const kindEl = document.getElementById('server-kind');
+  const baseURLRowEl = document.getElementById('server-base-url-row');
   const baseURLEl = document.getElementById('server-base-url');
   const apiKeyEl = document.getElementById('server-api-key');
+  const generateAPIKeyBtn = document.getElementById('server-generate-api-key-btn');
   const clearAPIKeyEl = document.getElementById('server-clear-api-key');
   const promptEl = document.getElementById('server-prompt');
   const enabledEl = document.getElementById('server-enabled');
   const gatedEl = document.getElementById('server-gated-by-web-search');
+  const requireApprovalEl = document.getElementById('server-require-approval');
   const saveBtn = document.getElementById('server-save-btn');
   const deleteBtn = document.getElementById('server-delete-btn');
   const formStatusEl = document.getElementById('server-form-status');
+  const relayCreatedPanelEl = document.getElementById('relay-created-panel');
+  const relayCreatedIdEl = document.getElementById('relay-created-id');
+  const relayCreatedKeyEl = document.getElementById('relay-created-key');
+  const relayCreatedBaseURLEl = document.getElementById('relay-created-base-url');
+  const relayCreatedContinueBtn = document.getElementById('relay-created-continue-btn');
+
+  // serverKind is the authoritative kind for THIS page load: the select's own value while
+  // creating a new server (kind is only ever chosen at creation time), or the existing row's own
+  // kind once loaded -- see account_mcp_servers.go's own doc comment on why Kind/BaseURL are
+  // never editable past creation. requestBody() always resends this, same as transport:'http'.
+  let serverKind = 'direct';
+  // createdRelayID remembers a just-created relay row's id so relay-created-continue-btn can
+  // navigate to its edit page once the operator has copied its credentials.
+  let createdRelayID = null;
+
+  // randomAPIKey mints a bearer token client-side -- a "relay" server's API key is never a
+  // password a person needs to remember, just an opaque secret a local-mcp-agent config pastes
+  // in verbatim, so generating a strong one beats asking the operator to type one.
+  function randomAPIKey() {
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = crypto.getRandomValues(new Uint8Array(32));
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  }
+
+  // updateKindVisibility shows/hides the fields that only make sense for one kind: a "relay" row
+  // has no client-set Base URL (computed server-side, see relayBaseURLFor) and its API key can
+  // never be cleared (msgRelayAPIKeyRequired) -- only replaced.
+  function updateKindVisibility() {
+    const isRelay = serverKind === 'relay';
+    baseURLRowEl.hidden = isRelay && isNew;
+    baseURLEl.readOnly = isRelay && !isNew;
+    generateAPIKeyBtn.hidden = !isRelay;
+    if (isRelay) clearAPIKeyEl.disabled = true;
+  }
 
   // Doesn't load admin.js (see account.js) -- these are small local duplicates of the helpers it needs.
   async function getJSON(url) {
@@ -66,15 +107,31 @@
     deleteBtn.hidden = true;
     enabledEl.checked = true;
     clearAPIKeyEl.disabled = true;
+    serverKind = kindEl.value;
+    updateKindVisibility();
     form.hidden = false;
   } else {
     deleteBtn.hidden = false;
+    kindRowEl.hidden = true;
   }
+
+  kindEl.addEventListener('change', () => {
+    serverKind = kindEl.value;
+    if (serverKind === 'relay' && !apiKeyEl.value) apiKeyEl.value = randomAPIKey();
+    updateKindVisibility();
+  });
+
+  generateAPIKeyBtn.addEventListener('click', () => {
+    apiKeyEl.value = randomAPIKey();
+    apiKeyEl.placeholder = '';
+    clearAPIKeyEl.checked = false;
+  });
 
   function applyServer(s) {
     titleEl.textContent = s.name;
     document.title = 'se. — ' + s.name;
-    metaEl.textContent = 'ID: ' + s.id;
+    serverKind = s.kind || 'direct';
+    metaEl.textContent = 'ID: ' + s.id + ' · kind: ' + serverKind;
 
     nameEl.value = s.name;
     baseURLEl.value = s.base_url || '';
@@ -87,7 +144,9 @@
     promptEl.value = s.prompt || '';
     enabledEl.checked = s.enabled;
     gatedEl.checked = s.gated_by_web_search;
+    requireApprovalEl.checked = !!s.require_approval;
 
+    updateKindVisibility();
     form.hidden = false;
   }
 
@@ -95,12 +154,17 @@
     return {
       name: nameEl.value,
       transport: 'http',
-      base_url: baseURLEl.value,
+      kind: serverKind,
+      // A "relay" row's base_url is computed server-side and must not be sent at all on create
+      // (validateUserMCPServerRequest rejects a non-empty one); on an existing relay row the
+      // field is read-only anyway, so resending its own displayed value is harmless.
+      base_url: serverKind === 'relay' && isNew ? '' : baseURLEl.value,
       api_key: apiKeyEl.value,
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,
       enabled: enabledEl.checked,
       gated_by_web_search: gatedEl.checked,
+      require_approval: requireApprovalEl.checked,
     };
   }
 
@@ -115,13 +179,35 @@
     }
   }
 
+  // showRelayCreatedPanel replaces the form with a one-time display of a just-created relay
+  // row's credentials -- the API key just POSTed (the response never echoes it back, same
+  // redacted convention as has_api_key) plus the server-computed id/base_url, so the operator can
+  // copy all three into their local-mcp-agent config before navigating anywhere else.
+  function showRelayCreatedPanel(created, apiKey) {
+    createdRelayID = created.id;
+    form.hidden = true;
+    relayCreatedIdEl.textContent = created.id;
+    relayCreatedKeyEl.textContent = apiKey;
+    relayCreatedBaseURLEl.textContent = created.base_url;
+    relayCreatedPanelEl.hidden = false;
+  }
+
+  relayCreatedContinueBtn.addEventListener('click', () => {
+    if (createdRelayID) window.location.href = '/account/mcp-servers/' + encodeURIComponent(createdRelayID);
+  });
+
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     setButtonLoading(saveBtn, true, 'Saving…');
     formStatusEl.textContent = '';
     try {
       if (isNew) {
-        const created = await postJSON('/account/api/mcp-servers', requestBody());
+        const body = requestBody();
+        const created = await postJSON('/account/api/mcp-servers', body);
+        if (created.kind === 'relay') {
+          showRelayCreatedPanel(created, body.api_key);
+          return;
+        }
         window.location.href = '/account/mcp-servers/' + encodeURIComponent(created.id);
         return;
       }
@@ -161,5 +247,5 @@
 
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { applyServer, requestBody, load };
+    module.exports = { applyServer, requestBody, load, updateKindVisibility, randomAPIKey, showRelayCreatedPanel };
   }

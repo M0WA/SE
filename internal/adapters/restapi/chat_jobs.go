@@ -92,6 +92,21 @@ type chatJob struct {
 	// the job reaches a terminal state. Left nil until the turn's first
 	// progress callback fires.
 	partial *chatResponse
+	// pendingApproval, when non-nil, is a tool call currently awaiting an
+	// explicit approve/deny decision (see application.ChatOptions.
+	// OnApprovalNeeded and setPendingApproval) -- at most one at a time,
+	// since runToolCalls runs each turn's calls one at a time in order,
+	// never concurrently.
+	pendingApproval *pendingApproval
+}
+
+// pendingApproval is one tool call blocked on a human decision.
+// decision is buffered 1: whichever of a POST /chat/jobs/{id}/approve
+// call or runChatJob's own timeout fires first sends to (or just gives up
+// on) it without the other blocking.
+type pendingApproval struct {
+	serverName, toolName, description string
+	decision                          chan bool
 }
 
 // chatJobView is an immutable snapshot of a chatJob, safe to use without the
@@ -104,13 +119,19 @@ type chatJobView struct {
 	fail               *chatJobFailure
 	// partial mirrors chatJob.partial -- see its own doc comment.
 	partial *chatResponse
-	now     time.Time
+	// pendingApproval mirrors chatJob.pendingApproval -- see its own doc
+	// comment. A snapshot pointer like result/fail/partial: the struct it
+	// points to is never mutated after creation (resolving it replaces
+	// chatJob.pendingApproval with nil instead), so sharing the pointer
+	// with a caller holding no lock is safe.
+	pendingApproval *pendingApproval
+	now             time.Time
 }
 
 func (j *chatJob) view(now time.Time) chatJobView {
 	return chatJobView{
 		id: j.id, chatID: j.chatID, status: j.status, startedAt: j.startedAt, finishedAt: j.finishedAt,
-		result: j.result, fail: j.fail, partial: j.partial, now: now,
+		result: j.result, fail: j.fail, partial: j.partial, pendingApproval: j.pendingApproval, now: now,
 	}
 }
 
@@ -331,6 +352,59 @@ func (s *chatJobStore) setPartial(j *chatJob, partial *chatResponse) {
 	if j.status == chatJobRunning {
 		j.partial = partial
 	}
+}
+
+// setPendingApproval records a new pending approval on j and returns it, or
+// nil if j has already reached a terminal state (same still-running guard
+// as setPartial) -- a job that finished/was cancelled in the gap between
+// the tool-calling loop checking and this call has nothing left to approve
+// into. The caller (runChatJob's OnApprovalNeeded closure) blocks on the
+// returned value's decision channel.
+func (s *chatJobStore) setPendingApproval(j *chatJob, serverName, toolName, description string) *pendingApproval {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j.status != chatJobRunning {
+		return nil
+	}
+	p := &pendingApproval{serverName: serverName, toolName: toolName, description: description, decision: make(chan bool, 1)}
+	j.pendingApproval = p
+	return p
+}
+
+// clearPendingApproval drops j's current pending approval unconditionally
+// -- called by runChatJob once it stops waiting on it for any reason
+// (resolved, timed out, or the turn's own context ended), so a later poll
+// or approve attempt never sees a stale one. A no-op if there is none.
+func (s *chatJobStore) clearPendingApproval(j *chatJob) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j.pendingApproval = nil
+}
+
+// resolvePendingApproval delivers approved to owner's job id's current
+// pending approval and clears it. found is false for an unknown/foreign/
+// expired id (-> 404 at the HTTP layer); resolved is false when the job
+// exists but has no pending approval right now -- already resolved, timed
+// out, or there never was one (-> 409). The non-blocking send tolerates a
+// racing timeout in runChatJob that already stopped listening.
+func (s *chatJobStore) resolvePendingApproval(owner, id string, approved bool) (resolved, found bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.sweepLocked(now)
+	j, ok := s.jobs[id]
+	if !ok || j.owner != owner {
+		return false, false
+	}
+	if j.pendingApproval == nil {
+		return false, true
+	}
+	select {
+	case j.pendingApproval.decision <- approved:
+	default:
+	}
+	j.pendingApproval = nil
+	return true, true
 }
 
 // cancelWasRequested reports whether DELETE cancelled j.

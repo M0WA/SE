@@ -1861,9 +1861,79 @@
     if (tab.id === activeTabId && tab.job) chatStatus.textContent = jobStatusText(tab.job);
   }
 
+  // buildApprovalPrompt builds the inline Approve/Deny control shown while a RequireApproval
+  // tool call is blocked waiting on a human decision (see chatJobRunningBody.pending_approval,
+  // runChatJob's OnApprovalNeeded closure). server_name/tool_name/description are the backend's
+  // own human-readable rendering (buildApprovalDescription) -- this never reformats them itself.
+  // Clicking either button disables both at once (no double-submit), POSTs
+  // /chat/jobs/{id}/approve with {approved}, then wakes the poll loop so the turn's next state
+  // (resumed, or its final answer) shows up immediately rather than waiting for the next
+  // scheduled poll. A network/non-OK response re-enables both buttons with an inline error,
+  // same recovery pattern as stopChatJob.
+  function buildApprovalPrompt(job, pendingApproval) {
+    const box = document.createElement('div');
+    box.className = 'chat-approval-prompt';
+    box.setAttribute('role', 'alert');
+
+    const text = document.createElement('p');
+    text.className = 'chat-approval-text';
+    text.textContent = '"' + pendingApproval.server_name + '" wants to run ' + pendingApproval.description;
+    box.appendChild(text);
+
+    const statusEl = document.createElement('p');
+    statusEl.className = 'chat-approval-status';
+    box.appendChild(statusEl);
+
+    const buttons = document.createElement('div');
+    buttons.className = 'chat-approval-buttons';
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.textContent = 'Approve';
+    const denyBtn = document.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'text-button';
+    denyBtn.textContent = 'Deny';
+    buttons.appendChild(approveBtn);
+    buttons.appendChild(denyBtn);
+    box.appendChild(buttons);
+
+    async function resolve(approved) {
+      approveBtn.disabled = true;
+      denyBtn.disabled = true;
+      statusEl.textContent = approved ? 'Approving…' : 'Denying…';
+      try {
+        const resp = await fetch('/chat/jobs/' + encodeURIComponent(job.id) + '/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved }),
+        });
+        if (!resp.ok) {
+          statusEl.textContent = 'Could not record decision: ' + (await resp.text()).trim();
+          approveBtn.disabled = false;
+          denyBtn.disabled = false;
+          return;
+        }
+        // Optimistically drop it from job.partial so a render before the next poll lands
+        // doesn't show a now-resolved prompt again.
+        if (job.partial) job.partial.pending_approval = null;
+        statusEl.textContent = approved ? 'Approved — resuming…' : 'Denied — resuming…';
+        if (job.wake) job.wake();
+      } catch (err) {
+        statusEl.textContent = 'Could not record decision: could not reach the server.';
+        approveBtn.disabled = false;
+        denyBtn.disabled = false;
+      }
+    }
+    approveBtn.addEventListener('click', () => void resolve(true));
+    denyBtn.addEventListener('click', () => void resolve(false));
+    return box;
+  }
+
   // renderLiveTurnProgress shows a still-running turn's tool results/thinking as they happen,
   // reusing the exact same rendering (buildThinkingBlock/buildToolResultBlocks) a finished message
   // uses -- only touches the DOM for the currently visible tab, same discipline as renderJobStatus.
+  // Also renders the Approve/Deny control (buildApprovalPrompt) whenever job.partial carries a
+  // pending_approval, even if there is no thinking/tool-result progress yet to show alongside it.
   // job.liveEl is created once (on the first call that has anything to show) and reused/cleared on
   // every later call, so repeated ~1.5s polls update the same element instead of piling up new
   // ones. Scrolls into view only on creation, not on every update, so the user's own scroll
@@ -1873,7 +1943,8 @@
     const partial = job.partial;
     const thinking = normalizeThinking(partial?.thinking);
     const toolResults = normalizeToolResults(partial?.tool_results);
-    if (!partial || (thinking.length === 0 && toolResults.length === 0)) return;
+    const pendingApproval = partial?.pending_approval || null;
+    if (!partial || (thinking.length === 0 && toolResults.length === 0 && !pendingApproval)) return;
     const isNew = !job.liveEl;
     if (isNew) {
       job.liveEl = document.createElement('div');
@@ -1884,6 +1955,7 @@
     clear(msg);
     for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
     for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
+    if (pendingApproval) msg.appendChild(buildApprovalPrompt(job, pendingApproval));
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
 
@@ -2025,6 +2097,10 @@
     if (data.status === 'running') {
       renderJobStatus(tab);
       job.partial = { tool_results: data.tool_results, thinking: data.thinking };
+      // Only set when the backend actually has one pending (see
+      // chatJobRunningBody.pending_approval) -- keeps job.partial's shape identical to before
+      // this field existed whenever there is nothing to approve.
+      if (data.pending_approval) job.partial.pending_approval = data.pending_approval;
       renderLiveTurnProgress(tab, job);
       return chatJobConfig.pollMs;
     }
@@ -2800,7 +2876,7 @@
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
       tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, normalizeToolResults, truncateWithin, boundedExtras, toPersistedHistory, buildThinkingBlock,
-      buildToolResultBlocks, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
+      buildToolResultBlocks, buildApprovalPrompt, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
       renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,

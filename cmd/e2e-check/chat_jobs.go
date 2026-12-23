@@ -410,6 +410,40 @@ func (c *client) checkChatJobCancel() error {
 	return nil
 }
 
+// checkChatJobApproveContract proves POST /chat/jobs/{id}/approve's own
+// not-found/nothing-pending contract (handleChatJobApprove): 404 for a
+// job id that was never real, 409 for a real job that exists but has
+// nothing awaiting a decision -- true of any ordinary turn, since none of
+// this deployment's default MCP servers set RequireApproval. The actual
+// "a human approves/denies a real pending tool call" path needs a
+// RequireApproval-gated MCP server actually calling a tool mid-turn,
+// which this check deliberately does not attempt to provision -- see
+// this file's own top comment for what else in the chat-job contract is
+// and isn't covered this way.
+func (c *client) checkChatJobApproveContract() error {
+	status, body, err := c.doJSONRaw(http.MethodPost, pathChatJobs+"/e2e-check-nonexistent-job-id/approve", map[string]any{"approved": true})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("POST %s/{unknown}/approve: expected 404, got %d: %s", pathChatJobs, status, truncate(body, 200))
+	}
+
+	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}, "web_search": false})
+	if err != nil {
+		return err
+	}
+	defer c.cancelChatJob(acc.JobID)
+	status, body, err = c.doJSONRaw(http.MethodPost, pathChatJobs+"/"+acc.JobID+"/approve", map[string]any{"approved": true})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusConflict {
+		return fmt.Errorf("POST %s/%s/approve on a job with nothing pending: expected 409, got %d: %s", pathChatJobs, acc.JobID, status, truncate(body, 200))
+	}
+	return nil
+}
+
 // checkChatJobSurvivesDisconnect proves the turn does not depend on the
 // browser: the job is started over a connection that is closed right after
 // the 202, left unpolled for chatJobDisconnectWait, and must still be

@@ -846,6 +846,16 @@ type UserMCPServerStore interface {
 	// DeleteUserMCPServer returns ErrUserMCPServerNotFound if no server with
 	// (userID, id) exists.
 	DeleteUserMCPServer(ctx context.Context, userID, id string) error
+	// GetUserMCPServerByID looks up a row by ID ALONE, across every owner --
+	// unlike every other method here, never scoped by userID. Used only by
+	// the mcp-relay HTTP endpoints (internal/adapters/restapi/mcp_relay.go),
+	// which are reached by serverID + a bearer token compared against the
+	// row's own APIKey, not a signed-in session -- there is no userID to
+	// scope by at that boundary. A relay-kind row's ID is a random opaque
+	// token (never a name-derived slug, see account_mcp_servers.go), so a
+	// cross-owner collision is not a practical concern. Returns
+	// ErrUserMCPServerNotFound if no row with id exists for any owner.
+	GetUserMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error)
 }
 
 // ErrFileNotFound is returned by FileStore's GetFile and DeleteFile when no

@@ -16,6 +16,7 @@ flowchart LR
     IONOSMon["IONOS Monitoring Service"]
     Docker["Docker daemon<br/>(local, opt-in via docker group)"]
     ModelHub["IONOS AI Model Hub<br/>openai/whisper-large-v3<br/>/v1/audio/transcriptions"]
+    LocalMCPAgent["cmd/local-mcp-agent<br/>operator's own machine<br/>(not this deployment)"]
   end
 
   subgraph Binaries["Binaries"]
@@ -59,8 +60,9 @@ flowchart LR
   DB[("Shared SQL database<br/>SQLite local/CI, Postgres dev")]
 
   Browser --> Nginx
-  Nginx -->|"/, /search, static"| Search
+  Nginx -->|"/, /search, static,<br/>/chat, /mcp-relay"| Search
   Nginx -->|"/admin, /login, /logout"| Admin
+  LocalMCPAgent -.->|"HTTPS, outbound only<br/>long-poll next-job<br/>POST result, bearer api_key"| Nginx
 
   Search --> RestAPI
   Admin --> RestAPI
@@ -108,6 +110,7 @@ flowchart LR
   MCPClient -.->|"spawns as child process"| MCPAudio
   MCPClient -.->|"spawns as child process"| MCPAgent
   MCPClient -.->|"spawns as child process"| MCPIndex
+  MCPClient -.->|"HTTP, bearer api_key<br/>Streamable HTTP, self-service<br/>Kind=relay rows only"| RestAPI
   MCPWeb -->|"web_search tool"| SearXNG
   MCPSandbox --> DockerSandbox
   DockerSandbox -.->|"docker CLI"| Docker

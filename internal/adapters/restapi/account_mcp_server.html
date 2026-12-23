@@ -22,31 +22,47 @@
   <p id="server-meta" class="panel-status"></p>
   <p id="server-status" class="panel-status"></p>
 
+  <div id="relay-created-panel" class="panel-status" hidden>
+    <p><strong>Relay server created.</strong> Copy these into your local-mcp-agent's config now -- the API key is never shown again after you leave this page.</p>
+    <p>Server ID: <code id="relay-created-id"></code></p>
+    <p>API key: <code id="relay-created-key"></code></p>
+    <p>Base URL: <code id="relay-created-base-url"></code></p>
+    <button id="relay-created-continue-btn" type="button">Continue to the server's page</button>
+  </div>
+
   <form id="server-form" class="stacked-form" hidden>
     <div class="form-row">
       <label for="server-name">Name</label>
       <input id="server-name" class="field" type="text" required placeholder="e.g. my notes">
     </div>
-    <div class="form-row">
+    <div class="form-row" id="server-kind-row">
       <div class="label-row">
-        <label for="server-base-url">Base URL</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">A remote MCP server reached over its Streamable HTTP transport, e.g. https://example.com/mcp. Only "http" servers can be configured here -- a locally spawned ("stdio") server, which runs a real command on this site's own server, is admin-only.</span></button>
+        <label for="server-kind">Kind</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"direct" (default) connects to a remote MCP server you provide a Base URL for. "relay" instead mints a server ID and bearer token for a local-mcp-agent you run on your own machine -- it connects outbound to this site, so there is no Base URL to type; one is computed automatically and shown once, right after you save. Cannot be changed after creation.</span></button>
       </div>
+      <select id="server-kind" class="field">
+        <option value="direct">direct</option>
+        <option value="relay">relay</option>
+      </select>
+    </div>
+    <div class="form-row" id="server-base-url-row">
+      <label for="server-base-url">Base URL</label>
       <input id="server-base-url" class="field" type="text" placeholder="https://example.com/mcp">
     </div>
     <div class="form-row">
       <div class="label-row">
         <label for="server-api-key">API key</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Optional. Sent as an "Authorization: Bearer" header on every request to Base URL. Encrypted at rest and never shown again after saving.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">For "direct": optional, sent as an "Authorization: Bearer" header on every request to Base URL. For "relay": required -- this is the bearer token your local-mcp-agent authenticates with, so use "Generate" rather than typing one. Encrypted at rest and never shown again after saving.</span></button>
       </div>
       <input id="server-api-key" class="field" type="password" autocomplete="new-password">
+      <button id="server-generate-api-key-btn" type="button" class="text-button" hidden>Generate</button>
     </div>
     <div class="form-row form-row-check" id="server-clear-api-key-row">
       <label for="server-clear-api-key">
         <input id="server-clear-api-key" type="checkbox">
         Remove the stored API key
       </label>
-      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Leaving API key blank above keeps whatever key is already stored -- check this box instead to actually delete it (e.g. the server no longer requires auth).</span></button>
+      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Leaving API key blank above keeps whatever key is already stored -- check this box instead to actually delete it (e.g. the server no longer requires auth). Not available for a "relay" server, which always needs a key.</span></button>
     </div>
     <div class="form-row">
       <div class="label-row">
@@ -67,6 +83,13 @@
         Gated by web search
       </label>
       <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">When checked, this server (and its Prompt) is only active when the chat's Web toggle is on. When unchecked, this server is active whenever Enabled is checked, regardless of the Web toggle.</span></button>
+    </div>
+    <div class="form-row form-row-check">
+      <label for="server-require-approval">
+        <input id="server-require-approval" type="checkbox">
+        Require approval for every tool call
+      </label>
+      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">When checked, every call to one of this server's tools pauses the chat turn until you approve or deny it right there in the chat (an inline prompt showing the tool name and its arguments) -- useful for a server that can take a real-world action, like "relay" below. Off by default, which preserves today's behavior exactly.</span></button>
     </div>
     <div class="form-row">
       <button id="server-save-btn" type="submit">Save</button>

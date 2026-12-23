@@ -18,6 +18,7 @@ also served as a site at https://m0wa.github.io/SE/.
 | `cmd/crawl` | Internal only. Runs crawls, tracks job state. |
 | `cmd/mcp-{web,datetime,sandbox,files,vision,audio,agent,index}` | First-party MCP tool servers, spawned on demand as `stdio` subprocesses. |
 | `cmd/gpu-control` | Internal only, installs on the dedicated GPU host, never alongside the others. Root-privileged; switches the shared GPU between chat and Vision (image/video generation). Packaged separately -- see [packaging/gpu-control/](packaging/gpu-control/README.md). |
+| `cmd/local-mcp-agent` | Not part of this deployment -- installs on an operator's **own** machine. A dumb, purely outbound HTTPS client that long-polls a self-service "relay" MCP server for jobs (shell/file tool calls) and posts back their results, gated entirely by the backend's own `RequireApproval` approval flow. Packaged separately -- see [packaging/local-mcp-agent/](packaging/local-mcp-agent/README.md). |
 
 ## Packaging
 
@@ -25,6 +26,7 @@ also served as a site at https://m0wa.github.io/SE/.
 |---|---|
 | [packaging/docker/](packaging/docker/README.md) | `docker compose up` -- an alternative to the `.deb` install below, same three binaries + Postgres in containers. Image published to `ghcr.io/m0wa/se` on every release. |
 | [packaging/gpu-control/](packaging/gpu-control/README.md) | `cmd/gpu-control`'s own systemd unit/env file, packaged as a separate `.deb` for the dedicated GPU host. |
+| [packaging/local-mcp-agent/](packaging/local-mcp-agent/README.md) | `cmd/local-mcp-agent`'s own systemd unit/env file, packaged as a separate `.deb` for an operator's own machine. |
 | [packaging/nginx/](packaging/nginx/README.md) | Routes the binaries behind one public domain + TLS. |
 | [packaging/prometheus/](packaging/prometheus/README.md) | Host/nginx/Postgres metrics → IONOS monitoring. |
 | [packaging/prometheus-gpu/](packaging/prometheus-gpu/README.md) | Same, for the GPU inference host. |

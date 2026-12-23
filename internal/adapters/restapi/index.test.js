@@ -4715,3 +4715,136 @@ test('pollChatJobOnce removes the live element when the job ends in error, not j
   assert.equal(job.liveEl, null);
   assert.equal(document.getElementById('chat-messages').children.length, 0);
 });
+
+// --- buildApprovalPrompt / renderLiveTurnProgress: the Approve/Deny control for a RequireApproval
+// tool call (see chatJobRunningBody.pending_approval) -------------------------------------------
+
+test('renderLiveTurnProgress renders the approval prompt even with no thinking/tool-result progress yet', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({
+    id: 'job1',
+    partial: { thinking: [], tool_results: [], pending_approval: { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' } },
+  });
+  renderLiveTurnProgress(activeTab(), job);
+  const prompt = job.liveEl.querySelector('.chat-approval-prompt');
+  assert.ok(prompt);
+  assert.match(prompt.querySelector('.chat-approval-text').textContent, /laptop/);
+  assert.match(prompt.querySelector('.chat-approval-text').textContent, /run_shell\(command=ls\)/);
+  const buttons = prompt.querySelectorAll('button');
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].textContent, 'Approve');
+  assert.equal(buttons[1].textContent, 'Deny');
+});
+
+test('buildApprovalPrompt Approve click POSTs {approved:true}, disables buttons, and wakes the job', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({ job_id: 'job1', approved: true }), text: async () => '' };
+  };
+  let woke = false;
+  const job = { id: 'job1', partial: { pending_approval: { server_name: 's', tool_name: 't', description: 'd' } }, wake: () => { woke = true; } };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn, denyBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  // The POST itself is async -- let the microtask queue drain before asserting its effects.
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/chat/jobs/job1/approve');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: true });
+  assert.equal(approveBtn.disabled, true);
+  assert.equal(denyBtn.disabled, true);
+  assert.equal(job.partial.pending_approval, null);
+  assert.ok(woke);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Approved/);
+});
+
+test('buildApprovalPrompt Deny click POSTs {approved:false}', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+  };
+  const job = { id: 'job2', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [, denyBtn] = box.querySelectorAll('button');
+  denyBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: false });
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Denied/);
+});
+
+test('buildApprovalPrompt re-enables both buttons and shows an error when the approve POST fails', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  global.fetch = async () => ({ ok: false, status: 409, text: async () => 'no pending approval for this chat job' });
+  const job = { id: 'job3', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn, denyBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(approveBtn.disabled, false);
+  assert.equal(denyBtn.disabled, false);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /Could not record decision/);
+});
+
+test('buildApprovalPrompt re-enables both buttons and shows an error on a network failure', async () => {
+  const { buildApprovalPrompt } = loadFixture();
+  global.fetch = async () => { throw new Error('network down'); };
+  const job = { id: 'job4', partial: {}, wake: null };
+  const box = buildApprovalPrompt(job, { server_name: 's', tool_name: 't', description: 'd' });
+  const [approveBtn] = box.querySelectorAll('button');
+  approveBtn.dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(approveBtn.disabled, false);
+  assert.match(box.querySelector('.chat-approval-status').textContent, /could not reach the server/);
+});
+
+test('pollChatJobOnce surfaces pending_approval into job.partial and renders it live', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [], tool_results: [],
+        pending_approval: { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' },
+      }) }
+      : undefined),
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.deepEqual(job.partial.pending_approval, { server_name: 'laptop', tool_name: 'run_shell', description: 'run_shell(command=ls)' });
+  const liveEl = document.getElementById('chat-messages').children[0];
+  assert.ok(liveEl.querySelector('.chat-approval-prompt'));
+});
+
+test('pollChatJobOnce leaves job.partial exactly as before when there is no pending_approval', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => (job.polls === 1
+      ? { ok: true, status: 200, json: async () => ({
+        job_id: id, status: 'running', started_at: new Date().toISOString(),
+        thinking: [{ round: 1, text: 'x' }], tool_results: [],
+      }) }
+      : undefined),
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+  await pollChatJobOnce(activeTab(), job);
+  assert.deepEqual(job.partial, { tool_results: [], thinking: [{ round: 1, text: 'x' }] });
+});

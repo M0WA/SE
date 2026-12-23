@@ -189,6 +189,12 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if err := r.migrateEmbeddingEndpointColumns(ctx); err != nil {
 		return err
 	}
+	if err := r.migrateMCPServerColumns(ctx); err != nil {
+		return err
+	}
+	if err := r.migrateUserMCPServerColumns(ctx); err != nil {
+		return err
+	}
 	if err := r.migrateChatEndpointColumns(ctx); err != nil {
 		return err
 	}
@@ -334,6 +340,33 @@ func (r *Repository) migrateScheduledCrawlColumns(ctx context.Context) error {
 // (domain.EmbeddingHTTPEndpoint.ChunkSizeTokens/TokenizeURL) to a table
 // predating them, defaulting to "disabled" (0 / "") to match a
 // pre-existing endpoint's previous unchunked behavior.
+// migrateMCPServerColumns adds require_approval (see domain.MCPServer's own
+// doc comment) to an mcp_servers table predating it -- false preserves a
+// pre-existing server's old behavior exactly (no approval gate).
+func (r *Repository) migrateMCPServerColumns(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "mcp_servers")
+	if err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "mcp_servers", existing, "require_approval", "require_approval BOOLEAN NOT NULL DEFAULT false")
+}
+
+// migrateUserMCPServerColumns adds require_approval and kind to a
+// user_mcp_servers table predating them. kind defaults to
+// domain.MCPServerKindDirect: every row created before Kind existed was,
+// by definition, what that value now means (an owner-typed BaseURL,
+// reached directly) -- see domain.MCPServer.EffectiveKind.
+func (r *Repository) migrateUserMCPServerColumns(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "user_mcp_servers")
+	if err != nil {
+		return err
+	}
+	if err := r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "require_approval", "require_approval BOOLEAN NOT NULL DEFAULT false"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "kind", "kind TEXT NOT NULL DEFAULT 'direct'")
+}
+
 func (r *Repository) migrateEmbeddingEndpointColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "embedding_http_endpoints")
 	if err != nil {
@@ -3561,7 +3594,7 @@ func scanGPUModeSettings(row scanner) (domain.GPUModeSettings, error) {
 	return v, nil
 }
 
-const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, gated_by_web_search"
+const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, gated_by_web_search, require_approval"
 
 // ListMCPServers lists every configured server, ordered by name for a
 // stable, human-friendly admin table order (mirrors the old chat_hooks
@@ -3591,8 +3624,8 @@ func (r *Repository) CreateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch); err != nil {
+	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.RequireApproval); err != nil {
 		return fmt.Errorf("creating mcp server: %w", err)
 	}
 	return nil
@@ -3606,8 +3639,8 @@ func (r *Repository) UpdateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ? WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.ID)
+	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ?, require_approval = ? WHERE id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.RequireApproval, s.ID)
 	if err != nil {
 		return fmt.Errorf("updating mcp server (%s): %w", s.ID, err)
 	}
@@ -3627,7 +3660,7 @@ func (r *Repository) DeleteMCPServer(ctx context.Context, id string) error {
 func scanMCPServer(row scanner) (domain.MCPServer, error) {
 	var s domain.MCPServer
 	var args string
-	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.GatedByWebSearch); err != nil {
+	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.GatedByWebSearch, &s.RequireApproval); err != nil {
 		return domain.MCPServer{}, err
 	}
 	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
@@ -3636,7 +3669,21 @@ func scanMCPServer(row scanner) (domain.MCPServer, error) {
 	return s, nil
 }
 
-const userMCPServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, gated_by_web_search"
+const userMCPServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, gated_by_web_search, require_approval, kind"
+
+// scanUserMCPServer is scanMCPServer's self-service sibling: the same
+// shared columns plus kind, the one column only user_mcp_servers has.
+func scanUserMCPServer(row scanner) (domain.MCPServer, error) {
+	var s domain.MCPServer
+	var args string
+	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.GatedByWebSearch, &s.RequireApproval, &s.Kind); err != nil {
+		return domain.MCPServer{}, err
+	}
+	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
+		return domain.MCPServer{}, fmt.Errorf("decoding args: %w", err)
+	}
+	return s, nil
+}
 
 // ListUserMCPServers lists userID's own configured servers, ordered by name
 // -- same convention as ListMCPServers.
@@ -3650,7 +3697,7 @@ func (r *Repository) ListUserMCPServers(ctx context.Context, userID string) ([]d
 
 	var out []domain.MCPServer
 	for rows.Next() {
-		s, err := scanMCPServer(rows)
+		s, err := scanUserMCPServer(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scanning user mcp server: %w", err)
 		}
@@ -3665,8 +3712,8 @@ func (r *Repository) CreateUserMCPServer(ctx context.Context, userID string, s d
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := `INSERT INTO user_mcp_servers (user_id, ` + userMCPServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, insertSQL, userID, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch); err != nil {
+	insertSQL := `INSERT INTO user_mcp_servers (user_id, ` + userMCPServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, insertSQL, userID, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.RequireApproval, s.EffectiveKind()); err != nil {
 		return fmt.Errorf("creating user mcp server: %w", err)
 	}
 	return nil
@@ -3675,14 +3722,17 @@ func (r *Repository) CreateUserMCPServer(ctx context.Context, userID string, s d
 // UpdateUserMCPServer replaces s's editable fields for the server (userID,
 // s.ID), returning ports.ErrUserMCPServerNotFound if no such row exists --
 // scoping every write by user_id, not just id, is what keeps one user from
-// ever editing another's row even if they somehow guessed its ID.
+// ever editing another's row even if they somehow guessed its ID. kind is
+// intentionally included here even though restapi never lets a client
+// change it post-creation (see handleAccountUpdateMCPServer) -- s.Kind is
+// always the existing row's own value by the time it reaches here.
 func (r *Repository) UpdateUserMCPServer(ctx context.Context, userID string, s domain.MCPServer) error {
 	args, err := json.Marshal(s.Args)
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := `UPDATE user_mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ? WHERE user_id = ? AND id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, userID, s.ID)
+	updateSQL := `UPDATE user_mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, gated_by_web_search = ?, require_approval = ?, kind = ? WHERE user_id = ? AND id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.GatedByWebSearch, s.RequireApproval, s.EffectiveKind(), userID, s.ID)
 	if err != nil {
 		return fmt.Errorf("updating user mcp server (%s): %w", s.ID, err)
 	}
@@ -3698,6 +3748,22 @@ func (r *Repository) DeleteUserMCPServer(ctx context.Context, userID, id string)
 		return fmt.Errorf("deleting user mcp server (%s): %w", id, err)
 	}
 	return requireRowsAffected(res, id, ports.ErrUserMCPServerNotFound)
+}
+
+// GetUserMCPServerByID looks up a self-service server by ID alone, across
+// every owner -- see ports.UserMCPServerStore.GetUserMCPServerByID's own
+// doc comment for why (the mcp-relay HTTP endpoints have no userID to
+// scope by).
+func (r *Repository) GetUserMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	query := `SELECT ` + userMCPServerColumns + ` FROM user_mcp_servers WHERE id = ?`
+	s, err := scanUserMCPServer(r.db.QueryRowContext(ctx, query, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.MCPServer{}, ports.ErrUserMCPServerNotFound
+		}
+		return domain.MCPServer{}, fmt.Errorf("querying user mcp server (%s): %w", id, err)
+	}
+	return s, nil
 }
 
 const agentColumns = "id, name, description, system_prompt, mcp_server_ids, enabled"
