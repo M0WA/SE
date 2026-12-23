@@ -495,6 +495,15 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	approvals := buildToolApprovals(discoveredTools, activeServers)
 	for round := 0; round < maxHookFollowUpRounds && len(assistantMsg.ToolCalls) > 0; round++ {
 		roundResults := runToolCalls(ctx, session, assistantMsg.ToolCalls, approvals, opts.OnApprovalNeeded)
+		// recorder.calls is already the completion-call number of the
+		// completion that just requested these calls (completeDetectingLeaked
+		// ToolCalls above already ran it) -- the same number its own
+		// ReasoningBlock.Round would carry, if it produced one. Stamping it
+		// here, not inside runToolCalls, keeps that function free of any
+		// reasoningRecorder dependency.
+		for i := range roundResults {
+			roundResults[i].Round = recorder.calls
+		}
 		toolResults = append(toolResults, roundResults...)
 		// A tool result is visible the instant it's produced, before the
 		// next completion call (which can itself take a while) even starts.

@@ -4517,6 +4517,14 @@ components:
         arguments: { type: string, description: "The model-supplied arguments, exactly as it emitted them -- a raw JSON object string (MCP tools can take multiple structured arguments, unlike the old single-value chat-hook convention). Omitted if empty." }
         output: { type: string, description: "The tool's raw result content, as text, capped in size. Empty when err is set." }
         err: { type: string, description: "Non-empty if the tool call failed or timed out, or couldn't be resolved (unknown tool, no reachable server); output is empty then." }
+        round:
+          type: integer
+          minimum: 1
+          description: >-
+            The same 1-based completion-call number as the ChatThinkingBlock.round
+            of the completion that requested this call, so a client can
+            interleave thinking and tool-call results in true chronological
+            order instead of as two separate groups.
 
     ChatSampling:
       type: object

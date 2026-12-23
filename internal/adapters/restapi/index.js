@@ -662,20 +662,22 @@
 
   // normalizeToolResults keeps only well-formed tool-result entries from a stored chat's, an
   // imported export's or a job result's "tool_results": an object with a non-empty string
-  // tool_name; arguments/output/err become strings ('' when absent or not a string). Anything
-  // else is dropped rather than rendered.
+  // tool_name; arguments/output/err become strings ('' when absent or not a string). round
+  // defaults to the entry's position (same convention as normalizeThinking's round), covering
+  // data from before this field existed. Anything else is dropped rather than rendered.
   function normalizeToolResults(raw) {
     if (!Array.isArray(raw)) return [];
     const out = [];
-    for (const t of raw) {
-      if (!t || typeof t.tool_name !== 'string' || t.tool_name === '') continue;
+    raw.forEach((t, i) => {
+      if (!t || typeof t.tool_name !== 'string' || t.tool_name === '') return;
       out.push({
         tool_name: t.tool_name,
         arguments: typeof t.arguments === 'string' ? t.arguments : '',
         output: typeof t.output === 'string' ? t.output : '',
         err: typeof t.err === 'string' ? t.err : '',
+        round: Number.isInteger(t.round) && t.round > 0 ? t.round : i + 1,
       });
-    }
+    });
     return out;
   }
 
@@ -717,6 +719,7 @@
       arguments: truncateWithin(r.arguments, EXTRAS_LIMITS.toolFieldBytes),
       output: truncateWithin(r.output, EXTRAS_LIMITS.toolFieldBytes),
       err: truncateWithin(r.err, EXTRAS_LIMITS.toolFieldBytes),
+      round: r.round,
     }));
     thinking = thinking.slice(-EXTRAS_LIMITS.thinkingBlocks);
     results = results.slice(-EXTRAS_LIMITS.toolResults);
@@ -879,24 +882,37 @@
     return nodes;
   }
 
+  // buildInterleavedProgressBlocks merges one turn's thinking blocks and tool-result blocks into
+  // a single list in true chronological order, instead of two separate groups (every thinking
+  // block, then every tool result) -- entry.round/tr.round number the same completion-call
+  // sequence (see domain.ReasoningBlock.Round/domain.ToolCallResult.Round's own doc comments), so
+  // a stable sort by round reproduces the actual order of events: one round's thinking (if any)
+  // always comes before that round's own tool-call results, which come before the next round's.
+  function buildInterleavedProgressBlocks(thinking, toolResults) {
+    const items = thinking.map((entry) => ({ round: entry.round, build: () => buildThinkingBlock(entry, thinking.length) }));
+    for (const tr of toolResults) items.push({ round: tr.round, build: () => buildToolResultBlocks([tr])[0] });
+    items.sort((a, b) => a.round - b.round);
+    return items.map((it) => it.build());
+  }
+
   // renderChatMessage appends one {role, content} turn to #chat-messages. User/assistant are
   // told apart by alignment/tint, not a label. Assistant text is rendered as markdown (escaped
   // first); user text is shown as plain text, since typed markdown isn't meant to be
   // reinterpreted. contextTrimmed (assistant-only) surfaces the backend's context_trimmed flag --
   // since the client resends full history but the backend silently drops the oldest messages to
   // fit budget, without this note a user couldn't tell the answer was generated on a partial
-  // conversation. toolResults (assistant-only) is one closed-by-default <details> per MCP tool
-  // call, keeping raw output/error available without cluttering the answer. thinking
-  // (assistant-only, display-only) is one closed-by-default <details> per model reasoning step,
-  // shown above the answer. emptyAnswer (assistant-only, display-only) replaces the answer bubble
-  // with the empty-answer notice, shown after any thinking/tool-result blocks. Token usage is NOT rendered here -- see renderTokenUsage's
-  // persistent summary instead.
+  // conversation. toolResults/thinking (assistant-only) are interleaved in chronological order
+  // (see buildInterleavedProgressBlocks) above the answer -- below the user's prompt and above
+  // the response, matching the order the turn actually happened in, not grouped by kind.
+  // emptyAnswer (assistant-only, display-only) replaces the answer bubble with the empty-answer
+  // notice, shown after the thinking/tool-result blocks. Token usage is NOT rendered here -- see
+  // renderTokenUsage's persistent summary instead.
   function renderChatMessage(role, content, contextTrimmed, toolResults, thinking, emptyAnswer) {
     const msg = document.createElement('div');
     msg.className = role === 'user' ? 'chat-msg chat-msg-user' : 'chat-msg chat-msg-assistant';
 
-    if (role === 'assistant' && Array.isArray(thinking) && thinking.length > 0) {
-      for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
+    if (role === 'assistant' && ((Array.isArray(thinking) && thinking.length > 0) || (toolResults && toolResults.length > 0))) {
+      for (const node of buildInterleavedProgressBlocks(thinking || [], toolResults || [])) msg.appendChild(node);
     }
 
     const showNotice = role === 'assistant' && emptyAnswer === true;
@@ -916,10 +932,6 @@
       note.className = 'chat-context-note';
       note.textContent = 'Older messages were dropped from context to fit the model’s limit.';
       msg.appendChild(note);
-    }
-
-    if (role === 'assistant' && toolResults && toolResults.length > 0) {
-      for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
     }
 
     if (showNotice) msg.appendChild(buildEmptyAnswerNotice());
@@ -1952,9 +1964,29 @@
       chatMessages.appendChild(job.liveEl);
     }
     const msg = job.liveEl;
+    // Preserve each progress block's open/closed state (and its own nested raw-output fold, if
+    // any) across a full rebuild -- every poll rebuilds from scratch (buildThinkingBlock/
+    // buildToolResultBlocks are closed by default), and thinking/toolResults only ever grow
+    // during one turn with earlier entries' position and content unchanged, so a block's position
+    // in the merged chronological list (see buildInterleavedProgressBlocks) is a stable key.
+    // :scope > -- direct children only: a tool block's own nested fold carries the same
+    // .chat-hook-result class as every top-level block and would otherwise be double-counted.
+    const openState = [...msg.querySelectorAll(':scope > details')].map((d) => ({
+      open: d.open,
+      nestedOpen: d.querySelector('details')?.open || false,
+    }));
     clear(msg);
-    for (const entry of thinking) msg.appendChild(buildThinkingBlock(entry, thinking.length));
-    for (const node of buildToolResultBlocks(toolResults)) msg.appendChild(node);
+    const nodes = buildInterleavedProgressBlocks(thinking, toolResults);
+    nodes.forEach((node, i) => {
+      const state = openState[i];
+      if (!state) return;
+      if (state.open) node.open = true;
+      if (state.nestedOpen) {
+        const nested = node.querySelector('details');
+        if (nested) nested.open = true;
+      }
+    });
+    for (const node of nodes) msg.appendChild(node);
     if (pendingApproval) msg.appendChild(buildApprovalPrompt(job, pendingApproval));
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
@@ -2011,7 +2043,7 @@
     const content = typeof data.answer === 'string' ? data.answer : '';
     const message = {
       role: 'assistant', content: content,
-      context_trimmed: data.context_trimmed, tool_results: data.tool_results || [],
+      context_trimmed: data.context_trimmed, tool_results: normalizeToolResults(data.tool_results),
       thinking: normalizeThinking(data.thinking),
     };
     // An empty answer (the server flags it with empty_answer; a blank answer alone is treated the

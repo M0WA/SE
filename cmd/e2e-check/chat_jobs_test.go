@@ -1041,7 +1041,7 @@ func TestChatOnce_EmptyAnswerFlag(t *testing.T) {
 }
 
 func TestCheckChatExtrasPersistAcrossReload(t *testing.T) {
-	tools := []map[string]any{{"tool_name": "get_datetime", "output": "2026"}}
+	tools := []map[string]any{{"tool_name": "get_datetime", "output": "2026", "round": 1}}
 	thinking := []map[string]any{{"round": 1, "text": "hmm"}, {"round": 2, "text": "ok"}}
 	run := func(f *jobFake) error { return newJobClient(t, f).checkChatExtrasPersistAcrossReload() }
 	t.Run("passes with tool results and thinking", func(t *testing.T) {
@@ -1076,7 +1076,7 @@ func TestCheckChatExtrasPersistAcrossReload(t *testing.T) {
 		}
 	})
 	t.Run("missing thinking blocks fail", func(t *testing.T) {
-		err := checkSavedExtras(map[string]any{"tool_results": []any{map[string]any{"tool_name": "get_datetime"}}}, []toolResult{{ToolName: "get_datetime"}}, []thinkingBlock{{Round: 1, Text: "x"}})
+		err := checkSavedExtras(map[string]any{"tool_results": []any{map[string]any{"tool_name": "get_datetime", "round": float64(1)}}}, []toolResult{{ToolName: "get_datetime", Round: 1}}, []thinkingBlock{{Round: 1, Text: "x"}})
 		if err == nil || !strings.Contains(err.Error(), "thinking blocks") {
 			t.Fatalf("err = %v", err)
 		}
@@ -1133,7 +1133,7 @@ func TestCheckSavedExtras(t *testing.T) {
 	stored := func(names ...string) map[string]any {
 		var tr []any
 		for _, n := range names {
-			tr = append(tr, map[string]any{"tool_name": n})
+			tr = append(tr, map[string]any{"tool_name": n, "round": float64(1)})
 		}
 		return map[string]any{"tool_results": tr}
 	}
