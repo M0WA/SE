@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -434,11 +435,6 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 		hostDone <- nil
 	}()
 
-	// Give the simulated host-agent's long-poll a moment to actually start
-	// blocking before the client below issues its tools/call -- otherwise
-	// EnqueueJob would (correctly) fail fast with "no agent connected".
-	time.Sleep(50 * time.Millisecond)
-
 	mcpClient := gosdkmcp.NewClient(&gosdkmcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	httpClient := &http.Client{Transport: bearerRoundTripper{apiKey: "sk-relay-secret", base: http.DefaultTransport}}
 	transport := &gosdkmcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp-relay/srv1", HTTPClient: httpClient}
@@ -470,11 +466,30 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 		"write_file": {"path": "/tmp/x", "content": "hi"},
 	}
 	for toolName, wantOutput := range outputs {
-		result, err := mcpClient0CallTool(session, toolName, callsArgs[toolName])
+		// Only the very first call races the simulated host-agent's goroutine actually reaching
+		// its blocking GET .../next-job (real network + handler scheduling latency, not just this
+		// goroutine's own dispatch) -- EnqueueJob fails fast with "no agent connected" if it loses
+		// that race, exactly as it would in production for an agent that hasn't polled yet. Retry
+		// briefly instead of guessing a fixed sleep: deterministic and fast on an idle machine,
+		// tolerant of a loaded CI runner, and still a real failure if no agent ever shows up.
+		var result *gosdkmcp.CallToolResult
+		var err error
+		var text string
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			result, err = mcpClient0CallTool(session, toolName, callsArgs[toolName])
+			if err != nil {
+				break
+			}
+			text = flattenMCPContent(result.Content)
+			if !result.IsError || !strings.Contains(text, "no agent is currently connected") || time.Now().After(deadline) {
+				break
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
 		if err != nil {
 			t.Fatalf("CallTool(%s): %v", toolName, err)
 		}
-		text := flattenMCPContent(result.Content)
 		if result.IsError || text != wantOutput {
 			t.Errorf("%s: unexpected tool result: isError=%v text=%q", toolName, result.IsError, text)
 		}
