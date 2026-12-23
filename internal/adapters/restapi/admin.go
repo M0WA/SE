@@ -1132,15 +1132,19 @@ func (h *Handler) handleAdminDeleteEmbeddingEndpoint(w http.ResponseWriter, r *h
 }
 
 type mcpServerRequest struct {
-	Name             string   `json:"name"`
-	Transport        string   `json:"transport"`
-	Command          string   `json:"command"`
-	Args             []string `json:"args"`
-	BaseURL          string   `json:"base_url"`
-	APIKey           string   `json:"api_key"`
-	Enabled          bool     `json:"enabled"`
-	Prompt           string   `json:"prompt"`
-	GatedByWebSearch bool     `json:"gated_by_web_search"`
+	Name      string   `json:"name"`
+	Transport string   `json:"transport"`
+	Command   string   `json:"command"`
+	Args      []string `json:"args"`
+	BaseURL   string   `json:"base_url"`
+	APIKey    string   `json:"api_key"`
+	Enabled   bool     `json:"enabled"`
+	Prompt    string   `json:"prompt"`
+	WebGated  bool     `json:"web_gated"`
+	// NetworkGated -- see domain.MCPServer's own doc comment.
+	// Only meaningful for "stdio" (ignored for "http", nothing to append
+	// Args to).
+	NetworkGated bool `json:"network_gated"`
 	// RequireApproval gates every tool call from this server behind an
 	// explicit human decision -- see domain.MCPServer's own doc comment.
 	// false (default) preserves every pre-existing server's behavior
@@ -1164,11 +1168,12 @@ type mcpServerResponse struct {
 	BaseURL   string   `json:"base_url"`
 	// HasAPIKey reports only whether a key is set, never its value -- same
 	// redacted-summary treatment embeddingEndpointResponse gives.
-	HasAPIKey        bool   `json:"has_api_key"`
-	Enabled          bool   `json:"enabled"`
-	Prompt           string `json:"prompt"`
-	GatedByWebSearch bool   `json:"gated_by_web_search"`
-	RequireApproval  bool   `json:"require_approval"`
+	HasAPIKey       bool   `json:"has_api_key"`
+	Enabled         bool   `json:"enabled"`
+	Prompt          string `json:"prompt"`
+	WebGated        bool   `json:"web_gated"`
+	NetworkGated    bool   `json:"network_gated"`
+	RequireApproval bool   `json:"require_approval"`
 	// Kind is always "direct" on an admin-configured row (see
 	// domain.MCPServer.EffectiveKind) -- present for shape symmetry with
 	// the self-service response, never anything but "direct" here.
@@ -1179,7 +1184,8 @@ func toMCPServerResponse(s domain.MCPServer) mcpServerResponse {
 	return mcpServerResponse{
 		ID: s.ID, Name: s.Name, Transport: s.Transport, Command: s.Command, Args: s.Args,
 		BaseURL: s.BaseURL, HasAPIKey: s.APIKey != "", Enabled: s.Enabled,
-		Prompt: s.Prompt, GatedByWebSearch: s.GatedByWebSearch,
+		Prompt: s.Prompt, WebGated: s.WebGated,
+		NetworkGated:    s.NetworkGated,
 		RequireApproval: s.RequireApproval, Kind: s.EffectiveKind(),
 	}
 }
@@ -1254,7 +1260,8 @@ func (h *Handler) handleAdminMCPServers(w http.ResponseWriter, r *http.Request) 
 			ID: domain.NewMCPServerID(req.Name, existingIDs), Name: req.Name,
 			Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
 			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
-			Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+			Prompt: req.Prompt, WebGated: req.WebGated,
+			NetworkGated:    req.NetworkGated,
 			RequireApproval: req.RequireApproval,
 		}
 		if err := h.mcpServers.CreateMCPServer(r.Context(), s); err != nil {
@@ -1327,7 +1334,8 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 	s := domain.MCPServer{
 		ID: id, Name: req.Name, Transport: req.Transport, Command: req.Command, Args: req.Args,
 		BaseURL: req.BaseURL, APIKey: apiKey, Enabled: req.Enabled,
-		Prompt: req.Prompt, GatedByWebSearch: req.GatedByWebSearch,
+		Prompt: req.Prompt, WebGated: req.WebGated,
+		NetworkGated:    req.NetworkGated,
 		RequireApproval: req.RequireApproval,
 	}
 	err = h.mcpServers.UpdateMCPServer(r.Context(), s)
@@ -1597,11 +1605,10 @@ type chatEndpointRequest struct {
 	Model   string `json:"model"`
 	Enabled bool   `json:"enabled"`
 	// chatSettingsFields (max_context_tokens, completion_timeout_seconds,
-	// temperature, top_p, top_k, max_output_tokens, thinking_supported,
-	// thinking_default) are the built-in Default
-	// model entry's own values -- see domain.ChatEndpoint. MaxContextTokens
-	// 0 is auto-detected on save; CompletionTimeoutSeconds 0 means "use
-	// httpchat's own default (600s)".
+	// temperature, top_p, top_k, max_output_tokens, thinking_supported)
+	// are the built-in Default model entry's own values -- see
+	// domain.ChatEndpoint. MaxContextTokens 0 is auto-detected on save;
+	// CompletionTimeoutSeconds 0 means "use httpchat's own default (600s)".
 	chatSettingsFields
 	WebSearchEnabled bool   `json:"web_search_enabled"`
 	WebSearchBaseURL string `json:"web_search_base_url"`
@@ -1742,7 +1749,7 @@ func (h *Handler) handleAdminChatEndpoint(w http.ResponseWriter, r *http.Request
 			CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
 			Sampling:                 req.sampling(),
 			ThinkingSupported:        req.ThinkingSupported,
-			ThinkingDefault:          req.ThinkingDefault,
+			ThinkingDefault:          req.ThinkingSupported,
 		}
 		if e.MaxContextTokens <= 0 {
 			// e.APIKey is the stored (sealed) value; the probe needs plaintext.

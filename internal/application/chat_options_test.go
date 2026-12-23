@@ -43,11 +43,11 @@ func TestChatService_Thinking(t *testing.T) {
 		{"unsupported default entry ignores request", domain.ChatEndpoint{Model: "d"}, "", bptr(true), nil},
 		{"unsupported row ignores request", domain.ChatEndpoint{Model: "d"}, "plain", bptr(true), nil},
 		{"supported row follows its default", domain.ChatEndpoint{Model: "d"}, "think", nil, bptr(true)},
-		{"supported row, default false", domain.ChatEndpoint{Model: "d"}, "thinkoff", nil, bptr(false)},
+		{"supported row defaults on even with a stale ThinkingDefault=false column", domain.ChatEndpoint{Model: "d"}, "thinkoff", nil, bptr(true)},
 		{"request overrides default off", domain.ChatEndpoint{Model: "d"}, "think", bptr(false), bptr(false)},
-		{"request overrides default on", domain.ChatEndpoint{Model: "d"}, "thinkoff", bptr(true), bptr(true)},
+		{"request can still ask for it explicitly", domain.ChatEndpoint{Model: "d"}, "thinkoff", bptr(true), bptr(true)},
 		{"Default entry supported", domain.ChatEndpoint{Model: "d", ThinkingSupported: true, ThinkingDefault: true}, "", nil, bptr(true)},
-		{"stale id falls back to the Default entry's switch", domain.ChatEndpoint{Model: "d", ThinkingSupported: true}, "gone", nil, bptr(false)},
+		{"stale id falls back to the Default entry's switch, on by default", domain.ChatEndpoint{Model: "d", ThinkingSupported: true}, "gone", nil, bptr(true)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

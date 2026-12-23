@@ -222,7 +222,7 @@ paths:
         nothing; a turn is capped at 10 minutes.
 
         Never performs a web search or fetch itself -- ChatRequest.web_search
-        only decides which GatedByWebSearch MCP servers are active, offering
+        only decides which WebGated MCP servers are active, offering
         their tools for the model to invoke. A message's role must be "user"
         or "assistant"; "system" is rejected, reserved for server-injected
         content the client can't override.
@@ -4113,7 +4113,7 @@ components:
             Overrides the admin-configured chat endpoint's
             web_search_enabled default for this question only -- omit to
             use that default. Does not itself perform a search or fetch:
-            true makes every GatedByWebSearch MCP server (see
+            true makes every WebGated MCP server (see
             /admin/api/mcp-servers) active for this turn, offering its
             discovered tools (name/description/input schema, plus the
             server's own prompt injected) as native tool-calling functions,
@@ -4326,7 +4326,7 @@ components:
           required: [supported, default]
           properties:
             supported: { type: boolean, description: Whether the active model has a thinking switch; the Thinking toggle is shown only then. }
-            default: { type: boolean, description: The switch's initial state for a chat that has not chosen (false when not supported). }
+            default: { type: boolean, description: "The switch's initial state for a chat that has not chosen -- always equal to supported (on whenever the model supports it, false otherwise); there is no separate per-model \"default\" setting." }
         sampling:
           type: object
           required: [temperature, top_p, top_k, max_tokens, ranges, max_tokens_ceiling]
@@ -4481,7 +4481,7 @@ components:
           description: >-
             Sum of the estimated size of every active MCP server's own
             prompt this turn (a server is active when enabled and, if
-            gated_by_web_search, web search is also on for this turn).
+            web_gated, web search is also on for this turn).
         tool_definition_tokens:
           type: integer
           description: >-
@@ -4545,15 +4545,13 @@ components:
       description: >-
         A model's thinking switch. When supported, requests to the model carry
         chat_template_kwargs {"enable_thinking": <bool>} (vLLM reads it) and the chat page shows a per-chat Thinking
-        toggle starting at thinking_default; a model without it is sent
-        nothing and the toggle stays hidden.
+        toggle, on by default -- no separate per-model "default" setting;
+        a model without the switch is sent nothing and the toggle stays
+        hidden.
       properties:
         thinking_supported:
           type: boolean
           description: The model's chat template understands enable_thinking.
-        thinking_default:
-          type: boolean
-          description: The toggle's initial state. Requires thinking_supported (400 "thinking_default requires thinking_supported" otherwise).
 
     ChatEndpointOptions:
       type: object
@@ -4586,7 +4584,7 @@ components:
           description: >-
             The "Web" toggle's default (overridable per question via
             ChatRequest.web_search): when true, every MCP server with
-            gated_by_web_search becomes active, offering its discovered
+            web_gated becomes active, offering its discovered
             tools to the model as native tool-calling functions. This
             endpoint never performs a search or fetch itself.
         web_search_base_url:
@@ -4924,7 +4922,7 @@ components:
             results". When non-empty and the server is active for a turn,
             it's injected as a leading system message, after the endpoint's
             persistent system_prompt. Empty adds no message.
-        gated_by_web_search:
+        web_gated:
           type: boolean
           description: >-
             When true, ties this server's activation (and whether its tools
@@ -4932,6 +4930,18 @@ components:
             that gates web-search context injection (web_search_enabled,
             overridable per-question by ChatOptions.web_search). false (the
             default) means this server is active whenever enabled is true.
+        network_gated:
+          type: boolean
+          description: >-
+            Admin-configured servers only -- "stdio" only (a no-op on
+            "http", nothing to append args to). When true, "-network" and
+            "-host-dns" are appended to args on a turn where the effective
+            web-search toggle is on (same toggle as web_gated),
+            left off otherwise; unlike web_gated, the server
+            itself stays offered either way, so its non-network tools keep
+            working with web search off. Only meaningful for a command
+            that understands those flags (today, cmd/mcp-sandbox). false
+            (the default) leaves args exactly as configured, every turn.
         require_approval:
           type: boolean
           description: >-

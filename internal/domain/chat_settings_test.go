@@ -192,16 +192,10 @@ func TestChatSampling_JSON(t *testing.T) {
 	}
 }
 
+// TestChatThinking exercises Effective's own logic in isolation: it resolves
+// whatever ChatThinking value it's given, agnostic to how Default was
+// computed upstream (see TestChatThinkingCarriedThroughSettings for that).
 func TestChatThinking(t *testing.T) {
-	if err := (ChatThinking{Supported: true, Default: true}).Validate(); err != nil {
-		t.Error(err)
-	}
-	if err := (ChatThinking{}).Validate(); err != nil {
-		t.Error(err)
-	}
-	if err := (ChatThinking{Default: true}).Validate(); err == nil || err.Error() != "thinking_default requires thinking_supported" {
-		t.Errorf("want default-requires-supported error, got %v", err)
-	}
 	yes, no := true, false
 	cases := []struct {
 		name string
@@ -226,13 +220,22 @@ func TestChatThinking(t *testing.T) {
 	}
 }
 
+// TestChatThinkingCarriedThroughSettings proves Default always mirrors
+// Supported, even when the stored ThinkingDefault column says otherwise
+// (the column is vestigial -- see ChatModel.ThinkingDefault's own doc
+// comment): thinking defaults on for every user whenever a model supports
+// it, no separate per-model override.
 func TestChatThinkingCarriedThroughSettings(t *testing.T) {
-	m := ChatModel{ThinkingSupported: true, ThinkingDefault: true}
+	m := ChatModel{ThinkingSupported: true, ThinkingDefault: false}
 	if got := m.Settings().Thinking; !got.Supported || !got.Default {
 		t.Errorf("model settings: %+v", got)
 	}
+	m2 := ChatModel{ThinkingSupported: false, ThinkingDefault: true}
+	if got := m2.Settings().Thinking; got.Supported || got.Default {
+		t.Errorf("model settings (unsupported): %+v", got)
+	}
 	e := ChatEndpoint{ThinkingSupported: true}
-	if got := e.DefaultModelSettings().Thinking; !got.Supported || got.Default {
+	if got := e.DefaultModelSettings().Thinking; !got.Supported || !got.Default {
 		t.Errorf("default settings: %+v", got)
 	}
 	got := ChatEndpoint{}.WithEffective(EffectiveChatModel{Settings: ChatModelSettings{Thinking: ChatThinking{Supported: true, Default: true}}})

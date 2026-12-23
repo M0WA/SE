@@ -31,7 +31,7 @@ function baseServer(overrides) {
     has_api_key: false,
     enabled: true,
     prompt: '',
-    gated_by_web_search: false,
+    web_gated: false,
   }, overrides);
 }
 
@@ -56,7 +56,7 @@ test.afterEach(async () => {
 test('load() applies the fetched server to the form and reveals it', async () => {
   loadFixture('mcp_web', async (url) => {
     assert.equal(url, '/admin/api/mcp-servers/mcp_web');
-    return { ok: true, json: async () => baseServer({ prompt: 'Prefer the top 3 results.', gated_by_web_search: true }) };
+    return { ok: true, json: async () => baseServer({ prompt: 'Prefer the top 3 results.', web_gated: true }) };
   });
   await flush();
   assert.equal(document.getElementById('server-title').textContent, 'web');
@@ -66,7 +66,7 @@ test('load() applies the fetched server to the form and reveals it', async () =>
   assert.equal(document.getElementById('server-command').value, '/usr/bin/searchengine-mcp-web');
   assert.equal(document.getElementById('server-args').value, '--flag');
   assert.equal(document.getElementById('server-prompt').value, 'Prefer the top 3 results.');
-  assert.equal(document.getElementById('server-gated-by-web-search').checked, true);
+  assert.equal(document.getElementById('server-web-gated').checked, true);
   const meta = document.getElementById('server-meta').textContent;
   assert.equal(meta.includes('mcp_web'), true);
 });

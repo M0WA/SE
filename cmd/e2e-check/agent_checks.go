@@ -34,7 +34,7 @@ func (c *client) ensureAgentServer() error {
 		return err
 	}
 	for _, s := range servers {
-		if s.Enabled && s.Transport == "stdio" && strings.Contains(s.Command, "mcp-agent") && !s.GatedByWebSearch {
+		if s.Enabled && s.Transport == "stdio" && strings.Contains(s.Command, "mcp-agent") && !s.WebGated {
 			c.agentServer.ready = true
 			return nil
 		}

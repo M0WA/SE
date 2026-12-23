@@ -18,7 +18,7 @@ function baseServer(overrides) {
     has_api_key: false,
     enabled: true,
     prompt: '',
-    gated_by_web_search: false,
+    web_gated: false,
   }, overrides);
 }
 

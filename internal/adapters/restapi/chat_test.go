@@ -1166,11 +1166,11 @@ func TestHandleChat_ContextTrimmed_SetWhenOlderMessagesDropped(t *testing.T) {
 }
 
 // TestHandleChat_WebSearchOverrideTrue_ActivatesGatedServer proves
-// web_search:true activates a GatedByWebSearch server even when the
+// web_search:true activates a WebGated server even when the
 // endpoint's own default is off -- the toggle gates tools, never searches itself.
 func TestHandleChat_WebSearchOverrideTrue_ActivatesGatedServer(t *testing.T) {
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, GatedByWebSearch: true},
+		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
 	}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
@@ -1199,7 +1199,7 @@ func TestHandleChat_WebSearchOverrideTrue_ActivatesGatedServer(t *testing.T) {
 // mirror case: web_search:false deactivates it even when the default is on.
 func TestHandleChat_WebSearchOverrideFalse_DeactivatesGatedServer(t *testing.T) {
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, GatedByWebSearch: true},
+		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
 	}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},

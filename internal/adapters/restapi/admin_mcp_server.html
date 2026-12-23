@@ -89,11 +89,18 @@
       </label>
     </div>
     <div class="form-row form-row-check">
-      <label for="server-gated-by-web-search">
-        <input id="server-gated-by-web-search" type="checkbox">
+      <label for="server-web-gated">
+        <input id="server-web-gated" type="checkbox">
         Gated by web search
       </label>
       <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">When checked, this server (and its Prompt) is only active when the chat's Web toggle is on -- the same Search the web setting (Settings -> Chat) or its per-question override, not a separate control. When unchecked, this server is active whenever Enabled is checked, regardless of the Web toggle.</span></button>
+    </div>
+    <div id="server-network-gated-row" class="form-row form-row-check">
+      <label for="server-network-gated">
+        <input id="server-network-gated" type="checkbox">
+        Grant network access only with web search on
+      </label>
+      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">stdio only. When checked, "-network" and "-host-dns" are appended to Arguments on a turn where the chat's Web toggle is on, and left off otherwise -- this server's own tools stay available either way, just without network access with Web off. Unlike "Gated by web search" above, this never hides the server itself, only its network privilege; only meaningful for a Command that understands those flags (mcp-sandbox). Off by default, which preserves today's behavior exactly: Arguments are used exactly as typed, every turn.</span></button>
     </div>
     <div class="form-row form-row-check">
       <label for="server-require-approval">

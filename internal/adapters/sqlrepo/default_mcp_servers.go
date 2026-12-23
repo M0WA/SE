@@ -19,7 +19,7 @@ const (
 
 // defaultMCPServers are the stdio rows SeedDefaultMCPServers keeps present.
 // binary is the substring that identifies "a row already runs this server".
-// gated seeds the row with GatedByWebSearch: "audio" is gated because its
+// gated seeds the row with WebGated: "audio" is gated because its
 // transcription model is a hosted service; "vision" is not, because the
 // server itself is Web-aware (it refuses only the tools that need the
 // internet when SE_WEB_ENABLED is "0").
@@ -73,13 +73,13 @@ func (r *Repository) SeedDefaultMCPServers(ctx context.Context, installed func(c
 			continue
 		}
 		row := domain.MCPServer{
-			ID:               domain.NewMCPServerID(d.name, existing),
-			Name:             d.name,
-			Transport:        "stdio",
-			Command:          d.command,
-			Args:             []string{},
-			Enabled:          true,
-			GatedByWebSearch: d.gated,
+			ID:        domain.NewMCPServerID(d.name, existing),
+			Name:      d.name,
+			Transport: "stdio",
+			Command:   d.command,
+			Args:      []string{},
+			Enabled:   true,
+			WebGated:  d.gated,
 		}
 		if err := r.CreateMCPServer(ctx, row); err != nil {
 			return fmt.Errorf("seeding default mcp server %q: %w", row.ID, err)

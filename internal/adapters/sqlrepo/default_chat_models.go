@@ -32,13 +32,15 @@ import (
 // The built-in "Default" entry (the ChatEndpoint's own Model) is not a row
 // and is never seeded.
 //
-// ThinkingSupported/ThinkingDefault: both shipped Qwen3.6 models are
-// reasoning models whose chat template takes enable_thinking. Heretic
-// defaults to off, Huihui to on. migrateChatModelColumns backfills the Huihui
-// row once on an already-seeded database; the Heretic row needs no backfill,
-// since its ThinkingDefault of false equals the column default and it is only
-// ever created by SeedDefaultChatModels on an empty table, i.e. after the
-// thinking columns exist.
+// ThinkingSupported: both shipped Qwen3.6 models are reasoning models whose
+// chat template takes enable_thinking -- thinking defaults on for every user
+// on both (domain.ChatModel.Settings ignores ThinkingDefault entirely and
+// always mirrors ThinkingSupported; the literal below is vestigial, kept
+// only because the column still exists). migrateChatModelColumns backfills
+// the Huihui row's ThinkingSupported once on an already-seeded database; the
+// Heretic row needs no backfill, since it is only ever created by
+// SeedDefaultChatModels on an empty table, i.e. after the thinking columns
+// exist.
 //
 // seedHereticID is "heretic_qwen3_6_27b", not "qwen3_6_27b_heretic_vllm":
 // domain.SlugIDPattern allows at most 20 characters and the longer form has 24.
@@ -58,7 +60,7 @@ var defaultChatModels = []domain.ChatModel{
 
 		MaxContextTokens: 24576,
 
-		ThinkingSupported: true, ThinkingDefault: false,
+		ThinkingSupported: true,
 	},
 	{
 		ID:       seedHuihuiID,
@@ -69,7 +71,7 @@ var defaultChatModels = []domain.ChatModel{
 
 		MaxContextTokens: 24576,
 
-		ThinkingSupported: true, ThinkingDefault: true,
+		ThinkingSupported: true,
 	},
 }
 
