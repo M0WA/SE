@@ -89,7 +89,7 @@ type agentRunProvider struct {
 	envs    []map[string]string
 }
 
-func (p *agentRunProvider) Open(_ context.Context, servers []domain.MCPServer, env map[string]string) (ports.MCPSession, []domain.MCPTool) {
+func (p *agentRunProvider) Open(_ context.Context, servers []domain.MCPServer, env map[string]string, _ ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.servers = append(p.servers, servers)

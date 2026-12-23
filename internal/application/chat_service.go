@@ -173,6 +173,14 @@ type ChatOptions struct {
 	// it must not block for long -- it runs inline in the turn's own
 	// goroutine and delays the turn itself.
 	OnProgress func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage TokenUsage)
+	// OnElicit, when non-nil, is passed down to ports.MCPToolProvider.Open as
+	// its elicit argument -- wired to every connected MCP server's
+	// client-side elicitation handler for this turn, letting a server ask a
+	// human to approve/deny something mid tool-call (see ports.ElicitFunc's
+	// own doc comment). nil by default, same as OnProgress: every existing
+	// caller is unaffected and elicitation is simply unsupported for that
+	// turn. Set by restapi.runChatJob.
+	OnElicit ports.ElicitFunc
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -362,7 +370,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 		s.addVisionEnv(ctx, env)
 		s.addAudioEnv(ctx, env)
-		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
+		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env, opts.OnElicit)
 		defer session.Close()
 		if opts.SubAgent {
 			discoveredTools = withoutAgentTools(discoveredTools)

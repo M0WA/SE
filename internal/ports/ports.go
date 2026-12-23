@@ -949,6 +949,19 @@ type ChatModelStore interface {
 	DeleteChatModel(ctx context.Context, id string) error
 }
 
+// ElicitFunc asks a human to approve or deny an MCP server's mid-tool-call
+// confirmation request (MCP elicitation -- see mcp.Client.ElicitationHandler
+// in the vendored github.com/modelcontextprotocol/go-sdk). serverName names
+// which active MCPServer asked; message is that server's own human-readable
+// prompt, shown as-is. Returns whether the human approved; a non-nil err
+// means the approval could not be obtained at all (e.g. the chat job this
+// call belongs to no longer exists) -- a plain decline is approved=false,
+// err=nil. Implemented by restapi.runChatJob's per-turn closure; nil is a
+// valid MCPToolProvider.Open argument and means elicitation is unsupported
+// for that turn (the connected server sees it as a client that lacks the
+// elicitation capability, same as before this field existed).
+type ElicitFunc func(ctx context.Context, serverName, message string) (approved bool, err error)
+
 // MCPToolProvider opens one session per chat turn, spanning tool discovery
 // through every follow-up round's tool calls -- MCP's session-oriented
 // usage pattern, not a fresh spawn+handshake per call. Open is best-effort
@@ -960,8 +973,15 @@ type ChatModelStore interface {
 // process environment variables for every spawned stdio server -- never
 // anything derived from the model's output, so this doesn't reopen the
 // injection surface CallTool's arguments guard against.
+//
+// elicit, when non-nil, is wired to every connected server's client-side MCP
+// elicitation handler (meaningfully relevant only for "http"-transport
+// servers today, since those are the only ones a non-admin/self-service row
+// can be -- see domain.MCPServer.SelfService -- but wired generically so an
+// admin-configured server gets it too). nil means a turn that doesn't support
+// human-in-the-loop confirmation (e.g. the admin "test connection" probe).
 type MCPToolProvider interface {
-	Open(ctx context.Context, servers []domain.MCPServer, env map[string]string) (MCPSession, []domain.MCPTool)
+	Open(ctx context.Context, servers []domain.MCPServer, env map[string]string, elicit ElicitFunc) (MCPSession, []domain.MCPTool)
 }
 
 // MCPSession is one chat turn's live connections to every active MCP

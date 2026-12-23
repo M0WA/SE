@@ -1,0 +1,29 @@
+[Unit]
+Description=SE local MCP agent - lets searchengine's chat run commands on this machine, with per-command approval
+After=network.target
+
+[Service]
+Type=simple
+User=searchengine-local-mcp-agent
+Group=searchengine-local-mcp-agent
+EnvironmentFile=/etc/searchengine/local-mcp-agent.env
+ExecStart=/usr/bin/searchengine-local-mcp-agent
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+# Deliberately no ProtectSystem=/ProtectHome= here -- this service's whole
+# job is reading/writing/executing inside an operator-chosen directory
+# (LOCAL_MCP_AGENT_ALLOWLIST_ROOT) that could be anywhere on the
+# filesystem, so blanket systemd filesystem sandboxing would fight the
+# very feature this package exists to provide. See README.md's "Security
+# model" section for what actually bounds this service instead: running
+# as this dedicated, unprivileged, non-root user (never root, unlike
+# gpu-control), plus this binary's own allowlist-root and elicitation
+# checks.
+# Writable state (persisted bearer token + self-signed TLS cert/key) and
+# audit log directories, owned by User=/Group= above.
+StateDirectory=searchengine-local-mcp-agent
+LogsDirectory=searchengine-local-mcp-agent
+
+[Install]
+WantedBy=multi-user.target

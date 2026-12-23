@@ -10,6 +10,9 @@ flowchart LR
       VllmHereticBF16["vLLM: Qwen3.6-27B-Abliterated-Heretic-BF16<br/>vllm-chat-heretic.service, :8001<br/>(alternative to ChatAPI, never both)"]
       GPUControl["cmd/gpu-control<br/>root, private LAN, :8002"]
     end
+    subgraph UserHost["Arbitrary user's own machine<br/>(not se.mo-sys.de)"]
+      LocalMCPAgent["cmd/local-mcp-agent<br/>HTTPS Streamable MCP server<br/>bearer token, systemd service"]
+    end
     SearXNG["SearXNG metasearch<br/>127.0.0.1:8888"]
     Sites["Crawled websites"]
     S3["S3(-compatible) bucket<br/>admin-chosen per import"]
@@ -119,6 +122,7 @@ flowchart LR
   MCPAgent -->|"HTTP, per-turn bearer token<br/>/account/api/agent/run"| Search
   MCPVision -->|"HTTP, X-Internal-API-Key<br/>/search/api/vision-similarity"| Search
   MCPIndex -->|"HTTP, X-Internal-API-Key<br/>/search/api/index"| Search
+  MCPClient -.->|"HTTPS Streamable, bearer token<br/>self-service UserMCPServerStore row<br/>run_shell + approve/deny elicitation"| LocalMCPAgent
 
   RestAPI -->|"HTTPS, hand-signed SigV4, netguard-checked<br/>per-request creds, never stored"| S3
 

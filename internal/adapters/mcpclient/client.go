@@ -45,6 +45,28 @@ const callTimeout = 5 * time.Minute
 // connects to, per the MCP handshake.
 const implementationName = "searchengine"
 
+// elicitationProtocolVersion is the MCP protocol version pinned via
+// mcp.ClientSessionOptions.ProtocolVersion whenever this session has an
+// ElicitationHandler wired (elicit != nil in connect). Confirmed empirically
+// (see client_test.go's TestProvider_Open_Elicitation_* against a real
+// server+client pair built from this same SDK): the SDK's own latest/default
+// protocol version, 2026-07-28 (SEP-2322/SEP-2577), forbids a server from
+// sending a synchronous "elicitation/create" request while it's still
+// serving the tool call that triggered it -- ServerSession.Elicit itself
+// refuses with "... cannot be sent while serving a request on protocol
+// version 2026-07-28: return an InputRequests map instead (multi round-trip
+// requests, SEP-2322)" on that version. ports.ElicitFunc's own contract is
+// exactly that older, synchronous, blocks-until-answered shape (it matches
+// CallTool's own blocking wait), not the newer multi-round-trip
+// InputRequests/InputRequiredResult mechanism that would otherwise be
+// required -- so this session is pinned to "2025-11-25", the last protocol
+// version where ServerSession.Elicit mid-call is spec-legal, whenever
+// elicitation might be used. A server that doesn't support this older
+// version is one this client simply can't elicit through -- no worse than
+// before ElicitFunc existed, since ElicitationHandler itself would be
+// equally unusable against such a server regardless of pinning.
+const elicitationProtocolVersion = "2025-11-25"
+
 // Provider implements ports.MCPToolProvider.
 type Provider struct{}
 
@@ -73,14 +95,14 @@ var _ ports.MCPSession = (*Session)(nil)
 // fails to connect or list its tools is skipped (logged), never fails the
 // whole turn. A tool name collision across two different active servers is
 // resolved by skipping (logging) the later one, never silently misrouting.
-func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string) (ports.MCPSession, []domain.MCPTool) {
+func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string, elicit ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
 	session := &Session{byTool: map[string]*serverConn{}}
 	var tools []domain.MCPTool
 	for _, s := range servers {
 		if !s.Enabled {
 			continue
 		}
-		conn, err := connect(ctx, s, env)
+		conn, err := connect(ctx, s, env, elicit)
 		if err != nil {
 			log.Printf("mcpclient: connecting to server %q: %v", s.Name, err)
 			continue
@@ -118,9 +140,15 @@ func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map
 // connect opens one MCP client session against s, per its configured
 // Transport. env is set on the spawned process's environment for a
 // "stdio" server, unconditionally -- see ports.MCPToolProvider's own doc
-// comment on why this never reopens an injection surface.
-func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*serverConn, error) {
-	client := mcp.NewClient(&mcp.Implementation{Name: implementationName, Version: "1"}, nil)
+// comment on why this never reopens an injection surface. elicit, when
+// non-nil, is wired as this session's client-side ElicitationHandler (see
+// elicitationHandlerFor).
+func connect(ctx context.Context, s domain.MCPServer, env map[string]string, elicit ports.ElicitFunc) (*serverConn, error) {
+	var opts *mcp.ClientOptions
+	if elicit != nil {
+		opts = &mcp.ClientOptions{ElicitationHandler: elicitationHandlerFor(s.Name, elicit)}
+	}
+	client := mcp.NewClient(&mcp.Implementation{Name: implementationName, Version: "1"}, opts)
 
 	var transport mcp.Transport
 	switch s.Transport {
@@ -157,11 +185,52 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 
 	connectCtx, cancel := context.WithTimeout(ctx, connectTimeout)
 	defer cancel()
-	sess, err := client.Connect(connectCtx, transport, nil)
+	var sessionOpts *mcp.ClientSessionOptions
+	if elicit != nil {
+		sessionOpts = &mcp.ClientSessionOptions{ProtocolVersion: elicitationProtocolVersion}
+	}
+	sess, err := client.Connect(connectCtx, transport, sessionOpts)
 	if err != nil {
 		return nil, err
 	}
 	return &serverConn{serverName: s.Name, session: sess}, nil
+}
+
+// elicitationHandlerFor adapts a ports.ElicitFunc into the shape
+// mcp.ClientOptions.ElicitationHandler requires: serverName is closed over
+// (the SDK's own *mcp.ElicitRequest never carries which MCPServer it came
+// from -- that's only known here, one connect() call per server), and the
+// human's yes/no is translated to/from the SDK's ElicitResult.Action values
+// ("accept"/"decline"/"cancel" -- see mcp.ElicitResult's own doc comment;
+// this client only ever returns "accept" or "decline", never "cancel",
+// since ElicitFunc itself only reports approved true/false).
+//
+// Only "form" mode (or unset, which the SDK itself treats as "form" -- see
+// mcp.Client.elicit) is forwarded to ElicitFunc: that's the synchronous
+// "ask the human a yes/no question and block" shape ElicitFunc models. "url"
+// mode is a fundamentally different, out-of-band flow (the server expects
+// the human to open a URL itself, then separately notifies completion via
+// ElicitationCompleteHandler) that this client doesn't implement -- declined
+// outright rather than silently blocking forever or guessing at a URL to
+// open.
+func elicitationHandlerFor(serverName string, elicit ports.ElicitFunc) func(context.Context, *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+	return func(ctx context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+		mode := req.Params.Mode
+		if mode == "" {
+			mode = "form"
+		}
+		if mode != "form" {
+			return &mcp.ElicitResult{Action: "decline"}, nil
+		}
+		approved, err := elicit(ctx, serverName, req.Params.Message)
+		if err != nil {
+			return nil, err
+		}
+		if approved {
+			return &mcp.ElicitResult{Action: "accept"}, nil
+		}
+		return &mcp.ElicitResult{Action: "decline"}, nil
+	}
 }
 
 // bearerTransport injects an "Authorization: Bearer <apiKey>" header into

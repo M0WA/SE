@@ -418,6 +418,56 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /chat/jobs/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The job_id returned by POST /chat.
+        schema: { type: string }
+    post:
+      tags: [search]
+      summary: Resolve one chat job's pending MCP elicitation (Approve/Deny)
+      description: >-
+        Delivers the human's approve/deny decision for the job's current
+        pending_approval (see ChatJobRunning), unblocking the tool call that
+        is waiting on it mid CallTool. Same owner-only scoping as every
+        other /chat/jobs/{id} endpoint. If nobody calls this before a fixed
+        server-side timeout, the pending approval auto-denies itself (the
+        tool call fails with a "timed out waiting for human approval"
+        error) and is cleared -- a late call then finds nothing pending
+        (409), same as calling this twice for the same approval.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, approved]
+                properties:
+                  job_id: { type: string }
+                  approved: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The job exists but has no pending approval to resolve right now.
+          content:
+            text/plain: { schema: { type: string } }
+
   /chat/options:
     get:
       tags: [search]
@@ -4042,6 +4092,28 @@ components:
             Present once the turn's first completion call has returned (the
             same estimate ChatResponse's own token_usage would carry if the
             turn ended right now); absent before that.
+        pending_approval:
+          allOf:
+            - $ref: "#/components/schemas/ChatJobPendingApproval"
+          description: >-
+            Present while a tool call this turn made is blocked mid-call,
+            waiting on a human's approve/deny decision for one connected MCP
+            server's elicitation request (see POST
+            /chat/jobs/{id}/approve) -- omitted otherwise (no tool call has
+            ever elicited, or the pending one was already resolved, timed
+            out, or the turn ended). Auto-denied (and cleared) after a fixed
+            server-side timeout if nobody resolves it.
+
+    ChatJobPendingApproval:
+      type: object
+      required: [server_name, message]
+      properties:
+        server_name:
+          type: string
+          description: The name of the connected MCP server (admin-configured or the caller's own self-service one) that asked.
+        message:
+          type: string
+          description: That server's own human-readable confirmation prompt, shown as-is.
 
     ChatJobDone:
       description: >-

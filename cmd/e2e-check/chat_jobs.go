@@ -373,6 +373,43 @@ func (c *client) checkChatJobForeignUser404(testUser, testUserPassword string) f
 	}
 }
 
+// checkChatJobApproveContract proves POST /chat/jobs/{id}/approve's
+// id-ownership and no-pending-to-resolve contract: 404 for an id nobody
+// holds (same as GET/DELETE), and 409 for a job that exists but has never
+// elicited anything -- the ordinary case for every chat turn here, since
+// this deployment has no connected MCP server that actually sends an
+// elicitation. The live round trip this endpoint exists for (a real
+// pending_approval surfacing from a connected server, Approve/Deny
+// actually unblocking its tool call) needs a real external MCP server --
+// e.g. a user's own cmd/local-mcp-agent instance, see
+// docs/manual/local-mcp-agent.md -- that this against-se.mo-sys.de smoke
+// tool has no way to stand up, so it isn't covered here; see
+// internal/adapters/restapi/chat_jobs_internal_test.go and
+// internal/adapters/mcpclient/client_test.go for that end-to-end coverage
+// instead.
+func (c *client) checkChatJobApproveContract() error {
+	if s, body, err := c.doJSONRaw(http.MethodPost, pathChatJobs+"/does-not-exist/approve", map[string]any{"approved": true}); err != nil {
+		return err
+	} else if s != http.StatusNotFound {
+		return fmt.Errorf("POST %s/does-not-exist/approve: expected 404, got %d: %s", pathChatJobs, s, truncate(body, 200))
+	}
+
+	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}, "web_search": false})
+	if err != nil {
+		return err
+	}
+	defer func() { _, _ = c.cancelChatJob(acc.JobID) }()
+
+	s, body, err := c.doJSONRaw(http.MethodPost, pathChatJobs+"/"+acc.JobID+"/approve", map[string]any{"approved": true})
+	if err != nil {
+		return err
+	}
+	if s != http.StatusConflict {
+		return fmt.Errorf("POST %s/%s/approve on a job with nothing pending: expected 409, got %d: %s", pathChatJobs, acc.JobID, s, truncate(body, 200))
+	}
+	return nil
+}
+
 // checkChatJobCancel proves Stop: DELETE answers 200 cancelled at once, the
 // job then reads cancelled and never turns into an answer or an error, and a
 // second DELETE is idempotent. Reversible and cheap: no GPU switch.

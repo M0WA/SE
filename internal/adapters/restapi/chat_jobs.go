@@ -58,6 +58,14 @@ var (
 	errChatJobGlobalBusy = errors.New("the server is busy with other chat turns; try again shortly")
 )
 
+// Errors returned by chatJobStore.resolvePending -- handleChatJobApprove
+// maps these to 404/409, same as chatJobNotFound's own convention elsewhere
+// in this file.
+var (
+	errChatJobNotFound           = errors.New("chat job not found")
+	errChatJobNoPendingToResolve = errors.New("this chat job has no pending approval to resolve")
+)
+
 // chatBusyError reports that the owner already has a running job for the
 // same pinned chat.
 type chatBusyError struct{ jobID string }
@@ -92,6 +100,24 @@ type chatJob struct {
 	// the job reaches a terminal state. Left nil until the turn's first
 	// progress callback fires.
 	partial *chatResponse
+	// pending is this job's current elicitation awaiting a human decision
+	// (see setPending/resolvePending), or nil when none is outstanding. At
+	// most one is outstanding at a time: a chat turn's tool calls are
+	// sequential, so a second elicitation can't start before the first
+	// one's CallTool round-trip (which is what's blocked on it) returns.
+	pending *chatJobPendingApproval
+}
+
+// chatJobPendingApproval is one outstanding elicitation: the server that
+// asked, its human-readable message, and the channel runChatJob's OnElicit
+// closure is blocked reading from -- delivered to by resolvePending (the
+// human's decision) or by runChatJob's own timeout, whichever comes first.
+// decided is closed after the first send so a racing second send (timeout
+// firing just as POST .../approve resolves it) never blocks or panics -- see
+// resolvePending/setPending's guards, which make at most one send happen.
+type chatJobPendingApproval struct {
+	serverName, message string
+	decision            chan bool
 }
 
 // chatJobView is an immutable snapshot of a chatJob, safe to use without the
@@ -104,15 +130,29 @@ type chatJobView struct {
 	fail               *chatJobFailure
 	// partial mirrors chatJob.partial -- see its own doc comment.
 	partial *chatResponse
+	// pending mirrors chatJob.pending -- nil when no elicitation is
+	// outstanding right now.
+	pending *chatJobPendingView
 	now     time.Time
 }
 
 func (j *chatJob) view(now time.Time) chatJobView {
-	return chatJobView{
+	v := chatJobView{
 		id: j.id, chatID: j.chatID, status: j.status, startedAt: j.startedAt, finishedAt: j.finishedAt,
 		result: j.result, fail: j.fail, partial: j.partial, now: now,
 	}
+	if j.pending != nil {
+		v.pending = &chatJobPendingView{serverName: j.pending.serverName, message: j.pending.message}
+	}
+	return v
 }
+
+// chatJobPendingView is an immutable snapshot of a chatJob's pending
+// approval, safe to use without the store lock -- mirrors chatJobView's own
+// doc comment (result/fail "never mutated once set"): a *chatJobPendingView
+// is likewise never mutated after it's built, only replaced wholesale (see
+// setPending/resolvePending).
+type chatJobPendingView struct{ serverName, message string }
 
 // chatJobOutcome is what finish records.
 type chatJobOutcome struct {
@@ -331,6 +371,74 @@ func (s *chatJobStore) setPartial(j *chatJob, partial *chatResponse) {
 	if j.status == chatJobRunning {
 		j.partial = partial
 	}
+}
+
+// setPending records j's new outstanding elicitation and returns the
+// channel the caller (runChatJob's OnElicit closure) must block on for the
+// human's decision -- a single true/false send, buffered so a racing
+// resolvePending/clearPendingIfCurrent never blocks on it. Returns nil if j
+// is no longer running (same still-running guard as setPartial): the
+// caller then has nothing to wait on and should fail the elicitation
+// immediately rather than hang on a channel nobody will ever write to.
+//
+// At most one elicitation is ever outstanding per job (chat_service.go's
+// tool-call loop is sequential -- see domain comment on chatJob.pending), so
+// this always replaces a nil j.pending; it never needs to merge with an
+// existing one.
+func (s *chatJobStore) setPending(j *chatJob, serverName, message string) chan bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j.status != chatJobRunning {
+		return nil
+	}
+	ch := make(chan bool, 1)
+	j.pending = &chatJobPendingApproval{serverName: serverName, message: message, decision: ch}
+	return ch
+}
+
+// clearPendingIfCurrent drops j's pending approval, but only if it's still
+// the one identified by ch -- so a timeout/ctx-cancellation racing a
+// concurrent resolvePending (which also clears it) never clobbers a
+// DIFFERENT, already-started next elicitation that resolvePending's own
+// clear made room for. Called by runChatJob after its own select loses the
+// race against the human (timeout) or the turn's context ending.
+func (s *chatJobStore) clearPendingIfCurrent(j *chatJob, ch chan bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j.pending != nil && j.pending.decision == ch {
+		j.pending = nil
+	}
+}
+
+// resolvePending delivers the human's approved/denied decision for owner's
+// job id's current pending elicitation, then clears it. Errors:
+// errChatJobNotFound (unknown/foreign/expired id, same as get/requestCancel)
+// or errChatJobNoPendingToResolve (the job exists but has nothing pending --
+// already resolved, timed out, or the job never elicited at all).
+func (s *chatJobStore) resolvePending(owner, id string, approved bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	s.sweepLocked(now)
+	j, ok := s.jobs[id]
+	if !ok || j.owner != owner {
+		return errChatJobNotFound
+	}
+	if j.pending == nil {
+		return errChatJobNoPendingToResolve
+	}
+	ch := j.pending.decision
+	j.pending = nil
+	select {
+	case ch <- approved:
+	default:
+		// Buffered at size 1 and never written to twice (only resolvePending
+		// and runChatJob's own timeout/ctx-done path ever send, and both
+		// clear j.pending first under this same lock before sending) -- this
+		// default branch is unreachable in practice, just a non-blocking
+		// safety net rather than a guaranteed invariant to rely on.
+	}
+	return nil
 }
 
 // cancelWasRequested reports whether DELETE cancelled j.

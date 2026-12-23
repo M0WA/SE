@@ -238,12 +238,14 @@ type fakeMCPToolProvider struct {
 	openCount     int
 	openedServers []domain.MCPServer
 	openedEnv     map[string]string
+	openedElicit  ports.ElicitFunc
 }
 
-func (p *fakeMCPToolProvider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string) (ports.MCPSession, []domain.MCPTool) {
+func (p *fakeMCPToolProvider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string, elicit ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
 	p.openCount++
 	p.openedServers = servers
 	p.openedEnv = env
+	p.openedElicit = elicit
 	if p.session == nil {
 		p.session = &fakeMCPSession{}
 	}

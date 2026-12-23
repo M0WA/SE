@@ -1828,6 +1828,10 @@
       id: null, phase: 'posting', startedAt: Date.now(), base: 0,
       failures: 0, firstFailureAt: 0, wake: null, ticker: null, stopped: false,
       partial: null, liveEl: null,
+      // pending: the job's current pending_approval ({server_name, message}) or null; pendingEl/
+      // pendingKey/pendingBusy are renderPendingApproval/resolvePendingApproval's own bookkeeping
+      // (see those functions).
+      pending: null, pendingEl: null, pendingKey: null, pendingBusy: false,
       ...fields,
     };
   }
@@ -1887,6 +1891,104 @@
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
 
+  // renderPendingApproval shows/hides an inline Approve/Deny prompt for job's current
+  // pending_approval (set by pollChatJobOnce from the poll response's own field -- see
+  // chatJobRunningBody/pendingApprovalResponse in chat.go) -- a separate element from
+  // renderLiveTurnProgress's job.liveEl so the prompt stays visible even on a poll with no
+  // thinking/tool-result progress to show (the common case: a tool call is waiting on this exact
+  // decision before it can produce either). Same visible-tab-only discipline as
+  // renderLiveTurnProgress/renderJobStatus. job.pendingKey ('server\u0000message') lets a repeat
+  // poll with the SAME still-outstanding approval skip rebuilding the element, so a user mid-click
+  // (or just reading) never has their disabled buttons or focus reset by the next ~1.5s poll.
+  function renderPendingApproval(tab, job) {
+    if (tab.id !== activeTabId) return;
+    const pending = job.pending;
+    if (!pending) {
+      if (job.pendingEl) {
+        job.pendingEl.remove();
+        job.pendingEl = null;
+      }
+      job.pendingKey = null;
+      return;
+    }
+    const key = String(pending.server_name) + '\u0000' + String(pending.message);
+    if (job.pendingEl && job.pendingKey === key) return;
+    if (job.pendingEl) job.pendingEl.remove();
+    job.pendingKey = key;
+    job.pendingBusy = false;
+
+    const el = document.createElement('div');
+    el.className = 'chat-msg chat-msg-assistant chat-pending-approval';
+    el.setAttribute('role', 'status');
+
+    const text = document.createElement('p');
+    text.className = 'chat-pending-approval-text';
+    text.textContent = '"' + pending.server_name + '" wants to: ' + pending.message;
+    el.appendChild(text);
+
+    const actions = document.createElement('div');
+    actions.className = 'chat-pending-approval-actions';
+    const approveBtn = document.createElement('button');
+    approveBtn.type = 'button';
+    approveBtn.className = 'chat-pending-approval-approve';
+    approveBtn.textContent = 'Approve';
+    const denyBtn = document.createElement('button');
+    denyBtn.type = 'button';
+    denyBtn.className = 'chat-pending-approval-deny';
+    denyBtn.textContent = 'Deny';
+    approveBtn.addEventListener('click', () => void resolvePendingApproval(tab, job, true, approveBtn, denyBtn));
+    denyBtn.addEventListener('click', () => void resolvePendingApproval(tab, job, false, approveBtn, denyBtn));
+    actions.appendChild(approveBtn);
+    actions.appendChild(denyBtn);
+    el.appendChild(actions);
+
+    job.pendingEl = el;
+    chatMessages.appendChild(el);
+    el.scrollIntoView({ block: 'start' });
+  }
+
+  // resolvePendingApproval sends the human's decision (POST /chat/jobs/{id}/approve) and, once
+  // accepted, clears the prompt and wakes the poll loop (same chatJobSleep early-wake job.wake()
+  // already used by stopChatJob) so the unblocked tool call's next progress shows up without
+  // waiting out the rest of the current poll interval. A failure (network/non-2xx -- e.g. the
+  // approval already timed out server-side and got auto-denied, now a 409) re-enables the buttons
+  // and reports it via chatStatus, leaving the prompt as-is: the next poll's own
+  // pending_approval (now absent) is what actually clears it in that case.
+  async function resolvePendingApproval(tab, job, approved, approveBtn, denyBtn) {
+    if (job.pendingBusy) return;
+    job.pendingBusy = true;
+    approveBtn.disabled = true;
+    denyBtn.disabled = true;
+    let ok = false;
+    try {
+      const resp = await fetch('/chat/jobs/' + encodeURIComponent(job.id) + '/approve', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved }),
+      });
+      ok = resp.ok;
+      if (!ok && tab.id === activeTabId) {
+        const text = await resp.text().catch(() => '');
+        chatStatus.textContent = 'Could not record decision: ' + (text.trim() || resp.status);
+      }
+    } catch (err) {
+      if (tab.id === activeTabId) chatStatus.textContent = 'Could not reach the server to record decision.';
+    }
+    job.pendingBusy = false;
+    if (!ok) {
+      approveBtn.disabled = false;
+      denyBtn.disabled = false;
+      return;
+    }
+    if (job.pendingEl) {
+      job.pendingEl.remove();
+      job.pendingEl = null;
+    }
+    job.pending = null;
+    job.pendingKey = null;
+    if (job.wake) job.wake();
+  }
+
   // updateJobControls reflects the active tab's job in the compose row: Stop appears once the
   // server has accepted the turn, and Send is blocked until the turn ends.
   function updateJobControls() {
@@ -1908,6 +2010,12 @@
       job.liveEl.remove();
       job.liveEl = null;
     }
+    if (job.pendingEl) {
+      job.pendingEl.remove();
+      job.pendingEl = null;
+    }
+    job.pending = null;
+    job.pendingKey = null;
     if (job.ticker) clearInterval(job.ticker);
     job.ticker = null;
     job.stopped = true;
@@ -2026,6 +2134,8 @@
       renderJobStatus(tab);
       job.partial = { tool_results: data.tool_results, thinking: data.thinking };
       renderLiveTurnProgress(tab, job);
+      job.pending = data.pending_approval || null;
+      renderPendingApproval(tab, job);
       return chatJobConfig.pollMs;
     }
     if (data.status === 'done') {
@@ -2800,7 +2910,8 @@
     module.exports = {
       renderCorrectionNote, clear, scoreRow, renderResults, runSearch,
       tabs, makeTab, activeTab, renderChatMessage, normalizeThinking, normalizeToolResults, truncateWithin, boundedExtras, toPersistedHistory, buildThinkingBlock,
-      buildToolResultBlocks, renderLiveTurnProgress, pollChatJobOnce, newChatJob,
+      buildToolResultBlocks, renderLiveTurnProgress, renderPendingApproval, resolvePendingApproval,
+      pollChatJobOnce, newChatJob,
       renderActiveTab, renderTabs,
       switchTab, newChatTab, forkActiveTab, closeTab, renameTab,
       pinTab, unpinTab, togglePinTab, resyncPersistedChat, loadPersistedChats,

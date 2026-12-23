@@ -1157,6 +1157,39 @@ button:focus-visible {
    final answer, without inventing a whole new visual language for one element. */
 .chat-msg-live { opacity: 0.75; }
 
+/* .chat-pending-approval is the inline Approve/Deny prompt for a running turn's current
+   pending_approval (see renderPendingApproval in index.js) -- an MCP tool call blocked on a
+   human's yes/no before it runs (e.g. a shell command local-mcp-agent was asked to run). Tinted
+   like a notice rather than a plain assistant bubble so it reads as something that needs action,
+   not just more model output. */
+.chat-pending-approval {
+  background: var(--accent-soft);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  padding: 0.6rem 0.9rem;
+}
+
+.chat-pending-approval-text {
+  margin: 0 0 0.6rem;
+  font-family: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+  font-size: 0.88rem;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.chat-pending-approval-actions { display: flex; gap: 0.5rem; }
+
+.chat-pending-approval-actions button {
+  padding: 0.3rem 0.8rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.chat-pending-approval-actions button:disabled { opacity: 0.6; cursor: default; }
+
 .chat-msg-assistant .chat-msg-bubble p { margin: 0.6rem 0; }
 
 .chat-msg-assistant .chat-msg-bubble ul,

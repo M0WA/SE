@@ -142,13 +142,15 @@ type fakeMCPToolProvider struct {
 	session       *fakeMCPSession
 	openedServers []domain.MCPServer
 	openedEnv     map[string]string
+	openedElicit  ports.ElicitFunc
 	openCount     int
 }
 
-func (p *fakeMCPToolProvider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string) (ports.MCPSession, []domain.MCPTool) {
+func (p *fakeMCPToolProvider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string, elicit ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
 	p.openCount++
 	p.openedServers = servers
 	p.openedEnv = env
+	p.openedElicit = elicit
 	if p.session == nil {
 		p.session = &fakeMCPSession{}
 	}
@@ -2013,6 +2015,49 @@ func TestChatService_MCPEnv_OmitsFileAccessTokenWhenEmpty(t *testing.T) {
 	}
 	if _, ok := provider.openedEnv["SE_FILES_API_TOKEN"]; ok {
 		t.Fatalf("expected SE_FILES_API_TOKEN omitted when empty, got env=%v", provider.openedEnv)
+	}
+}
+
+// TestChatService_OnElicit_ReachesProviderOpen proves ChatOptions.OnElicit is
+// threaded all the way down to ports.MCPToolProvider.Open's own elicit
+// parameter -- the same pointer, not just a non-nil func of some kind.
+func TestChatService_OnElicit_ReachesProviderOpen(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer, servers, provider := mcpEnvTestFixtures()
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	var called bool
+	elicit := ports.ElicitFunc(func(context.Context, string, string) (bool, error) {
+		called = true
+		return true, nil
+	})
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	if _, err := svc.Chat(context.Background(), history, ChatOptions{OnElicit: elicit}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if provider.openedElicit == nil {
+		t.Fatal("expected a non-nil elicit func reaching Open")
+	}
+	if _, err := provider.openedElicit(context.Background(), "s", "m"); err != nil || !called {
+		t.Error("expected the exact OnElicit func handed through, not a wrapper that drops the call")
+	}
+}
+
+// TestChatService_OnElicit_NilByDefault proves an unset ChatOptions.OnElicit
+// (every existing caller) reaches Open as a plain nil, not an empty-but-
+// non-nil func -- mcpclient.connect relies on this nil check to skip wiring
+// an ElicitationHandler at all.
+func TestChatService_OnElicit_NilByDefault(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer, servers, provider := mcpEnvTestFixtures()
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if provider.openedElicit != nil {
+		t.Error("expected a nil elicit func when ChatOptions.OnElicit is unset")
 	}
 }
 

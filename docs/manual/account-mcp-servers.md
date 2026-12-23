@@ -17,4 +17,4 @@ Every row is private to your account. Transport is always `http` -- no `stdio` o
 Give it a name, a base URL (an HTTP MCP endpoint you control or trust), an optional API key, and a prompt telling the model when to use it. Enabled is checked by default -- uncheck it to turn the server off without deleting it, the same as the admin catalog's Enabled flag. Check "Gated by web search" to only offer it when the chat page's Web toggle is on -- same convention as the shared catalog.
 
 ---
-← [Your account](account.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [Your files](account-files.md) →
+← [Your account](account.md) &nbsp;·&nbsp; [↑ Manual home](README.md) &nbsp;·&nbsp; [Running commands on your own machine](local-mcp-agent.md) →

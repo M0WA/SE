@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+# A dedicated, unprivileged, non-login system user -- unlike gpu-control
+# (which runs as root to drive systemctl), this service never needs root:
+# its own allowlist-root/elicitation checks are the security boundary, not
+# running privileged. --no-create-home: state lives under
+# /var/lib/searchengine-local-mcp-agent via the unit's StateDirectory=,
+# which systemd creates and chowns to this user itself.
+if ! getent passwd searchengine-local-mcp-agent >/dev/null 2>&1; then
+    adduser --system --group --quiet --no-create-home --home /nonexistent \
+        --shell /usr/sbin/nologin searchengine-local-mcp-agent
+fi
+
+chmod 600 /etc/searchengine/local-mcp-agent.env
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable searchengine-local-mcp-agent.service
+    systemctl start searchengine-local-mcp-agent.service || true
+fi
+
+echo "searchengine-local-mcp-agent installed."
+echo "Set LOCAL_MCP_AGENT_ALLOWLIST_ROOT in /etc/searchengine/local-mcp-agent.env -- the one"
+echo "directory this agent may read/write files in and run commands under. Make sure the"
+echo "searchengine-local-mcp-agent system user can read/write it (e.g. chown or a shared group),"
+echo "then: systemctl restart searchengine-local-mcp-agent"
+echo "On first successful start it generates a bearer token and prints it ONCE to the journal"
+echo "(journalctl -u searchengine-local-mcp-agent) -- paste that into the chat page's"
+echo "\"Add MCP server\" API key field, with this host's address as the server URL."
+exit 0

@@ -114,6 +114,17 @@ The × on a tab closes it. For an unpinned tab this discards it with no confirma
 
 The paperclip button uploads a file for the model to read during this conversation -- it doesn't inject the contents into your message; the model discovers and reads it via its file-access tools the next time it looks. Attached files (and any the model produces via write_file) show up as small boxes below the transcript with a real download link, a view (eye) icon that opens an inline preview -- images render directly, text/JSON/YAML files show in a plain-text view, anything else shows a "no preview available" message with a note to use the download link instead -- and a × to delete immediately, no confirmation needed. Only a pinned tab can attach files -- the paperclip is disabled (with a tooltip explaining why) until you pin the tab. Requires a signed-in account with the files feature configured; a deployment without that feature shows no file boxes.
 
+## Approving a command on your own machine
+
+If you've registered a personal [local-mcp-agent](local-mcp-agent.md) MCP
+server, a running turn that reaches for its `run_shell` tool pauses with an
+inline prompt in the status area -- naming which server asked and the
+exact command it wants to run -- with **Approve** and **Deny** buttons.
+Nothing runs until you answer (or until a few minutes pass unanswered,
+which is treated the same as Deny); see that page's "What happens in chat
+when the model wants to run a command" for the full walkthrough. Anyone
+without such a server configured never sees this prompt at all.
+
 ## Citations and tool results
 
 When the model uses a tool mid-answer -- fetching a URL, running a search, writing a file -- that call shows up as a small closed-by-default fold under the answer, one per call. Expanding a fetch fold shows the retrieved URL (a real clickable link) with the raw response in a nested fold; a search fold shows the query and, where recognizable, the top links directly, with raw JSON available. This is how you check what the model actually looked at before trusting an answer, without cluttering the reply unless you ask for it. In a pinned chat these folds are saved with the answer and are still there after a reload (see "Thinking and tool results survive a reload" above).

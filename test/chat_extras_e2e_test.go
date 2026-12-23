@@ -36,7 +36,7 @@ func (stubMCPSession) Close() {}
 
 type stubMCPProvider struct{ output string }
 
-func (p stubMCPProvider) Open(context.Context, []domain.MCPServer, map[string]string) (ports.MCPSession, []domain.MCPTool) {
+func (p stubMCPProvider) Open(context.Context, []domain.MCPServer, map[string]string, ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
 	return stubMCPSession{output: p.output}, []domain.MCPTool{{
 		Name: "web_search", Description: "Search the web.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`),
 	}}

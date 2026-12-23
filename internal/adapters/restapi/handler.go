@@ -614,6 +614,7 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/chat/jobs", h.requireAuthAPI(h.handleChatJobList))
 	mux.HandleFunc("GET /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobGet))
 	mux.HandleFunc("DELETE /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobDelete))
+	mux.HandleFunc("POST /chat/jobs/{id}/approve", h.requireAuthAPI(h.handleChatJobApprove))
 	mux.HandleFunc("/agents", h.requireAuthAPI(h.handleChatAgents))
 	mux.HandleFunc("/session", h.requireAuthAPI(h.handleSession))
 	mux.HandleFunc("/account", h.requireAuthPage(h.handleAccountPage))

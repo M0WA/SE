@@ -41,6 +41,23 @@ const (
 	maxChatMessageContentLength = 32000
 )
 
+// chatElicitTimeout bounds how long runChatJob's OnElicit closure blocks
+// waiting for a human to resolve one pending approval (POST
+// /chat/jobs/{id}/approve) before auto-denying it. Must stay under
+// mcpclient's callTimeout (5 minutes): the wait happens INSIDE that same
+// CallTool round-trip (an MCP server's elicitation request blocks its own
+// in-flight tool call), so a timeout here at or past that ceiling would
+// never fire -- the round-trip itself would time out first and the human's
+// still-pending decision would be meaningless. 3 minutes leaves a solid
+// ~2-minute margin for the rest of that round-trip (network plus whatever
+// the tool actually does once approved) while still giving a human
+// realistically glancing at their chat tab -- not necessarily watching it --
+// a fair chance to see and act on the prompt before it's auto-denied.
+// var, not const, solely so chat_jobs_internal_test.go can shrink it for a
+// fast, deterministic test of the auto-deny branch -- never written to
+// outside a test.
+var chatElicitTimeout = 3 * time.Minute
+
 type chatRequest struct {
 	Messages []domain.ChatMessage `json:"messages"`
 	// WebSearch, when present, overrides the admin default for this
@@ -542,6 +559,7 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 			TokenUsage:  chatTokenUsageResponse(usage),
 		})
 	}
+	opts.OnElicit = h.chatJobElicitFunc(job)
 	result, err := h.chat.Chat(job.ctx, messages, opts)
 	if h.finishInterruptedChatJob(job) {
 		return
@@ -571,6 +589,36 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 		}
 	}
 	h.chatJobs.finish(job, chatJobOutcome{status: chatJobDone, result: &resp})
+}
+
+// chatJobElicitFunc builds job's ports.ElicitFunc: on each call it records
+// the pending approval on the job (setPending), blocks on the returned
+// channel for either the human's decision (POST /chat/jobs/{id}/approve,
+// see handleChatJobApprove) or chatElicitTimeout/job.ctx ending -- whichever
+// comes first -- and always clears the pending state before returning,
+// whether resolved, timed out, or interrupted. A nil channel (job no longer
+// running -- a race against the turn finishing by some other means right as
+// a tool call started eliciting) fails the elicitation at once rather than
+// blocking on nothing.
+func (h *Handler) chatJobElicitFunc(job *chatJob) ports.ElicitFunc {
+	return func(ctx context.Context, serverName, message string) (bool, error) {
+		ch := h.chatJobs.setPending(job, serverName, message)
+		if ch == nil {
+			return false, errors.New("chat job is no longer running")
+		}
+		timer := time.NewTimer(chatElicitTimeout)
+		defer timer.Stop()
+		select {
+		case approved := <-ch:
+			return approved, nil
+		case <-timer.C:
+			h.chatJobs.clearPendingIfCurrent(job, ch)
+			return false, errors.New("timed out waiting for human approval")
+		case <-ctx.Done():
+			h.chatJobs.clearPendingIfCurrent(job, ch)
+			return false, ctx.Err()
+		}
+	}
 }
 
 // finishInterruptedChatJob classifies a turn whose context ended -- even when
@@ -631,12 +679,24 @@ type chatJobDoneBody struct {
 // omitempty), same as today. TokenUsage is a pointer here (unlike
 // chatResponse's own always-present value field) specifically so it, too,
 // can be omitted while no progress has been reported yet.
+// PendingApproval is populated from the job's current pending elicitation
+// (see chatJobStore.setPending) while one is outstanding, omitted
+// otherwise -- the page shows it as an Approve/Deny prompt and resolves it
+// with POST /chat/jobs/{id}/approve.
 type chatJobRunningBody struct {
 	chatJobBase
-	ElapsedSeconds int                      `json:"elapsed_seconds"`
-	ToolResults    []toolCallResultResponse `json:"tool_results,omitempty"`
-	Thinking       []thinkingBlockResponse  `json:"thinking,omitempty"`
-	TokenUsage     *chatTokenUsageResponse  `json:"token_usage,omitempty"`
+	ElapsedSeconds  int                      `json:"elapsed_seconds"`
+	ToolResults     []toolCallResultResponse `json:"tool_results,omitempty"`
+	Thinking        []thinkingBlockResponse  `json:"thinking,omitempty"`
+	TokenUsage      *chatTokenUsageResponse  `json:"token_usage,omitempty"`
+	PendingApproval *pendingApprovalResponse `json:"pending_approval,omitempty"`
+}
+
+// pendingApprovalResponse is the wire shape of a chatJobPendingView: which
+// MCP server asked, and its own human-readable confirmation message.
+type pendingApprovalResponse struct {
+	ServerName string `json:"server_name"`
+	Message    string `json:"message"`
 }
 
 // writeNoStoreJSON is writeJSON with Cache-Control: no-store, for job and
@@ -660,6 +720,9 @@ func (v chatJobView) body() any {
 			}
 			usage := v.partial.TokenUsage
 			rb.TokenUsage = &usage
+		}
+		if v.pending != nil {
+			rb.PendingApproval = &pendingApprovalResponse{ServerName: v.pending.serverName, Message: v.pending.message}
 		}
 		return rb
 	case chatJobDone:
@@ -716,6 +779,42 @@ func (h *Handler) handleChatJobDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeNoStoreJSON(w, http.StatusOK, map[string]string{"job_id": v.id, "status": v.status})
+}
+
+// chatJobApproveRequest is POST /chat/jobs/{id}/approve's body.
+type chatJobApproveRequest struct {
+	Approved bool `json:"approved"`
+}
+
+// handleChatJobApprove resolves one of the caller's own running jobs'
+// current pending MCP elicitation (see chatJobElicitFunc) with the human's
+// approved/denied decision -- same owner-only scoping as every other
+// /chat/jobs/{id} endpoint (h.chatJobOwner). 404 for an unknown, foreign, or
+// expired job id (same as GET/DELETE); 409 when the job exists but has
+// nothing pending right now (already resolved, timed out, or the turn never
+// elicited at all) -- consistent with this file's other conflict-shaped
+// admission error (chatBusyError, also 409).
+func (h *Handler) handleChatJobApprove(w http.ResponseWriter, r *http.Request) {
+	owner, ok := h.chatJobOwner(r)
+	if !ok {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	req, ok := decodeJSON[chatJobApproveRequest](w, r)
+	if !ok {
+		return
+	}
+	err := h.chatJobs.resolvePending(owner, r.PathValue("id"), req.Approved)
+	w.Header().Set("Cache-Control", "no-store")
+	switch {
+	case errors.Is(err, errChatJobNotFound):
+		http.Error(w, chatJobNotFound, http.StatusNotFound)
+		return
+	case errors.Is(err, errChatJobNoPendingToResolve):
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"job_id": r.PathValue("id"), "approved": req.Approved})
 }
 
 // chatJobSummary is one GET /chat/jobs entry: no answers.

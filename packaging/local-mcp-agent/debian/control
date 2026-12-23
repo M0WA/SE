@@ -1,0 +1,20 @@
+Package: searchengine-local-mcp-agent
+Version: 1.0.0
+Section: admin
+Priority: optional
+Architecture: amd64
+Maintainer: Your Name <your-email@example.com>
+Depends: libc6 (>= 2.31), systemd, adduser
+Description: Self-service MCP agent letting searchengine's chat run commands on your own machine
+ A standalone MCP server you run on your OWN machine (never on
+ se.mo-sys.de) so searchengine's chat backend can, with your explicit
+ per-command approval, run shell commands and read/write files there.
+ Register it from the chat page's self-service "Add MCP server" form
+ (Transport: http) using this host's address and the bearer token printed
+ to the systemd journal on first start. See
+ https://github.com/M0WA/SE/blob/main/packaging/local-mcp-agent/README.md.
+ .
+ Deliberately packaged separately from the main searchengine package --
+ it is meant to run on an end user's own computer, not on any host this
+ repository's own deployment controls, and runs as its own unprivileged
+ system user rather than root.

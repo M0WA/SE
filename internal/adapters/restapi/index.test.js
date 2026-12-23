@@ -4715,3 +4715,235 @@ test('pollChatJobOnce removes the live element when the job ends in error, not j
   assert.equal(job.liveEl, null);
   assert.equal(document.getElementById('chat-messages').children.length, 0);
 });
+
+// --- renderPendingApproval / resolvePendingApproval: the inline Approve/Deny prompt for a job's
+// pending_approval (see chat_jobs.go's setPending/resolvePending, handleChatJobApprove) ---------
+
+test('renderPendingApproval renders nothing when the job has no pending approval', () => {
+  const { renderPendingApproval, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({});
+  renderPendingApproval(activeTab(), job);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+  assert.equal(job.pendingEl, null);
+});
+
+test('renderPendingApproval does nothing for a non-active tab', () => {
+  const { renderPendingApproval, activeTab, newChatTab, newChatJob } = loadFixture();
+  const original = activeTab();
+  newChatTab(); // switches the active tab away from `original`
+  const job = newChatJob({ pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(original, job);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+  assert.equal(job.pendingEl, null);
+});
+
+test('renderPendingApproval shows the server name and message, with Approve/Deny buttons', () => {
+  const { renderPendingApproval, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ pending: { server_name: 'local-mcp-agent', message: 'run_shell: rm -rf /tmp/x' } });
+  renderPendingApproval(activeTab(), job);
+  const chatMessages = document.getElementById('chat-messages');
+  assert.equal(chatMessages.children.length, 1);
+  const el = chatMessages.children[0];
+  assert.equal(el, job.pendingEl);
+  assert.ok(el.classList.contains('chat-pending-approval'));
+  assert.ok(el.classList.contains('chat-msg-assistant'));
+  assert.ok(el.textContent.includes('local-mcp-agent'));
+  assert.ok(el.textContent.includes('run_shell: rm -rf /tmp/x'));
+  assert.equal(el.querySelectorAll('button').length, 2);
+  assert.equal(el.querySelector('.chat-pending-approval-approve').textContent, 'Approve');
+  assert.equal(el.querySelector('.chat-pending-approval-deny').textContent, 'Deny');
+});
+
+test('renderPendingApproval reuses the element for an unchanged approval, rebuilds for a different one, removes once resolved', () => {
+  const { renderPendingApproval, activeTab, newChatJob } = loadFixture();
+  const scrolls = [];
+  window.HTMLElement.prototype.scrollIntoView = function () { scrolls.push(this); };
+  const job = newChatJob({ pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+
+  renderPendingApproval(activeTab(), job);
+  const first = job.pendingEl;
+  renderPendingApproval(activeTab(), job);
+  assert.equal(job.pendingEl, first, 'an unchanged pending approval must not rebuild the element');
+  assert.equal(scrolls.length, 1, 'must not scroll again on an unchanged update');
+
+  job.pending = { server_name: 'local-mcp-agent', message: 'run_shell: rm -rf /' };
+  renderPendingApproval(activeTab(), job);
+  assert.notEqual(job.pendingEl, first, 'a different pending approval must rebuild the element');
+  assert.equal(document.getElementById('chat-messages').children.length, 1);
+  assert.equal(scrolls.length, 2);
+
+  job.pending = null;
+  renderPendingApproval(activeTab(), job);
+  assert.equal(job.pendingEl, null);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+});
+
+test('resolvePendingApproval POSTs approved:true, clears the prompt, and wakes the poll loop on success', async () => {
+  const { renderPendingApproval, resolvePendingApproval, activeTab, newChatJob } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return jsonResponse({ job_id: 'job1', approved: true });
+  };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  const approveBtn = job.pendingEl.querySelector('.chat-pending-approval-approve');
+  const denyBtn = job.pendingEl.querySelector('.chat-pending-approval-deny');
+  let woke = false;
+  job.wake = () => { woke = true; };
+
+  await resolvePendingApproval(activeTab(), job, true, approveBtn, denyBtn);
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/chat/jobs/job1/approve');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: true });
+  assert.equal(job.pendingEl, null);
+  assert.equal(job.pending, null);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+  assert.ok(woke, 'must wake the poll loop so the unblocked tool call\'s progress shows up sooner');
+});
+
+test('resolvePendingApproval POSTs approved:false for Deny', async () => {
+  const { renderPendingApproval, resolvePendingApproval, activeTab, newChatJob } = loadFixture();
+  let body = null;
+  global.fetch = async (url, init) => {
+    body = JSON.parse(init.body);
+    return jsonResponse({ job_id: 'job1', approved: false });
+  };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  const approveBtn = job.pendingEl.querySelector('.chat-pending-approval-approve');
+  const denyBtn = job.pendingEl.querySelector('.chat-pending-approval-deny');
+
+  await resolvePendingApproval(activeTab(), job, false, approveBtn, denyBtn);
+
+  assert.deepEqual(body, { approved: false });
+  assert.equal(job.pendingEl, null);
+});
+
+test('resolvePendingApproval re-enables the buttons and reports the error on a non-ok response, leaving the prompt', async () => {
+  const { renderPendingApproval, resolvePendingApproval, activeTab, newChatJob } = loadFixture();
+  global.fetch = async () => ({ ok: false, status: 409, text: async () => 'this chat job has no pending approval to resolve' });
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  const approveBtn = job.pendingEl.querySelector('.chat-pending-approval-approve');
+  const denyBtn = job.pendingEl.querySelector('.chat-pending-approval-deny');
+
+  await resolvePendingApproval(activeTab(), job, true, approveBtn, denyBtn);
+
+  assert.equal(approveBtn.disabled, false);
+  assert.equal(denyBtn.disabled, false);
+  assert.ok(job.pendingEl, 'the prompt stays -- only the next poll\'s own pending_approval clears it');
+  assert.equal(
+    document.getElementById('chat-status').textContent,
+    'Could not record decision: this chat job has no pending approval to resolve',
+  );
+});
+
+test('resolvePendingApproval reports a network error and re-enables the buttons', async () => {
+  const { renderPendingApproval, resolvePendingApproval, activeTab, newChatJob } = loadFixture();
+  global.fetch = async () => { throw new Error('network down'); };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  const approveBtn = job.pendingEl.querySelector('.chat-pending-approval-approve');
+  const denyBtn = job.pendingEl.querySelector('.chat-pending-approval-deny');
+
+  await resolvePendingApproval(activeTab(), job, true, approveBtn, denyBtn);
+
+  assert.equal(approveBtn.disabled, false);
+  assert.equal(denyBtn.disabled, false);
+  assert.equal(document.getElementById('chat-status').textContent, 'Could not reach the server to record decision.');
+});
+
+test('resolvePendingApproval ignores a second call while the first is still in flight', async () => {
+  const { renderPendingApproval, resolvePendingApproval, activeTab, newChatJob } = loadFixture();
+  let callCount = 0;
+  let settle;
+  global.fetch = () => {
+    callCount++;
+    return new Promise((resolve) => { settle = resolve; });
+  };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  const approveBtn = job.pendingEl.querySelector('.chat-pending-approval-approve');
+  const denyBtn = job.pendingEl.querySelector('.chat-pending-approval-deny');
+
+  const first = resolvePendingApproval(activeTab(), job, true, approveBtn, denyBtn);
+  const second = resolvePendingApproval(activeTab(), job, true, approveBtn, denyBtn);
+  settle(jsonResponse({ job_id: 'job1', approved: true }));
+  await Promise.all([first, second]);
+
+  assert.equal(callCount, 1, 'a decision already in flight must not fire a second request');
+  assert.equal(job.pendingEl, null);
+});
+
+test('clicking Approve calls POST /chat/jobs/{id}/approve with approved:true', async () => {
+  const { renderPendingApproval, activeTab, newChatJob } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return jsonResponse({ job_id: 'job1', approved: true });
+  };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  job.pendingEl.querySelector('.chat-pending-approval-approve').click();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/chat/jobs/job1/approve');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: true });
+});
+
+test('clicking Deny calls POST /chat/jobs/{id}/approve with approved:false', async () => {
+  const { renderPendingApproval, activeTab, newChatJob } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return jsonResponse({ job_id: 'job1', approved: false });
+  };
+  const job = newChatJob({ id: 'job1', pending: { server_name: 'local-mcp-agent', message: 'run_shell: ls' } });
+  renderPendingApproval(activeTab(), job);
+  job.pendingEl.querySelector('.chat-pending-approval-deny').click();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: false });
+});
+
+test('pollChatJobOnce surfaces pending_approval from the poll response, and clears it once resolved server-side', async () => {
+  const mock = mockChatJobFetch({
+    poll: (id, job) => {
+      if (job.polls === 1) {
+        return jsonResponse({
+          job_id: id, status: 'running', started_at: new Date().toISOString(),
+          pending_approval: { server_name: 'local-mcp-agent', message: 'run_shell: rm -rf /tmp/x' },
+        });
+      }
+      if (job.polls === 2) {
+        return jsonResponse({ job_id: id, status: 'running', started_at: new Date().toISOString() });
+      }
+      return undefined;
+    },
+    result: { answer: 'done' },
+  });
+  mock.jobs.set('job1', { request: {}, polls: 0 });
+  const { pollChatJobOnce, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ id: 'job1' });
+  activeTab().job = job;
+
+  await pollChatJobOnce(activeTab(), job);
+  assert.deepEqual(job.pending, { server_name: 'local-mcp-agent', message: 'run_shell: rm -rf /tmp/x' });
+  let el = document.getElementById('chat-messages').children[0];
+  assert.ok(el.classList.contains('chat-pending-approval'));
+
+  await pollChatJobOnce(activeTab(), job);
+  assert.equal(job.pending, null);
+  assert.equal(document.getElementById('chat-messages').children.length, 0);
+
+  await pollChatJobOnce(activeTab(), job);
+  el = document.getElementById('chat-messages').children[0];
+  assert.equal(el.querySelector('.chat-msg-bubble').textContent, 'done');
+});

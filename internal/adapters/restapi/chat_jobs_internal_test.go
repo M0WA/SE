@@ -1,7 +1,9 @@
 package restapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 
 	"searchengine/internal/application"
 	"searchengine/internal/domain"
+	"searchengine/internal/ports"
 )
 
 // testClock is a hand-advanced clock for the job store.
@@ -404,10 +407,11 @@ func TestChatHandlers_RefuseWithoutASession(t *testing.T) {
 	}}, nil, nil, nil, nil, nil, application.VisionConfig{})
 	h := New(Config{Chat: svc})
 	for name, call := range map[string]func(http.ResponseWriter, *http.Request){
-		"post":   h.handleChat,
-		"get":    h.handleChatJobGet,
-		"delete": h.handleChatJobDelete,
-		"list":   h.handleChatJobList,
+		"post":    h.handleChat,
+		"get":     h.handleChatJobGet,
+		"delete":  h.handleChatJobDelete,
+		"list":    h.handleChatJobList,
+		"approve": h.handleChatJobApprove,
 	} {
 		method := http.MethodGet
 		var body *strings.Reader = strings.NewReader("")
@@ -416,6 +420,8 @@ func TestChatHandlers_RefuseWithoutASession(t *testing.T) {
 			method, body = http.MethodPost, strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`)
 		case "delete":
 			method = http.MethodDelete
+		case "approve":
+			method, body = http.MethodPost, strings.NewReader(`{"approved":true}`)
 		}
 		rec := httptest.NewRecorder()
 		call(rec, httptest.NewRequest(method, "/x", body))
@@ -499,6 +505,99 @@ func TestChatJobView_Body_RunningWithPartial(t *testing.T) {
 	}
 }
 
+// --- pending-approval store methods ---
+
+func TestChatJobStore_SetPending_RunningJobIsVisibleViaGet(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	ch := s.setPending(j, "srv", "confirm?")
+	if ch == nil {
+		t.Fatal("expected a non-nil channel for a running job")
+	}
+	v, ok := s.get("alice", j.id)
+	if !ok || v.pending == nil || v.pending.serverName != "srv" || v.pending.message != "confirm?" {
+		t.Fatalf("expected the pending approval visible via get, got %+v ok=%v", v, ok)
+	}
+}
+
+func TestChatJobStore_SetPending_FinishedJobReturnsNilChannel(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	s.finish(j, chatJobOutcome{status: chatJobDone, result: &chatResponse{}})
+	if ch := s.setPending(j, "srv", "confirm?"); ch != nil {
+		t.Error("expected a nil channel for a job that is no longer running")
+	}
+}
+
+func TestChatJobStore_ResolvePending_DeliversAndClears(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	ch := s.setPending(j, "srv", "confirm?")
+	if err := s.resolvePending("alice", j.id, true); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	select {
+	case got := <-ch:
+		if !got {
+			t.Error("expected the delivered decision to be true")
+		}
+	default:
+		t.Fatal("expected a decision delivered on the channel")
+	}
+	v, _ := s.get("alice", j.id)
+	if v.pending != nil {
+		t.Error("expected the pending approval cleared after resolving")
+	}
+}
+
+func TestChatJobStore_ResolvePending_NotFoundCases(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	s.setPending(j, "srv", "confirm?")
+	if err := s.resolvePending("alice", "unknown-id", true); !errors.Is(err, errChatJobNotFound) {
+		t.Errorf("unknown id: got %v, want errChatJobNotFound", err)
+	}
+	if err := s.resolvePending("bob", j.id, true); !errors.Is(err, errChatJobNotFound) {
+		t.Errorf("foreign owner: got %v, want errChatJobNotFound", err)
+	}
+}
+
+func TestChatJobStore_ResolvePending_NoPendingToResolve(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	if err := s.resolvePending("alice", j.id, true); !errors.Is(err, errChatJobNoPendingToResolve) {
+		t.Errorf("got %v, want errChatJobNoPendingToResolve", err)
+	}
+	// Resolving twice: the second call finds nothing pending either.
+	s.setPending(j, "srv", "confirm?")
+	if err := s.resolvePending("alice", j.id, true); err != nil {
+		t.Fatalf("unexpected error on first resolve: %v", err)
+	}
+	if err := s.resolvePending("alice", j.id, true); !errors.Is(err, errChatJobNoPendingToResolve) {
+		t.Errorf("second resolve: got %v, want errChatJobNoPendingToResolve", err)
+	}
+}
+
+func TestChatJobStore_ClearPendingIfCurrent_OnlyClearsItsOwnChannel(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	ch1 := s.setPending(j, "srv1", "first?")
+	// A stale reference to an already-superseded pending (e.g. a timeout
+	// firing after a newer elicitation already replaced it) must not clobber
+	// the current one.
+	ch2 := s.setPending(j, "srv2", "second?")
+	s.clearPendingIfCurrent(j, ch1)
+	v, _ := s.get("alice", j.id)
+	if v.pending == nil || v.pending.serverName != "srv2" {
+		t.Fatalf("expected the current (second) pending untouched, got %+v", v.pending)
+	}
+	s.clearPendingIfCurrent(j, ch2)
+	v, _ = s.get("alice", j.id)
+	if v.pending != nil {
+		t.Errorf("expected the current pending cleared, got %+v", v.pending)
+	}
+}
+
 // TestRunChatJob_OnProgressReachesPartialWhileRunning proves runChatJob
 // actually wires opts.OnProgress to chatJobStore.setPartial: a multi-round
 // tool-calling turn (simulated by a completer whose first response carries
@@ -543,5 +642,379 @@ func TestRunChatJob_OnProgressReachesPartialWhileRunning(t *testing.T) {
 	v, ok := h.chatJobs.get("alice", j.id)
 	if !ok || v.status != chatJobDone || v.result.Answer != "final answer" {
 		t.Fatalf("expected the turn to finish normally afterwards: %+v ok=%v", v, ok)
+	}
+}
+
+// --- POST /chat/jobs/{id}/approve: full end-to-end elicitation round trip ---
+//
+// chat_test.go's own fakeMCPToolProvider (package restapi_test) ignores the
+// elicit func Open is handed entirely, so it can't exercise
+// chatJobElicitFunc/handleChatJobApprove's real wait-for-a-human path. The
+// small MCP fakes below actually call it, from inside a real (fake) tool
+// call, same as a real MCP server's tool handler calling back into the
+// elicitation handler mid CallTool.
+
+// elicitMCPServerStore is a minimal ports.MCPServerStore fake -- just
+// enough to make ChatService.Chat see one active server and call Open.
+type elicitMCPServerStore struct{ servers []domain.MCPServer }
+
+func (f *elicitMCPServerStore) ListMCPServers(context.Context) ([]domain.MCPServer, error) {
+	return f.servers, nil
+}
+func (f *elicitMCPServerStore) CreateMCPServer(context.Context, domain.MCPServer) error { return nil }
+func (f *elicitMCPServerStore) UpdateMCPServer(context.Context, domain.MCPServer) error { return nil }
+func (f *elicitMCPServerStore) DeleteMCPServer(context.Context, string) error           { return nil }
+
+// elicitSession is a ports.MCPSession whose one tool, when called, blocks on
+// the elicit func Open was handed -- denied (or erroring) becomes the tool
+// call's own error, approved becomes a plain text result, same shape
+// mcpclient's real elicitationHandlerFor-driven round trip has.
+type elicitSession struct {
+	elicit              ports.ElicitFunc
+	serverName, message string
+}
+
+func (s *elicitSession) CallTool(ctx context.Context, _, _ string) (string, error) {
+	approved, err := s.elicit(ctx, s.serverName, s.message)
+	if err != nil {
+		return "", err
+	}
+	if !approved {
+		return "", errors.New("user denied")
+	}
+	return "approved", nil
+}
+func (s *elicitSession) Close() {}
+
+// elicitProvider is a minimal ports.MCPToolProvider fake exposing one tool,
+// "confirm_action", backed by an elicitSession.
+type elicitProvider struct{ serverName, message string }
+
+func (p *elicitProvider) Open(_ context.Context, _ []domain.MCPServer, _ map[string]string, elicit ports.ElicitFunc) (ports.MCPSession, []domain.MCPTool) {
+	return &elicitSession{elicit: elicit, serverName: p.serverName, message: p.message}, []domain.MCPTool{
+		{Name: "confirm_action", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+	}
+}
+
+// toolThenFinalCompleter is a ports.ChatCompleter whose first call makes a
+// tool call (triggering the elicitSession above) and whose second call (the
+// follow-up round after the tool result) returns a plain final answer.
+type toolThenFinalCompleter struct{ calls int }
+
+func (c *toolThenFinalCompleter) Complete(context.Context, domain.ChatEndpoint, []domain.ChatMessage, []domain.ToolDef) (domain.ChatMessage, error) {
+	c.calls++
+	if c.calls == 1 {
+		return domain.ChatMessage{Role: domain.ChatRoleAssistant, ToolCalls: []domain.ToolCall{
+			{ID: "call_1", Name: "confirm_action", Arguments: "{}"},
+		}}, nil
+	}
+	return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "final answer"}, nil
+}
+
+// newElicitFixture builds a Handler whose single chat endpoint always routes
+// through one active MCP server named serverName, whose one tool elicits
+// message and blocks on the human's decision -- plus a logged-in session
+// cookie to drive it through the real HTTP routes.
+func newElicitFixture(t *testing.T, serverName, message string) (*Handler, *http.Cookie) {
+	t.Helper()
+	servers := &elicitMCPServerStore{servers: []domain.MCPServer{{ID: "s1", Name: serverName, Transport: "http", BaseURL: "http://example.invalid", Enabled: true}}}
+	provider := &elicitProvider{serverName: serverName, message: message}
+	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, &toolThenFinalCompleter{},
+		servers, provider, nil, nil, nil, application.VisionConfig{})
+	store := newSessionStore()
+	h := New(Config{Chat: svc, Sessions: store})
+	tok := randomToken()
+	if err := store.CreateSession(context.Background(), tok, time.Now().Add(time.Hour), domain.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	return h, &http.Cookie{Name: sessionCookieName, Value: tok}
+}
+
+// startElicitJob POSTs a turn that will elicit, returning its job id.
+func startElicitJob(t *testing.T, h *Handler, cookie *http.Cookie) string {
+	t.Helper()
+	body := `{"messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/chat", strings.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("POST /chat: %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted struct {
+		JobID string `json:"job_id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &accepted); err != nil || accepted.JobID == "" {
+		t.Fatalf("bad 202 body %q", rec.Body.String())
+	}
+	return accepted.JobID
+}
+
+// waitPendingApproval polls GET /chat/jobs/{id} until pending_approval
+// appears, returning its decoded body.
+func waitPendingApproval(t *testing.T, h *Handler, cookie *http.Cookie, id string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		req := httptest.NewRequest(http.MethodGet, "/chat/jobs/"+id, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.RoutesSearch().ServeHTTP(rec, req)
+		var job map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &job)
+		if job["pending_approval"] != nil {
+			return job
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s never reached pending_approval, last body %v", id, job)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func approveJob(h *Handler, cookie *http.Cookie, id string, approved bool) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]any{"approved": approved})
+	req := httptest.NewRequest(http.MethodPost, "/chat/jobs/"+id+"/approve", bytes.NewReader(body))
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	return rec
+}
+
+func waitJobStatus(t *testing.T, h *Handler, cookie *http.Cookie, id, want string) map[string]any {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		req := httptest.NewRequest(http.MethodGet, "/chat/jobs/"+id, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.RoutesSearch().ServeHTTP(rec, req)
+		var job map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &job)
+		if job["status"] == want {
+			return job
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s stuck at %v, want %s", id, job["status"], want)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+func TestChatJobApprove_ApprovedFlowsThroughToTheToolResult(t *testing.T) {
+	h, cookie := newElicitFixture(t, "my-server", "please confirm the action")
+	id := startElicitJob(t, h, cookie)
+	pending := waitPendingApproval(t, h, cookie, id)
+	pa, ok := pending["pending_approval"].(map[string]any)
+	if !ok || pa["server_name"] != "my-server" || pa["message"] != "please confirm the action" {
+		t.Fatalf("pending_approval = %v", pending["pending_approval"])
+	}
+
+	rec := approveJob(h, cookie, id, true)
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != http.StatusOK || body["job_id"] != id || body["approved"] != true {
+		t.Fatalf("approve: %d %v", rec.Code, body)
+	}
+
+	job := waitJobStatus(t, h, cookie, id, chatJobDone)
+	if job["answer"] != "final answer" {
+		t.Fatalf("job = %v", job)
+	}
+	results, ok := job["tool_results"].([]any)
+	if !ok || len(results) != 1 {
+		t.Fatalf("tool_results = %v", job["tool_results"])
+	}
+	tr := results[0].(map[string]any)
+	if tr["output"] != "approved" || tr["err"] != nil {
+		t.Errorf("tool result = %v", tr)
+	}
+	if job["pending_approval"] != nil {
+		t.Errorf("a done job must not carry pending_approval: %v", job)
+	}
+}
+
+func TestChatJobApprove_DeniedSurfacesAsAToolError(t *testing.T) {
+	h, cookie := newElicitFixture(t, "my-server", "please confirm")
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+
+	rec := approveJob(h, cookie, id, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+
+	job := waitJobStatus(t, h, cookie, id, chatJobDone)
+	results := job["tool_results"].([]any)
+	tr := results[0].(map[string]any)
+	if !strings.Contains(fmt.Sprint(tr["err"]), "user denied") {
+		t.Errorf("tool result = %v", tr)
+	}
+}
+
+func TestChatJobApprove_UnknownAndForeignJobAre404(t *testing.T) {
+	h, cookie := newElicitFixture(t, "srv", "msg")
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+
+	if rec := approveJob(h, cookie, "nope", true); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown id: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	store := h.sessions
+	bobTok := randomToken()
+	if err := store.CreateSession(context.Background(), bobTok, time.Now().Add(time.Hour), domain.RoleAdmin, ""); err != nil {
+		t.Fatal(err)
+	}
+	bobCookie := &http.Cookie{Name: sessionCookieName, Value: bobTok}
+	if rec := approveJob(h, bobCookie, id, true); rec.Code != http.StatusNotFound {
+		t.Errorf("foreign job: got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := approveJob(h, nil, id, true); rec.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// The real pending approval is untouched by any of the above.
+	rec := approveJob(h, cookie, id, true)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the owner's own approve must still work afterwards: %d %s", rec.Code, rec.Body.String())
+	}
+	waitJobStatus(t, h, cookie, id, chatJobDone)
+}
+
+func TestChatJobApprove_NoPendingToResolveIs409(t *testing.T) {
+	h, cookie := newElicitFixture(t, "srv", "msg")
+
+	// A running job that never elicits at all has nothing pending, ever.
+	// Built directly against the store (no real background goroutine
+	// attached) rather than racing a real turn's own background goroutine
+	// to see whether it started eliciting yet -- that race is exactly what a
+	// *second* resolve (below) legitimately depends on timing for, which
+	// this plain case must not.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(cookie)
+	owner, ok := h.chatJobOwner(req)
+	if !ok {
+		t.Fatal("expected an owner for the cookie")
+	}
+	neverElicits, _, err := h.chatJobs.create(owner, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer neverElicits.cancel()
+	rec := approveJob(h, cookie, neverElicits.id, true)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errChatJobNoPendingToResolve.Error()) {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Resolving a SECOND time, after it legitimately WAS pending and got
+	// resolved, is also a 409 -- not resurrected, not a crash.
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+	if rec := approveJob(h, cookie, id, true); rec.Code != http.StatusOK {
+		t.Fatalf("first real approve: %d %s", rec.Code, rec.Body.String())
+	}
+	waitJobStatus(t, h, cookie, id, chatJobDone)
+	if rec := approveJob(h, cookie, id, true); rec.Code != http.StatusConflict {
+		t.Errorf("approving a done job: got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestChatJobApprove_TimesOutAndAutoDenies proves chatJobElicitFunc's own
+// timeout path: shrinking chatElicitTimeout makes the pending approval
+// auto-deny itself with nobody ever calling POST .../approve, surfacing as
+// the tool call's own error and the turn finishing normally (done), not
+// stuck or errored as a whole.
+func TestChatJobApprove_TimesOutAndAutoDenies(t *testing.T) {
+	old := chatElicitTimeout
+	chatElicitTimeout = 20 * time.Millisecond
+	defer func() { chatElicitTimeout = old }()
+
+	h, cookie := newElicitFixture(t, "srv", "msg")
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+
+	job := waitJobStatus(t, h, cookie, id, chatJobDone)
+	results := job["tool_results"].([]any)
+	tr := results[0].(map[string]any)
+	if !strings.Contains(fmt.Sprint(tr["err"]), "timed out waiting for human approval") {
+		t.Errorf("tool result = %v", tr)
+	}
+	// The pending approval is cleared once timed out -- a late POST .../approve
+	// finds nothing to resolve.
+	if rec := approveJob(h, cookie, id, true); rec.Code != http.StatusConflict {
+		t.Errorf("late approve after timeout: got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestChatJobApprove_CancelDuringElicitationInterruptsCleanly proves DELETE
+// /chat/jobs/{id} while a tool call is blocked waiting for a human decision
+// unblocks it (via job.ctx.Done(), chatJobElicitFunc's third select case)
+// and the turn still ends up cancelled overall -- not stuck forever, not
+// misreported as done.
+func TestChatJobApprove_CancelDuringElicitationInterruptsCleanly(t *testing.T) {
+	h, cookie := newElicitFixture(t, "srv", "msg")
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+
+	req := httptest.NewRequest(http.MethodDelete, "/chat/jobs/"+id, nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE: %d %s", rec.Code, rec.Body.String())
+	}
+
+	job := waitJobStatus(t, h, cookie, id, chatJobCancelled)
+	if job["pending_approval"] != nil {
+		t.Errorf("a cancelled job must not carry pending_approval: %v", job)
+	}
+}
+
+// TestChatJobApprove_MalformedBodyIs400 proves a non-JSON body is rejected
+// by decodeJSON's own standard "invalid JSON body" 400, same as every other
+// JSON-bodied endpoint in this file -- before resolvePending is even
+// reached.
+func TestChatJobApprove_MalformedBodyIs400(t *testing.T) {
+	h, cookie := newElicitFixture(t, "srv", "msg")
+	id := startElicitJob(t, h, cookie)
+	waitPendingApproval(t, h, cookie, id)
+
+	req := httptest.NewRequest(http.MethodPost, "/chat/jobs/"+id+"/approve", strings.NewReader("{not valid json"))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Drain the still-pending turn so no background goroutine leaks past
+	// this test (see the data-race-via-dangling-goroutine lesson in the
+	// other tests in this file).
+	if rec := approveJob(h, cookie, id, true); rec.Code != http.StatusOK {
+		t.Fatalf("approve: %d %s", rec.Code, rec.Body.String())
+	}
+	waitJobStatus(t, h, cookie, id, chatJobDone)
+}
+
+// TestChatJobElicitFunc_JobNoLongerRunningFailsImmediately white-box tests
+// chatJobElicitFunc's own nil-channel guard: a job already in a terminal
+// state when elicitation would start (e.g. force-finished by the sweep,
+// or finished by some other path, right as a tool call began eliciting)
+// fails the elicitation at once rather than blocking on a channel nobody
+// will ever write to.
+func TestChatJobElicitFunc_JobNoLongerRunningFailsImmediately(t *testing.T) {
+	h := New(Config{})
+	j, _, err := h.chatJobs.create("alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.chatJobs.finish(j, chatJobOutcome{status: chatJobDone, result: &chatResponse{}})
+
+	approved, err := h.chatJobElicitFunc(j)(context.Background(), "srv", "msg")
+	if approved || err == nil || !strings.Contains(err.Error(), "no longer running") {
+		t.Errorf("got approved=%v err=%v", approved, err)
 	}
 }

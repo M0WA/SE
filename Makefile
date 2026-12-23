@@ -3,9 +3,10 @@ PKG_VERSION     := 1.0.0
 BUILD_DIR       := build
 DEB_DIR         := $(BUILD_DIR)/deb
 GPU_CONTROL_DEB_DIR := $(BUILD_DIR)/deb-gpu-control
+LOCAL_MCP_AGENT_DEB_DIR := $(BUILD_DIR)/deb-local-mcp-agent
 BINARIES        := search admin crawl mcp-web mcp-datetime mcp-sandbox mcp-files mcp-vision mcp-audio mcp-agent mcp-index
 
-.PHONY: all build build-gpu-control test test-race cover coverage-check lint clean deb deb-gpu-control run docker
+.PHONY: all build build-gpu-control build-local-mcp-agent test test-race cover coverage-check lint clean deb deb-gpu-control deb-local-mcp-agent run docker
 
 all: test build
 
@@ -27,6 +28,13 @@ build:
 # gpu.mo-sys.de, never alongside search/admin/crawl.
 build-gpu-control:
 	go build -o $(BUILD_DIR)/$(BINARY)-gpu-control ./cmd/gpu-control
+
+# local-mcp-agent is built separately from build/deb above too -- it's
+# packaged into its own .deb (see deb-local-mcp-agent below) since it
+# installs on an arbitrary end user's own machine, never alongside
+# search/admin/crawl.
+build-local-mcp-agent:
+	go build -o $(BUILD_DIR)/$(BINARY)-local-mcp-agent ./cmd/local-mcp-agent
 
 run: build
 	./$(BUILD_DIR)/$(BINARY)-search
@@ -96,6 +104,26 @@ deb-gpu-control: build-gpu-control
 	chmod 755 $(GPU_CONTROL_DEB_DIR)/DEBIAN/postinst $(GPU_CONTROL_DEB_DIR)/DEBIAN/prerm
 	dpkg-deb --build --root-owner-group $(GPU_CONTROL_DEB_DIR) $(BUILD_DIR)/searchengine-gpu-control_$(PKG_VERSION)_amd64.deb
 	@echo "Package built: $(BUILD_DIR)/searchengine-gpu-control_$(PKG_VERSION)_amd64.deb"
+
+# Separate .deb, separate install target (an arbitrary end user's own
+# machine) -- see packaging/local-mcp-agent/README.md for why this isn't
+# folded into deb above.
+deb-local-mcp-agent: build-local-mcp-agent
+	mkdir -p $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN
+	mkdir -p $(LOCAL_MCP_AGENT_DEB_DIR)/usr/bin
+	mkdir -p $(LOCAL_MCP_AGENT_DEB_DIR)/lib/systemd/system
+	mkdir -p $(LOCAL_MCP_AGENT_DEB_DIR)/etc/searchengine
+	cp $(BUILD_DIR)/$(BINARY)-local-mcp-agent $(LOCAL_MCP_AGENT_DEB_DIR)/usr/bin/searchengine-local-mcp-agent
+	chmod 755 $(LOCAL_MCP_AGENT_DEB_DIR)/usr/bin/searchengine-local-mcp-agent
+	sed 's/^Version: .*/Version: $(PKG_VERSION)/' packaging/local-mcp-agent/debian/control > $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/control
+	cp packaging/local-mcp-agent/debian/postinst $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/postinst
+	cp packaging/local-mcp-agent/debian/prerm $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/prerm
+	cp packaging/local-mcp-agent/searchengine-local-mcp-agent.service $(LOCAL_MCP_AGENT_DEB_DIR)/lib/systemd/system/searchengine-local-mcp-agent.service
+	cp packaging/local-mcp-agent/local-mcp-agent.env $(LOCAL_MCP_AGENT_DEB_DIR)/etc/searchengine/local-mcp-agent.env
+	echo "/etc/searchengine/local-mcp-agent.env" > $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/conffiles
+	chmod 755 $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/postinst $(LOCAL_MCP_AGENT_DEB_DIR)/DEBIAN/prerm
+	dpkg-deb --build --root-owner-group $(LOCAL_MCP_AGENT_DEB_DIR) $(BUILD_DIR)/searchengine-local-mcp-agent_$(PKG_VERSION)_amd64.deb
+	@echo "Package built: $(BUILD_DIR)/searchengine-local-mcp-agent_$(PKG_VERSION)_amd64.deb"
 
 docker:
 	docker build -t $(BINARY):$(PKG_VERSION) .

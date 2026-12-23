@@ -1540,7 +1540,7 @@ func (h *Handler) handleAdminMCPServersTest(w http.ResponseWriter, r *http.Reque
 	server := h.resolveCandidateMCPServerAPIKey(r.Context(), req.toServer(), req.ID)
 	ctx, cancel := context.WithTimeout(r.Context(), mcpServerTestTimeout)
 	defer cancel()
-	session, tools := h.mcpTools.Open(ctx, []domain.MCPServer{server}, nil)
+	session, tools := h.mcpTools.Open(ctx, []domain.MCPServer{server}, nil, nil)
 	defer session.Close()
 	if len(tools) == 0 {
 		writeJSON(w, http.StatusOK, adminMCPServerTestResponse{Error: "could not connect, or this server exposes no tools -- check the server's own log for details"})

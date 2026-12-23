@@ -206,6 +206,7 @@ func main() {
 		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
 		{"chat jobs: GET /chat/jobs/{id} carries live tool_results/thinking while still running", c.checkChatJobLivePartial},
 		{"chat jobs: another account gets 404 on a job id (poll/cancel/list)", c.checkChatJobForeignUser404(creds.TestUser, creds.TestUserPassword)},
+		{"chat jobs: POST /chat/jobs/{id}/approve -- 404 unknown id, 409 nothing pending", c.checkChatJobApproveContract},
 		{"admin CRUD: user", c.checkAdminUserCRUD},
 		{"admin: mcp-agent server row is configured (for the user-phase sub-agent checks)", c.ensureAgentServerIfUser(creds.TestUser)},
 		{"security: cross-user resource isolation (file/mcp-server/chat by id)", c.checkCrossUserResourceIsolation(creds.TestUser, creds.TestUserPassword)},
