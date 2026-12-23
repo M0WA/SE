@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"searchengine/internal/application"
 	"searchengine/internal/domain"
@@ -101,11 +102,11 @@ func TestRecoverInterruptedCrawls_ResumesQueuedAndRunningJobsInPlace(t *testing.
 	)
 
 	resumedIDs := make(map[string]ports.CrawlOptions)
-	resume := func(jobID string, opts ports.CrawlOptions) {
+	resume := func(jobID string, opts ports.CrawlOptions, onDone func()) {
 		resumedIDs[jobID] = opts
 	}
 
-	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, resume)
+	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -155,9 +156,9 @@ func TestRecoverInterruptedCrawls_AbandonsJobsThatNeededCredentials(t *testing.T
 		domain.CrawlJobSummary{ID: "job-basicauth", Status: domain.CrawlJobQueued, Request: domain.CrawlJobRequest{SeedURLs: []string{"http://b"}, HasBasicAuth: true}},
 	)
 	resumeCalls := 0
-	resume := func(string, ports.CrawlOptions) { resumeCalls++ }
+	resume := func(string, ports.CrawlOptions, func()) { resumeCalls++ }
 
-	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, resume)
+	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -180,8 +181,8 @@ func TestRecoverInterruptedCrawls_NoInterruptedJobsIsANoOp(t *testing.T) {
 		domain.CrawlJobSummary{ID: "job-done", Status: domain.CrawlJobDone},
 	)
 	resumeCalls := 0
-	resume := func(string, ports.CrawlOptions) { resumeCalls++ }
-	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, resume)
+	resume := func(string, ports.CrawlOptions, func()) { resumeCalls++ }
+	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -193,7 +194,7 @@ func TestRecoverInterruptedCrawls_NoInterruptedJobsIsANoOp(t *testing.T) {
 func TestRecoverInterruptedCrawls_ListErrorPropagates(t *testing.T) {
 	store := newFakeCrawlJobStore()
 	store.listErr = errors.New("db unavailable")
-	_, _, err := application.RecoverInterruptedCrawls(context.Background(), store, nil)
+	_, _, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, nil)
 	if err == nil {
 		t.Fatal("expected the List error to propagate")
 	}
@@ -212,8 +213,8 @@ func TestRecoverInterruptedCrawls_PreservesOriginalSettingOverrides(t *testing.T
 		},
 	})
 	var got ports.CrawlOptions
-	resume := func(_ string, opts ports.CrawlOptions) { got = opts }
-	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), store, resume); err != nil {
+	resume := func(_ string, opts ports.CrawlOptions, onDone func()) { got = opts }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got.MaxPages != 7 || !got.RespectRobots || got.UserAgent != "custom/1.0" ||
@@ -237,8 +238,8 @@ func TestRecoverInterruptedCrawls_ShrinksMaxPagesByPagesAlreadyCrawled(t *testin
 		PagesCrawled: 6000,
 	})
 	var got ports.CrawlOptions
-	resume := func(_ string, opts ports.CrawlOptions) { got = opts }
-	recovered, _, err := application.RecoverInterruptedCrawls(context.Background(), store, resume)
+	resume := func(_ string, opts ports.CrawlOptions, onDone func()) { got = opts }
+	recovered, _, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -262,8 +263,8 @@ func TestRecoverInterruptedCrawls_MarksDoneRatherThanResumingOnceBudgetIsSpent(t
 		PagesCrawled: 15883,
 	})
 	resumeCalls := 0
-	resume := func(string, ports.CrawlOptions) { resumeCalls++ }
-	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, resume)
+	resume := func(string, ports.CrawlOptions, func()) { resumeCalls++ }
+	recovered, abandoned, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -289,11 +290,162 @@ func TestRecoverInterruptedCrawls_UnboundedMaxPagesIsUntouched(t *testing.T) {
 		PagesCrawled: 500,
 	})
 	var got ports.CrawlOptions
-	resume := func(_ string, opts ports.CrawlOptions) { got = opts }
-	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), store, resume); err != nil {
+	resume := func(_ string, opts ports.CrawlOptions, onDone func()) { got = opts }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), store, nil, resume); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if got.MaxPages != 0 {
 		t.Errorf("expected MaxPages left at 0 (unbounded/default), got %d", got.MaxPages)
 	}
+}
+
+// TestRecoverInterruptedCrawls_ResumedJobCompletionClearsScheduleInProgress
+// proves the fix for a real production bug (confirmed against balbums.st's
+// schedule): a job that belonged to a schedule, and was still
+// queued/running when crawl-server restarted, keeps that schedule's
+// in_progress/job_id flags set until the RESUMED job itself finishes --
+// which the onDone callback RecoverInterruptedCrawls wires into resume must
+// then clear, or the schedule is stuck "already in progress" forever even
+// though crawl_jobs shows it done.
+func TestRecoverInterruptedCrawls_ResumedJobCompletionClearsScheduleInProgress(t *testing.T) {
+	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
+		ID: "job-1", Status: domain.CrawlJobRunning,
+		Request: domain.CrawlJobRequest{SeedURLs: []string{"https://balbums.st/"}},
+	})
+	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
+		ID: "sched-1", SeedURLs: []string{"https://balbums.st/"},
+		JobID: "job-1", InProgress: true, Enabled: false,
+		Recurring: true, IntervalMinutes: 60, RunCount: 3,
+	})
+
+	var onDone func()
+	resume := func(_ string, _ ports.CrawlOptions, done func()) { onDone = done }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), jobStore, schedStore, resume); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if onDone == nil {
+		t.Fatal("expected resume to receive a non-nil onDone")
+	}
+
+	// in_progress must still be true right up until the resumed job
+	// actually finishes -- onDone firing is what the real runCrawlJob does
+	// only once the turn completes, never before.
+	if !schedStore.schedules["sched-1"].InProgress {
+		t.Fatal("expected in_progress still true before onDone fires")
+	}
+
+	onDone()
+
+	s := schedStore.schedules["sched-1"]
+	if s.InProgress {
+		t.Error("expected in_progress cleared once the resumed job's onDone fires")
+	}
+	if s.JobID != "" {
+		t.Errorf("expected job_id cleared, got %q", s.JobID)
+	}
+	// Recurring with no MaxRuns cap: stays enabled for its next run.
+	if !s.Enabled {
+		t.Error("expected a recurring, uncapped schedule to come out enabled")
+	}
+	if s.NextRunAt.Before(time.Now().Add(55 * time.Minute)) {
+		t.Errorf("expected next_run_at roughly interval (60m) after now, got %v", s.NextRunAt)
+	}
+}
+
+// TestRecoverInterruptedCrawls_ResumedJobCompletionDisablesExhaustedSchedule
+// proves clearScheduleInProgressForJob disables a one-off/MaxRuns-exhausted
+// schedule exactly as TriggerDueCrawls' own onDone would, had the process
+// not restarted mid-run.
+func TestRecoverInterruptedCrawls_ResumedJobCompletionDisablesExhaustedSchedule(t *testing.T) {
+	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
+		ID: "job-1", Status: domain.CrawlJobRunning,
+		Request: domain.CrawlJobRequest{SeedURLs: []string{"http://a"}},
+	})
+	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
+		ID: "sched-1", SeedURLs: []string{"http://a"},
+		JobID: "job-1", InProgress: true, Enabled: true,
+		Recurring: true, IntervalMinutes: 60, RunCount: 5, MaxRuns: 5,
+	})
+
+	var onDone func()
+	resume := func(_ string, _ ports.CrawlOptions, done func()) { onDone = done }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), jobStore, schedStore, resume); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	onDone()
+
+	if schedStore.schedules["sched-1"].Enabled {
+		t.Error("expected a MaxRuns-exhausted schedule disabled once its resumed job finishes")
+	}
+}
+
+// TestRecoverInterruptedCrawls_ImmediateDoneBranchAlsoClearsScheduleInProgress
+// covers the OTHER path that can finish a recovered job without ever
+// calling resume: one whose budget was already fully spent before this
+// restart is marked done synchronously (see the remainingMaxPages<=0
+// branch) -- that must clear its schedule's in_progress right there too,
+// not only via onDone.
+func TestRecoverInterruptedCrawls_ImmediateDoneBranchAlsoClearsScheduleInProgress(t *testing.T) {
+	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
+		ID: "job-1", Status: domain.CrawlJobRunning,
+		Request:      domain.CrawlJobRequest{SeedURLs: []string{"http://a"}, MaxPages: 100},
+		PagesCrawled: 200,
+	})
+	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
+		ID: "sched-1", SeedURLs: []string{"http://a"},
+		JobID: "job-1", InProgress: true, Enabled: false, Recurring: true, IntervalMinutes: 30,
+	})
+	resumeCalls := 0
+	resume := func(string, ports.CrawlOptions, func()) { resumeCalls++ }
+
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), jobStore, schedStore, resume); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if resumeCalls != 0 {
+		t.Errorf("expected no resume call for an already-exhausted job, got %d", resumeCalls)
+	}
+	if schedStore.schedules["sched-1"].InProgress {
+		t.Error("expected in_progress cleared immediately, without waiting for any onDone")
+	}
+}
+
+// TestRecoverInterruptedCrawls_ResumedJobWithNoMatchingScheduleIsANoOp
+// proves a job that was never a scheduled run (no schedule's JobID points
+// at it) leaves every schedule untouched -- clearScheduleInProgressForJob
+// must not guess or clear an unrelated schedule.
+func TestRecoverInterruptedCrawls_ResumedJobWithNoMatchingScheduleIsANoOp(t *testing.T) {
+	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
+		ID: "job-1", Status: domain.CrawlJobRunning,
+		Request: domain.CrawlJobRequest{SeedURLs: []string{"http://a"}},
+	})
+	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
+		ID: "sched-other", JobID: "job-unrelated", InProgress: true,
+	})
+	var onDone func()
+	resume := func(_ string, _ ports.CrawlOptions, done func()) { onDone = done }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), jobStore, schedStore, resume); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	onDone()
+
+	if !schedStore.schedules["sched-other"].InProgress {
+		t.Error("expected an unrelated schedule's in_progress left untouched")
+	}
+}
+
+// TestRecoverInterruptedCrawls_NilSchedulesStoreIsSafe proves a caller with
+// no ScheduledCrawlStore (schedules == nil) never panics in onDone or the
+// immediate-done branch -- cheap defense-in-depth, even though cmd/crawl
+// always has one in practice.
+func TestRecoverInterruptedCrawls_NilSchedulesStoreIsSafe(t *testing.T) {
+	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
+		ID: "job-1", Status: domain.CrawlJobRunning,
+		Request: domain.CrawlJobRequest{SeedURLs: []string{"http://a"}},
+	})
+	var onDone func()
+	resume := func(_ string, _ ports.CrawlOptions, done func()) { onDone = done }
+	if _, _, err := application.RecoverInterruptedCrawls(context.Background(), jobStore, nil, resume); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	onDone() // must not panic
 }
