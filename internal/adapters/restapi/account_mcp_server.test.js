@@ -289,6 +289,34 @@ test('the Generate button fills a fresh random key and clears the remove-key che
   assert.notEqual(apiKeyEl.value, first);
 });
 
+// withNoCrypto temporarily hides global.crypto (a getter-only property on this Node version,
+// so plain assignment throws) to exercise randomAPIKey's no-fallback error path.
+function withNoCrypto(fn) {
+  const original = Object.getOwnPropertyDescriptor(global, 'crypto');
+  Object.defineProperty(global, 'crypto', { value: undefined, configurable: true });
+  try {
+    fn();
+  } finally {
+    Object.defineProperty(global, 'crypto', original);
+  }
+}
+
+test('randomAPIKey throws rather than falling back to a non-cryptographic PRNG', () => {
+  const { randomAPIKey } = loadFixture('new');
+  withNoCrypto(() => {
+    assert.throws(() => randomAPIKey(), /cryptographically secure/);
+  });
+});
+
+test('the Generate button shows an error instead of crashing when no secure RNG is available', async () => {
+  loadFixture('new');
+  await flush();
+  withNoCrypto(() => {
+    document.getElementById('server-generate-api-key-btn').dispatchEvent(new window.Event('click'));
+  });
+  assert.match(document.getElementById('server-status').textContent, /Could not generate an API key/);
+});
+
 test('an existing relay server shows a read-only Base URL and a permanently disabled remove-key checkbox', async () => {
   loadFixture('my_relay', async () => ({ ok: true, json: async () => baseServer({ id: 'my_relay', kind: 'relay', base_url: 'https://se.mo-sys.de/mcp-relay/my_relay', has_api_key: true }) }));
   await flush();

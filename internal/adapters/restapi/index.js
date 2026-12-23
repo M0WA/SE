@@ -2301,6 +2301,9 @@
           if (Array.isArray(list)) serverJobs = list;
         }
       } catch (err) {
+        // Deliberately swallowed: serverJobs is already null, and the loop below treats that the
+        // same as an empty list (serverJobs || []) -- a failed /chat/jobs fetch here just means
+        // this resume pass re-attaches nothing this time, not a hard failure worth surfacing.
         serverJobs = null;
       }
       const attached = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));

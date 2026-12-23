@@ -30,6 +30,7 @@ import (
 
 const (
 	pathMCPRelay            = "/mcp-relay/"
+	pathMCPRelayNextJob     = "/next-job"
 	mcpRelayUnknownServerID = "e2e-check-nonexistent-relay-server-id"
 	mcpRelayWrongBearer     = "e2e-check-wrong-bearer-token"
 )
@@ -74,7 +75,7 @@ func (c *client) checkMCPRelayUnknownIDRejected() error {
 		method, path string
 		body         []byte
 	}{
-		{http.MethodGet, base + "/next-job", nil},
+		{http.MethodGet, base + pathMCPRelayNextJob, nil},
 		{http.MethodPost, base + "/jobs/e2e-check-job/result", []byte(`{"output":"x","is_error":false}`)},
 		{http.MethodGet, base, nil},
 	}
@@ -154,8 +155,8 @@ func (c *client) checkAccountRelayMCPServerCRUD() error {
 		name, method, path, bearer string
 		body                       []byte
 	}{
-		{"next-job, wrong bearer", http.MethodGet, relayBase + "/next-job", mcpRelayWrongBearer, nil},
-		{"next-job, no bearer", http.MethodGet, relayBase + "/next-job", "", nil},
+		{"next-job, wrong bearer", http.MethodGet, relayBase + pathMCPRelayNextJob, mcpRelayWrongBearer, nil},
+		{"next-job, no bearer", http.MethodGet, relayBase + pathMCPRelayNextJob, "", nil},
 		{"result, wrong bearer", http.MethodPost, relayBase + "/jobs/e2e-check-job/result", mcpRelayWrongBearer, []byte(`{"output":"x"}`)},
 		{"MCP endpoint, wrong bearer", http.MethodGet, relayBase, mcpRelayWrongBearer, nil},
 	}

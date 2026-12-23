@@ -70,14 +70,14 @@ func resolveExistingPrefix(path string) (string, error) {
 	cur := path
 	for {
 		if _, err := os.Lstat(cur); err == nil {
-			real, err := filepath.EvalSymlinks(cur)
+			resolved, err := filepath.EvalSymlinks(cur)
 			if err != nil {
 				return "", err
 			}
 			for i := len(trailing) - 1; i >= 0; i-- {
-				real = filepath.Join(real, trailing[i])
+				resolved = filepath.Join(resolved, trailing[i])
 			}
-			return real, nil
+			return resolved, nil
 		} else if !os.IsNotExist(err) {
 			return "", err
 		}

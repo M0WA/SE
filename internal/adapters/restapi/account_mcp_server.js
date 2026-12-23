@@ -37,13 +37,16 @@
 
   // randomAPIKey mints a bearer token client-side -- a "relay" server's API key is never a
   // password a person needs to remember, just an opaque secret a local-mcp-agent config pastes
-  // in verbatim, so generating a strong one beats asking the operator to type one.
+  // in verbatim, so generating a strong one beats asking the operator to type one. No
+  // Math.random() fallback: every browser this page actually supports has
+  // crypto.getRandomValues, and silently degrading a security secret to a non-cryptographic PRNG
+  // if it were somehow missing is worse than refusing outright -- callers show the error.
   function randomAPIKey() {
-    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-      const bytes = crypto.getRandomValues(new Uint8Array(32));
-      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+      throw new Error('this browser has no cryptographically secure random number generator');
     }
-    return Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   }
 
   // updateKindVisibility shows/hides the fields that only make sense for one kind: a "relay" row
@@ -117,14 +120,24 @@
 
   kindEl.addEventListener('change', () => {
     serverKind = kindEl.value;
-    if (serverKind === 'relay' && !apiKeyEl.value) apiKeyEl.value = randomAPIKey();
+    if (serverKind === 'relay' && !apiKeyEl.value) {
+      try {
+        apiKeyEl.value = randomAPIKey();
+      } catch (err) {
+        statusEl.textContent = 'Could not generate an API key: ' + err.message;
+      }
+    }
     updateKindVisibility();
   });
 
   generateAPIKeyBtn.addEventListener('click', () => {
-    apiKeyEl.value = randomAPIKey();
-    apiKeyEl.placeholder = '';
-    clearAPIKeyEl.checked = false;
+    try {
+      apiKeyEl.value = randomAPIKey();
+      apiKeyEl.placeholder = '';
+      clearAPIKeyEl.checked = false;
+    } catch (err) {
+      statusEl.textContent = 'Could not generate an API key: ' + err.message;
+    }
   });
 
   function applyServer(s) {
