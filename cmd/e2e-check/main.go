@@ -831,6 +831,10 @@ type toolResult struct {
 	ToolName string `json:"tool_name"`
 	Output   string `json:"output"`
 	Err      string `json:"err"`
+	// Round is the same completion-call number as the thinkingBlock.Round of
+	// the completion that requested this call -- lets a client interleave
+	// thinking and tool-call results in true chronological order.
+	Round int `json:"round"`
 }
 
 // thinkingBlock is one entry of a finished chat job's "thinking" array.

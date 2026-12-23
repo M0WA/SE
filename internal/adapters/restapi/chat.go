@@ -119,6 +119,9 @@ type toolCallResultResponse struct {
 	Arguments string `json:"arguments,omitempty"`
 	Output    string `json:"output,omitempty"`
 	Err       string `json:"err,omitempty"`
+	// Round lets the client interleave this result with the thinking blocks
+	// (thinkingBlockResponse.Round) of the same turn in chronological order.
+	Round int `json:"round"`
 }
 
 // thinkingBlockResponse is the wire shape of one domain.ReasoningBlock.
@@ -137,7 +140,7 @@ func toThinkingBlockResponses(blocks []domain.ReasoningBlock) []thinkingBlockRes
 // (non-nil) slice, which is fine: omitempty treats it as empty either way.
 func toToolCallResultResponses(results []domain.ToolCallResult) []toolCallResultResponse {
 	return mapSlice(results, func(r domain.ToolCallResult) toolCallResultResponse {
-		return toolCallResultResponse{ToolName: r.ToolName, Arguments: r.Arguments, Output: r.Output, Err: r.Err}
+		return toolCallResultResponse{ToolName: r.ToolName, Arguments: r.Arguments, Output: r.Output, Err: r.Err, Round: r.Round}
 	})
 }
 

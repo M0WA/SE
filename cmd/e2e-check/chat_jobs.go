@@ -747,6 +747,9 @@ func checkSavedExtras(msg map[string]any, tools []toolResult, thinking []thinkin
 		if entry["tool_name"] != want[i].ToolName {
 			return fmt.Errorf("saved tool_results[%d].tool_name = %v, want %q", i, entry["tool_name"], want[i].ToolName)
 		}
+		if round, _ := entry["round"].(float64); round < 1 {
+			return fmt.Errorf("saved tool_results[%d].round = %v, want a positive integer", i, entry["round"])
+		}
 	}
 	if len(thinking) == 0 {
 		return nil

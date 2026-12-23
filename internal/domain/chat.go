@@ -88,6 +88,12 @@ type ToolCallResult struct {
 	Arguments  string // model-supplied raw JSON arguments, verbatim
 	Output     string // the tool's raw result content, as text
 	Err        string // non-empty on failure/timeout/unresolved; Output is empty then
+	// Round is the same 1-based completion-call number as the
+	// ReasoningBlock.Round of the completion that requested this call (see
+	// ReasoningBlock's own doc comment), so a UI can interleave thinking and
+	// tool-call results in true chronological order instead of as two
+	// separate groups.
+	Round int
 }
 
 // ChatEndpoint is the single admin-configured chat-completions backend --

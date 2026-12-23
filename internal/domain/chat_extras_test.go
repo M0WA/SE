@@ -65,14 +65,14 @@ func TestChatMessageJSONShape(t *testing.T) {
 	m := domain.ChatMessage{
 		Role: "assistant", Content: "a",
 		Thinking:    []domain.ReasoningBlock{{Round: 2, Text: "think"}},
-		ToolResults: []domain.ToolResultRecord{{ToolName: "web_search", Arguments: `{"q":1}`, Output: "out"}},
+		ToolResults: []domain.ToolResultRecord{{ToolName: "web_search", Arguments: `{"q":1}`, Output: "out", Round: 1}},
 		Reasoning:   "never serialized",
 	}
 	b, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"role":"assistant","content":"a","thinking":[{"round":2,"text":"think"}],"tool_results":[{"tool_name":"web_search","arguments":"{\"q\":1}","output":"out"}]}`
+	want := `{"role":"assistant","content":"a","thinking":[{"round":2,"text":"think"}],"tool_results":[{"tool_name":"web_search","arguments":"{\"q\":1}","output":"out","round":1}]}`
 	if string(b) != want {
 		t.Errorf("got  %s\nwant %s", b, want)
 	}
@@ -147,8 +147,12 @@ func TestSanitizeMessageExtras_CountCapsKeepNewest(t *testing.T) {
 	if len(m.Thinking) != domain.MaxThinkingBlocksPerMessage || m.Thinking[0].Round != 6 || m.Thinking[19].Round != 25 {
 		t.Errorf("thinking = %+v", m.Thinking)
 	}
-	if len(m.ToolResults) != domain.MaxToolResultsPerMessage || m.ToolResults[0] != tr[10] {
-		t.Errorf("tool results kept = %d", len(m.ToolResults))
+	// The kept slice starts at tr[10] (the oldest 10 of 60 were dropped); round defaults to the
+	// entry's position in the original (pre-truncation) slice, 1-based -- tr[10] is index 10, so
+	// round 11.
+	if len(m.ToolResults) != domain.MaxToolResultsPerMessage ||
+		m.ToolResults[0].ToolName != tr[10].ToolName || m.ToolResults[0].Output != tr[10].Output || m.ToolResults[0].Round != 11 {
+		t.Errorf("tool results kept = %+v", m.ToolResults[0])
 	}
 }
 
