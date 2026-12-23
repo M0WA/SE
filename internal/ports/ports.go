@@ -598,6 +598,13 @@ type ScheduledCrawlStore interface {
 	// DueScheduledCrawls lists every enabled, not-already-in-progress
 	// schedule whose NextRunAt is at or before now.
 	DueScheduledCrawls(ctx context.Context, now time.Time) ([]domain.ScheduledCrawl, error)
+	// ScheduledCrawlByJobID returns the schedule whose JobID equals jobID
+	// (found=false if none does), so RecoverInterruptedCrawls' completion
+	// callback can find the schedule a crash-resumed job belongs to once
+	// that job finishes -- see application.RecoverInterruptedCrawls for why
+	// this is needed (without it, a crawl-server restart mid-run leaves
+	// in_progress stuck true forever, even after the resumed job finishes).
+	ScheduledCrawlByJobID(ctx context.Context, jobID string) (domain.ScheduledCrawl, bool, error)
 	// MarkScheduledCrawlRun records a trigger/finish, advancing the next
 	// run and runCount; a one-off or MaxRuns-capped entry passes
 	// enabled=false. inProgress stays true for the run's duration so
@@ -902,8 +909,10 @@ type ChatStore interface {
 	// only when that history still equals expected (same length and the same
 	// final role+content), as a compare-and-set on the stored text; applied
 	// is false, with a nil error, when the history changed in between (or a
-	// concurrent writer won the race). ErrChatNotFound if the chat does not exist.
-	AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (applied bool, err error)
+	// concurrent writer won the race). tokenUsage is stored alongside the
+	// appended message as the chat's LastTokenUsage, atomically with the
+	// same compare-and-set write. ErrChatNotFound if the chat does not exist.
+	AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage, tokenUsage domain.ChatTokenUsage) (applied bool, err error)
 }
 
 // ErrAgentNotFound is returned by AgentStore's Update and Delete when no

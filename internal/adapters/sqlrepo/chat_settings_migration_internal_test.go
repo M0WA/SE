@@ -100,6 +100,50 @@ func TestMigrateChatColumns_ErrorBranches(t *testing.T) {
 			t.Error("expected the sampling ALTER failure to surface")
 		}
 	})
+	t.Run("third column alter fails", func(t *testing.T) {
+		repo := newSessionInternalTestRepo(t)
+		// A table that already has "thinking" and "sampling" but not
+		// "last_token_usage" -- same view trick, one column further.
+		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking, '' AS sampling`} {
+			if _, err := repo.db.ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := repo.migrateChatColumns(ctx); err == nil {
+			t.Error("expected the last_token_usage ALTER failure to surface")
+		}
+	})
+}
+
+// TestMigrateChatColumns_AddsLastTokenUsageToPredatingTable covers a chats
+// table that already has thinking/sampling (an older schema version) gaining
+// last_token_usage via migrateChatColumns, same pattern as the existing
+// thinking/sampling migration already covered by newSessionInternalTestRepo's
+// own fresh-schema path.
+func TestMigrateChatColumns_AddsLastTokenUsageToPredatingTable(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{
+		`DROP TABLE chats`,
+		`CREATE TABLE chats (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
+			agent_id TEXT NOT NULL DEFAULT '', history TEXT NOT NULL DEFAULT '[]',
+			thinking BOOLEAN NULL, sampling TEXT NULL,
+			created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.migrateChatColumns(ctx); err != nil {
+		t.Fatalf("migrateChatColumns: %v", err)
+	}
+	cols, err := repo.existingColumns(ctx, "chats")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cols["last_token_usage"] {
+		t.Errorf("expected last_token_usage to be added, got columns %v", cols)
+	}
 }
 
 func TestMigrateChatModelColumns_ThinkingBackfillFailureSurfaces(t *testing.T) {
@@ -138,7 +182,7 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 		if err := repo.SetChatHistory(ctx, "u", "c", hist); err == nil || errors.Is(err, ports.ErrChatNotFound) {
 			t.Errorf("SetChatHistory: %v", err)
 		}
-		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil || errors.Is(err, ports.ErrChatNotFound) {
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg, domain.ChatTokenUsage{}); err == nil || errors.Is(err, ports.ErrChatNotFound) {
 			t.Errorf("Append: %v", err)
 		}
 	})
@@ -166,7 +210,7 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 	t.Run("corrupt stored history surfaces from append", func(t *testing.T) {
 		repo := newSessionInternalTestRepo(t)
 		insert(t, repo, `{broken`, ``)
-		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil {
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg, domain.ChatTokenUsage{}); err == nil {
 			t.Error("expected a decode error")
 		}
 		if _, err := repo.GetChat(ctx, "u", "c"); err == nil {
@@ -177,7 +221,7 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 	t.Run("empty stored history never matches a non-empty expectation", func(t *testing.T) {
 		repo := newSessionInternalTestRepo(t)
 		insert(t, repo, ``, ``)
-		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg)
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg, domain.ChatTokenUsage{})
 		if err != nil || applied {
 			t.Errorf("applied=%v err=%v", applied, err)
 		}
@@ -191,7 +235,7 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 		if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER skip_update BEFORE UPDATE ON chats BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 			t.Fatal(err)
 		}
-		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg)
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg, domain.ChatTokenUsage{})
 		if err != nil || applied {
 			t.Errorf("applied=%v err=%v, want a clean skip", applied, err)
 		}
@@ -203,7 +247,7 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 		if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER fail_update BEFORE UPDATE ON chats BEGIN SELECT RAISE(ABORT, 'nope'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg); err == nil {
+		if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "u", "c", hist, msg, domain.ChatTokenUsage{}); err == nil {
 			t.Error("expected the update error")
 		}
 		if err := repo.SetChatHistory(ctx, "u", "c", hist); err == nil {

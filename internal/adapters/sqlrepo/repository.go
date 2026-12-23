@@ -406,8 +406,10 @@ func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 }
 
 // migrateChatColumns adds the per-chat thinking toggle (NULL = follow the
-// model default) and sampling overrides (JSON text of domain.ChatSampling,
-// NULL = none) to a chats table predating them.
+// model default), sampling overrides (JSON text of domain.ChatSampling,
+// NULL = none), and the last completed turn's token-usage breakdown (JSON
+// text of domain.ChatTokenUsage, NULL = none yet) to a chats table
+// predating them.
 func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "chats")
 	if err != nil {
@@ -416,7 +418,10 @@ func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chats", existing, "thinking", "thinking BOOLEAN NULL"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL")
+	if err := r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chats", existing, "last_token_usage", "last_token_usage TEXT NULL")
 }
 
 // migrateChatModelColumns adds the model-dependent columns (see
@@ -3038,6 +3043,21 @@ func (r *Repository) GetScheduledCrawl(ctx context.Context, id string) (domain.S
 		return domain.ScheduledCrawl{}, fmt.Errorf("querying scheduled crawl (%s): %w", id, err)
 	}
 	return s, nil
+}
+
+// ScheduledCrawlByJobID returns the schedule whose job_id equals jobID, or
+// found=false if none does (the job was never a scheduled run, or the
+// schedule was already cleared/deleted).
+func (r *Repository) ScheduledCrawlByJobID(ctx context.Context, jobID string) (domain.ScheduledCrawl, bool, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls WHERE job_id = ?`, jobID)
+	s, err := scanScheduledCrawl(row)
+	if err == sql.ErrNoRows {
+		return domain.ScheduledCrawl{}, false, nil
+	}
+	if err != nil {
+		return domain.ScheduledCrawl{}, false, fmt.Errorf("querying scheduled crawl by job id (%s): %w", jobID, err)
+	}
+	return s, true, nil
 }
 
 // ListScheduledCrawls lists every schedule, soonest next run first.

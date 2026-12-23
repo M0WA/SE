@@ -282,7 +282,7 @@ func main() {
 	// A job still queued/running from before this process stopped has no
 	// goroutine working on it -- recover it (or mark it failed if it
 	// needed never-persisted credentials) before accepting new requests.
-	if recovered, abandoned, err := application.RecoverInterruptedCrawls(ctx, repo, handler.ResumeCrawlJob); err != nil {
+	if recovered, abandoned, err := application.RecoverInterruptedCrawls(ctx, repo, repo, handler.ResumeCrawlJob); err != nil {
 		log.Printf("recovering interrupted crawl jobs: %v", err)
 	} else if recovered > 0 || abandoned > 0 {
 		log.Printf("recovered %d interrupted crawl job(s), %d could not be resumed (needed credentials) and were marked failed", recovered, abandoned)

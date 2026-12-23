@@ -85,6 +85,15 @@ func (f *fakeScheduledCrawlStore) MarkScheduledCrawlRun(_ context.Context, id st
 	return nil
 }
 
+func (f *fakeScheduledCrawlStore) ScheduledCrawlByJobID(_ context.Context, jobID string) (domain.ScheduledCrawl, bool, error) {
+	for _, s := range f.schedules {
+		if s.JobID == jobID {
+			return s, true, nil
+		}
+	}
+	return domain.ScheduledCrawl{}, false, nil
+}
+
 func (f *fakeScheduledCrawlStore) RunScheduledCrawlNow(context.Context, string, time.Time) error {
 	return errors.New("not implemented")
 }

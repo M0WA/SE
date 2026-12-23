@@ -15,7 +15,7 @@ import (
 	"searchengine/internal/ports"
 )
 
-const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at"
+const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage"
 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
@@ -47,6 +47,8 @@ func (r *Repository) ListChats(ctx context.Context, ownerUserID string) ([]domai
 
 // CreateChat inserts a new pinned chat, minting its ID (see randomChatID)
 // and CreatedAt/UpdatedAt itself -- the caller never picks any of these.
+// last_token_usage is always written as NULL here -- a chat being created
+// never carries a fresh server-computed token usage yet.
 func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (domain.PersistedChat, error) {
 	history, err := json.Marshal(domain.SanitizeHistoryExtras(c.History))
 	if err != nil {
@@ -59,10 +61,10 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	if err != nil {
 		return domain.PersistedChat{}, err
 	}
-	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
 		nullBool(c.Thinking), sampling,
-		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout)); err != nil {
+		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout), sql.NullString{}); err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("creating chat: %w", err)
 	}
 	return c, nil
@@ -70,7 +72,9 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 
 // UpdateChat replaces c's editable fields (Title/AgentID/History/Thinking/Sampling) and
 // bumps UpdatedAt to now -- ports.ErrChatNotFound if no chat with
-// (c.OwnerUserID, c.ID) exists.
+// (c.OwnerUserID, c.ID) exists. last_token_usage is always reset to NULL
+// here, same as CreateChat -- a full replace of the editable fields from
+// the client never carries a fresh server-computed token usage either.
 func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) error {
 	history, err := json.Marshal(domain.SanitizeHistoryExtras(c.History))
 	if err != nil {
@@ -80,8 +84,8 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return err
 	}
-	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ? WHERE id = ? AND user_id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), c.ID, c.OwnerUserID)
+	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ?, last_token_usage = ? WHERE id = ? AND user_id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), sql.NullString{}, c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
 	}
@@ -119,10 +123,10 @@ func (r *Repository) DeleteChat(ctx context.Context, ownerUserID, id string) err
 
 func scanChat(row scanner) (domain.PersistedChat, error) {
 	var c domain.PersistedChat
-	var history, sampling sql.NullString
+	var history, sampling, lastTokenUsage sql.NullString
 	var thinking sql.NullBool
 	var createdAt, updatedAt string
-	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt, &lastTokenUsage); err != nil {
 		return domain.PersistedChat{}, err
 	}
 	if history.Valid && history.String != "" {
@@ -140,6 +144,17 @@ func scanChat(row scanner) (domain.PersistedChat, error) {
 		if err := json.Unmarshal([]byte(sampling.String), &c.Sampling); err != nil {
 			log.Printf("chats: ignoring unparsable sampling for chat %s: %v", c.ID, err)
 			c.Sampling = domain.ChatSampling{}
+		}
+	}
+	// An unparsable stored last_token_usage value is treated as unset (and
+	// logged), never a reason to fail listing every chat the user has --
+	// same tolerance as sampling above.
+	if lastTokenUsage.Valid && lastTokenUsage.String != "" {
+		var tu domain.ChatTokenUsage
+		if err := json.Unmarshal([]byte(lastTokenUsage.String), &tu); err != nil {
+			log.Printf("chats: ignoring unparsable last_token_usage for chat %s: %v", c.ID, err)
+		} else {
+			c.LastTokenUsage = &tu
 		}
 	}
 	c.CreatedAt = parseCrawledAt(createdAt)
@@ -203,7 +218,9 @@ func (r *Repository) SetChatHistory(ctx context.Context, ownerUserID, id string,
 // back with the exact old text in the WHERE clause so a concurrent writer
 // makes this a no-op (applied=false) instead of a lost update. The exact-text
 // comparison keeps it dialect-neutral (no FOR UPDATE / transaction needed).
-func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (bool, error) {
+// tokenUsage is written to last_token_usage in the same UPDATE, so it lands
+// atomically with the history append.
+func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage, tokenUsage domain.ChatTokenUsage) (bool, error) {
 	selectSQL := `SELECT history FROM chats WHERE id = ? AND user_id = ?`
 	var oldText sql.NullString
 	if err := r.db.QueryRowContext(ctx, selectSQL, id, ownerUserID).Scan(&oldText); err != nil {
@@ -228,8 +245,12 @@ func (r *Repository) AppendChatMessageIfHistoryUnchanged(ctx context.Context, ow
 	if err != nil {
 		return false, fmt.Errorf("encoding history: %w", err)
 	}
-	updateSQL := `UPDATE chats SET history = ?, updated_at = ? WHERE id = ? AND user_id = ? AND history = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), id, ownerUserID, oldText.String)
+	encodedTokenUsage, err := json.Marshal(tokenUsage)
+	if err != nil {
+		return false, fmt.Errorf("encoding token usage: %w", err)
+	}
+	updateSQL := `UPDATE chats SET history = ?, updated_at = ?, last_token_usage = ? WHERE id = ? AND user_id = ? AND history = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, string(encoded), time.Now().UTC().Format(crawledAtLayout), string(encodedTokenUsage), id, ownerUserID, oldText.String)
 	if err != nil {
 		return false, fmt.Errorf("appending chat message (%s): %w", id, err)
 	}

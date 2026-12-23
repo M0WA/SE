@@ -118,7 +118,7 @@ func TestChats_EveryWritePathBoundsExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	appended := hostile()[1]
-	ok, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q"}}, appended)
+	ok, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q"}}, appended, domain.ChatTokenUsage{})
 	if err != nil || !ok {
 		t.Fatalf("append: %v %v", ok, err)
 	}
@@ -146,7 +146,7 @@ func TestAppendChatMessage_KeepsEarlierMessagesExtras(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q1"}, {Role: domain.ChatRoleAssistant, Content: "first"}, {Role: domain.ChatRoleUser, Content: "q2"}}
-	ok, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, expected, extrasAnswer("second", "B"))
+	ok, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, expected, extrasAnswer("second", "B"), domain.ChatTokenUsage{})
 	if err != nil || !ok {
 		t.Fatalf("append: %v %v", ok, err)
 	}

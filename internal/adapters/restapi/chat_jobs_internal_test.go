@@ -433,3 +433,115 @@ func TestChatJobList_MethodNotAllowed(t *testing.T) {
 		t.Errorf("got %d", rec.Code)
 	}
 }
+
+// TestChatJobStore_SetPartial_RunningJobIsVisibleViaGet proves setPartial's
+// store write reaches both get() and view(), while the job is running.
+func TestChatJobStore_SetPartial_RunningJobIsVisibleViaGet(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	partial := &chatResponse{Answer: "ignored-field", ToolResults: []toolCallResultResponse{{ToolName: "t"}}}
+	s.setPartial(j, partial)
+	v, ok := s.get("alice", j.id)
+	if !ok || v.status != chatJobRunning {
+		t.Fatalf("job must still be running: %+v ok=%v", v, ok)
+	}
+	if v.partial != partial {
+		t.Errorf("expected the exact partial pointer set, got %+v", v.partial)
+	}
+}
+
+// TestChatJobStore_SetPartial_FinishedJobIsANoOp proves a late progress
+// callback racing a finish/cancel can never resurrect a terminal job's
+// displayed state (same still-running guard finishLocked already uses).
+func TestChatJobStore_SetPartial_FinishedJobIsANoOp(t *testing.T) {
+	s, _ := newTestJobStore()
+	j := mustCreate(t, s, "alice", "", "")
+	s.finish(j, chatJobOutcome{status: chatJobDone, result: &chatResponse{Answer: "final"}})
+	s.setPartial(j, &chatResponse{Answer: "too-late"})
+	v, ok := s.get("alice", j.id)
+	if !ok || v.status != chatJobDone || v.partial != nil || v.result.Answer != "final" {
+		t.Errorf("setPartial on a finished job must be a no-op, got %+v", v)
+	}
+}
+
+// TestChatJobView_Body_RunningWithPartial extends TestChatJobView_Bodies'
+// coverage of chatJobRunningBody: a stored partial's non-empty fields are
+// rendered into the running job's own poll body, and a nil/empty partial
+// renders exactly like today (no empty arrays, no token_usage key).
+func TestChatJobView_Body_RunningWithPartial(t *testing.T) {
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	base := chatJobView{id: "j", status: chatJobRunning, startedAt: at, now: at.Add(5 * time.Second)}
+
+	none := base
+	b, ok := none.body().(chatJobRunningBody)
+	if !ok || len(b.ToolResults) != 0 || len(b.Thinking) != 0 || b.TokenUsage != nil {
+		t.Errorf("no partial yet: expected everything omitted, got %+v", b)
+	}
+
+	withPartial := base
+	withPartial.partial = &chatResponse{
+		ToolResults: []toolCallResultResponse{{ToolName: "web_fetch", Output: "x"}},
+		Thinking:    []thinkingBlockResponse{{Round: 1, Text: "thinking..."}},
+		TokenUsage:  chatTokenUsageResponse{HistoryTokens: 42},
+	}
+	b, ok = withPartial.body().(chatJobRunningBody)
+	if !ok || len(b.ToolResults) != 1 || b.ToolResults[0].ToolName != "web_fetch" ||
+		len(b.Thinking) != 1 || b.Thinking[0].Text != "thinking..." ||
+		b.TokenUsage == nil || b.TokenUsage.HistoryTokens != 42 {
+		t.Errorf("with partial: got %+v", b)
+	}
+
+	emptyPartial := base
+	emptyPartial.partial = &chatResponse{TokenUsage: chatTokenUsageResponse{}}
+	b, ok = emptyPartial.body().(chatJobRunningBody)
+	if !ok || len(b.ToolResults) != 0 || len(b.Thinking) != 0 || b.TokenUsage == nil {
+		t.Errorf("empty-slice partial: tool_results/thinking stay omitted but token_usage (always present once a partial exists) is set, got %+v", b)
+	}
+}
+
+// TestRunChatJob_OnProgressReachesPartialWhileRunning proves runChatJob
+// actually wires opts.OnProgress to chatJobStore.setPartial: a multi-round
+// tool-calling turn (simulated by a completer whose first response carries
+// a tool call and second is the final answer -- no real MCP session needed,
+// since runToolCalls degrades a nil session to a per-call error result
+// rather than panicking) must have its first round's tool result visible
+// via the job store, WHILE THE JOB IS STILL RUNNING, before the turn's
+// second completion call even returns.
+func TestRunChatJob_OnProgressReachesPartialWhileRunning(t *testing.T) {
+	var h *Handler
+	var jobID string
+	var sawPartialMidFlight bool
+	calls := 0
+	fn := func(ctx context.Context) (domain.ChatMessage, error) {
+		calls++
+		if calls == 1 {
+			return domain.ChatMessage{Role: domain.ChatRoleAssistant, ToolCalls: []domain.ToolCall{
+				{ID: "call_1", Name: "some_tool", Arguments: "{}"},
+			}}, nil
+		}
+		// Second completion call: the first round's tool result must already
+		// be visible in the store, and the job must still read as running
+		// (runChatJob only calls finish after Chat returns).
+		v, ok := h.chatJobs.get("alice", jobID)
+		if ok && v.status == chatJobRunning && v.partial != nil && len(v.partial.ToolResults) == 1 {
+			sawPartialMidFlight = true
+		}
+		return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "final answer"}, nil
+	}
+	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, ctxCompleter{fn}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h = New(Config{Chat: svc})
+	j, _, err := h.chatJobs.create("alice", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID = j.id
+	h.runChatJob(j, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, application.ChatOptions{}, "alice", "", false)
+
+	if !sawPartialMidFlight {
+		t.Fatal("expected OnProgress's setPartial to make the first round's tool result visible before the turn finished")
+	}
+	v, ok := h.chatJobs.get("alice", j.id)
+	if !ok || v.status != chatJobDone || v.result.Answer != "final answer" {
+		t.Fatalf("expected the turn to finish normally afterwards: %+v ok=%v", v, ok)
+	}
+}

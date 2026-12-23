@@ -76,6 +76,18 @@ func (f *fakeScheduledCrawlStore) MarkScheduledCrawlRun(context.Context, string,
 	return nil
 }
 
+// ScheduledCrawlByJobID finds by JobID in f.schedules -- never exercised by
+// restapi's handlers (only used by application.RecoverInterruptedCrawls at
+// crawl-server startup), kept to satisfy ports.ScheduledCrawlStore.
+func (f *fakeScheduledCrawlStore) ScheduledCrawlByJobID(_ context.Context, jobID string) (domain.ScheduledCrawl, bool, error) {
+	for _, s := range f.schedules {
+		if s.JobID == jobID {
+			return s, true, nil
+		}
+	}
+	return domain.ScheduledCrawl{}, false, nil
+}
+
 // RunScheduledCrawlNow records which ID(s) it was asked to run, and errors
 // when runNowErr is set -- ErrScheduledCrawlNotFound flows through
 // respondOrNotFound as a 404 like any other not-found error.
