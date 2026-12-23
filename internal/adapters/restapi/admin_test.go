@@ -5967,6 +5967,8 @@ type mcpServerResp struct {
 	Enabled          bool     `json:"enabled"`
 	Prompt           string   `json:"prompt"`
 	GatedByWebSearch bool     `json:"gated_by_web_search"`
+	RequireApproval  bool     `json:"require_approval"`
+	Kind             string   `json:"kind,omitempty"`
 }
 
 func adminAuthedHandlerWithMCPServers(t *testing.T, store ports.MCPServerStore) (*restapi.Handler, *http.Cookie) {
@@ -6337,6 +6339,42 @@ func TestHandleAdminMCPServers_PromptAndGatedByWebSearchRoundTrip(t *testing.T) 
 	}
 	if updated.Prompt != "updated prompt" || updated.GatedByWebSearch {
 		t.Errorf("expected prompt and gated_by_web_search replaced by PATCH, got %+v", updated)
+	}
+}
+
+// TestHandleAdminMCPServers_RequireApprovalRoundTrips proves
+// RequireApproval is accepted on create, reported back as "direct" Kind
+// (an admin row is never "relay"), and replaceable via PATCH -- the admin
+// counterpart to account_mcp_servers_test.go's self-service version.
+func TestHandleAdminMCPServers_RequireApprovalRoundTrips(t *testing.T) {
+	store := &fakeMCPServerStore{}
+	h, cookie := adminAuthedHandlerWithMCPServers(t, store)
+
+	code, created := createTestMCPServer(t, h, cookie, map[string]interface{}{
+		"name": "server", "transport": "stdio", "command": "a", "require_approval": true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", code)
+	}
+	if !created.RequireApproval {
+		t.Errorf("expected require_approval true in the create response, got %+v", created)
+	}
+	if created.Kind != "direct" {
+		t.Errorf("expected kind %q on an admin row, got %q", "direct", created.Kind)
+	}
+
+	rec := patchMCPServer(t, h, cookie, created.ID, map[string]interface{}{
+		"name": "server", "transport": "stdio", "command": "a", "require_approval": false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated mcpServerResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decoding update response: %v", err)
+	}
+	if updated.RequireApproval {
+		t.Errorf("expected require_approval replaced to false by PATCH, got %+v", updated)
 	}
 }
 

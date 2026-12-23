@@ -44,6 +44,30 @@ func TestCreateMCPServer_ThenListRoundTrips(t *testing.T) {
 	if g.Prompt != s.Prompt || !g.GatedByWebSearch {
 		t.Errorf("expected Prompt/GatedByWebSearch to round trip, got %+v", g)
 	}
+	if g.RequireApproval {
+		t.Errorf("expected RequireApproval to default to false, got %+v", g)
+	}
+}
+
+// TestCreateMCPServer_RequireApprovalRoundTrips covers the true case
+// TestCreateMCPServer_ThenListRoundTrips' zero-value newMCPServer leaves
+// untested.
+func TestCreateMCPServer_RequireApprovalRoundTrips(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	s := newMCPServer("srv1")
+	s.RequireApproval = true
+	if err := repo.CreateMCPServer(ctx, s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, err := repo.ListMCPServers(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 || !got[0].RequireApproval {
+		t.Fatalf("expected RequireApproval to round trip as true, got %+v", got)
+	}
 }
 
 func TestCreateMCPServer_HTTPTransportFieldsRoundTrip(t *testing.T) {
@@ -127,6 +151,7 @@ func TestUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	s.Enabled = false
 	s.Prompt = "renamed prompt"
 	s.GatedByWebSearch = false
+	s.RequireApproval = true
 	if err := repo.UpdateMCPServer(ctx, s); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -142,8 +167,8 @@ func TestUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	if g.Name != "renamed" || g.Transport != "http" || g.BaseURL != s.BaseURL || g.APIKey != s.APIKey || g.Enabled {
 		t.Errorf("expected every editable field replaced, got %+v", g)
 	}
-	if g.Prompt != "renamed prompt" || g.GatedByWebSearch {
-		t.Errorf("expected Prompt/GatedByWebSearch replaced too, got %+v", g)
+	if g.Prompt != "renamed prompt" || g.GatedByWebSearch || !g.RequireApproval {
+		t.Errorf("expected Prompt/GatedByWebSearch/RequireApproval replaced too, got %+v", g)
 	}
 }
 

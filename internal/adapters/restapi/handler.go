@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"searchengine/internal/application"
 	"searchengine/internal/bootstrap"
 	"searchengine/internal/domain"
@@ -333,7 +335,19 @@ type Handler struct {
 	chats ports.ChatStore
 	// chatJobs holds the in-memory chat turns POST /chat starts (see
 	// chat_jobs.go) -- built by New like fileTokens/agentTokens, lost on restart.
-	chatJobs        *chatJobStore
+	chatJobs *chatJobStore
+	// relayBroker bridges the /mcp-relay/* endpoints (see mcp_relay.go) --
+	// built by New unconditionally, like chatJobs/fileTokens/agentTokens:
+	// in-memory/process-local, lost on restart (an in-flight relay job
+	// then just times out on both sides, same as any other request losing
+	// its backend mid-flight).
+	relayBroker *relayBroker
+	// mcpRelay serves every /mcp-relay/{id} request (the chat-service/
+	// mcpclient-facing side) -- one long-lived *mcp.StreamableHTTPHandler
+	// built by New, Stateless (see its own doc comment for why), shared
+	// across every serverID: getServer reads r.PathValue("id") itself per
+	// request, so there's nothing serverID-specific to cache per-handler.
+	mcpRelay        *mcp.StreamableHTTPHandler
 	users           ports.UserStore
 	health          ports.HealthChecker
 	onCrawlComplete func()
@@ -551,6 +565,7 @@ func New(cfg Config) *Handler {
 		fileTokens:            newFileTokenStore(),
 		agentTokens:           newAgentTokenStore(),
 		chatJobs:              newChatJobStore(),
+		relayBroker:           newRelayBroker(),
 		chats:                 cfg.Chats,
 		health:                cfg.Health,
 		onCrawlComplete:       cfg.OnCrawlComplete,
@@ -569,6 +584,15 @@ func New(cfg Config) *Handler {
 	if cfg.ActiveChatModel != nil {
 		h.activeChatModel = cfg.ActiveChatModel
 	}
+	// Stateless: true -- see mcpRelay's own doc comment and
+	// relayAuthedServer's per-request bearer check; there is no
+	// session-spanning state worth keeping between a tools/list and the
+	// tools/call that follows it, and statelessness means every single
+	// request (not just the one that happened to create a session) is
+	// independently authenticated.
+	h.mcpRelay = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		return h.buildRelayMCPServer(r.PathValue("id"))
+	}, &mcp.StreamableHTTPOptions{Stateless: true})
 	return h
 }
 
@@ -614,6 +638,7 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/chat/jobs", h.requireAuthAPI(h.handleChatJobList))
 	mux.HandleFunc("GET /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobGet))
 	mux.HandleFunc("DELETE /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobDelete))
+	mux.HandleFunc("POST /chat/jobs/{id}/approve", h.requireAuthAPI(h.handleChatJobApprove))
 	mux.HandleFunc("/agents", h.requireAuthAPI(h.handleChatAgents))
 	mux.HandleFunc("/session", h.requireAuthAPI(h.handleSession))
 	mux.HandleFunc("/account", h.requireAuthPage(h.handleAccountPage))
@@ -627,6 +652,17 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("GET /account/api/mcp-servers/{id}", h.requireAuthAPI(h.handleAccountGetMCPServer))
 	mux.HandleFunc("PATCH /account/api/mcp-servers/{id}", h.requireAuthAPI(h.handleAccountUpdateMCPServer))
 	mux.HandleFunc("DELETE /account/api/mcp-servers/{id}", h.requireAuthAPI(h.handleAccountDeleteMCPServer))
+	// /mcp-relay/* is deliberately NOT wrapped in requireAuthAPI: both the
+	// host-agent side and the chat-service/mcpclient side authenticate with
+	// a bearer token against the relay server's own APIKey, never a
+	// session cookie -- see relayAuthedServer, which every handler below
+	// calls itself. GET+POST /mcp-relay/{id} (no sub-path) is the MCP
+	// Streamable-HTTP endpoint itself: a bare mux.HandleFunc (no method
+	// prefix) since the MCP transport uses both GET (SSE) and POST on the
+	// same path.
+	mux.HandleFunc("/mcp-relay/{id}", h.handleMCPRelay)
+	mux.HandleFunc("GET /mcp-relay/{id}/next-job", h.handleMCPRelayNextJob)
+	mux.HandleFunc("POST /mcp-relay/{id}/jobs/{jobID}/result", h.handleMCPRelayResult)
 	mux.HandleFunc("/account/files", h.requireAuthPage(h.handleAccountFilesPage))
 	mux.HandleFunc("/account_files.js", h.handleAccountFilesJS)
 	// /account/api/files is deliberately NOT wrapped in requireAuthAPI:

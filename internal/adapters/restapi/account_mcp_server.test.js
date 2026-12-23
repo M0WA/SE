@@ -217,3 +217,165 @@ test('sign-out posts to /logout on click', async () => {
   assert.equal(fetchedURL, '/logout');
   assert.equal(fetchedOpts.method, 'POST');
 });
+
+// --- kind="relay"/require_approval: new fields on the self-service server form ------------------
+
+test('requestBody sends require_approval from the checkbox', async () => {
+  const { requestBody } = loadFixture('new');
+  await flush();
+  document.getElementById('server-name').value = 'x';
+  document.getElementById('server-base-url').value = 'https://x.example.com';
+  assert.equal(requestBody().require_approval, false);
+  document.getElementById('server-require-approval').checked = true;
+  assert.equal(requestBody().require_approval, true);
+});
+
+test('applyServer sets require_approval and includes kind in the meta line', async () => {
+  loadFixture('my_notes', async () => ({ ok: true, json: async () => baseServer({ require_approval: true, kind: 'direct' }) }));
+  await flush();
+  assert.equal(document.getElementById('server-require-approval').checked, true);
+  assert.equal(document.getElementById('server-meta').textContent.includes('kind: direct'), true);
+});
+
+test('"new" mode shows the kind select, defaulting to direct, and hides it once a server is loaded', async () => {
+  loadFixture('new');
+  await flush();
+  assert.equal(document.getElementById('server-kind-row').hidden, false);
+  assert.equal(document.getElementById('server-kind').value, 'direct');
+
+  setupServerDOM('my_notes');
+  global.fetch = async () => ({ ok: true, json: async () => baseServer() });
+  requireFresh('./account_mcp_server.js');
+  await flush();
+  assert.equal(document.getElementById('server-kind-row').hidden, true);
+});
+
+test('switching kind to relay hides Base URL, shows Generate, auto-fills a key, and disables Remove key', async () => {
+  loadFixture('new');
+  await flush();
+  const kindEl = document.getElementById('server-kind');
+  kindEl.value = 'relay';
+  kindEl.dispatchEvent(new window.Event('change'));
+  assert.equal(document.getElementById('server-base-url-row').hidden, true);
+  assert.equal(document.getElementById('server-generate-api-key-btn').hidden, false);
+  assert.notEqual(document.getElementById('server-api-key').value, '');
+  assert.equal(document.getElementById('server-clear-api-key').disabled, true);
+
+  // Switching back to direct restores Base URL and hides Generate again.
+  kindEl.value = 'direct';
+  kindEl.dispatchEvent(new window.Event('change'));
+  assert.equal(document.getElementById('server-base-url-row').hidden, false);
+  assert.equal(document.getElementById('server-generate-api-key-btn').hidden, true);
+});
+
+test('switching to relay does not clobber an API key the operator already typed', async () => {
+  loadFixture('new');
+  await flush();
+  document.getElementById('server-api-key').value = 'my-own-key';
+  const kindEl = document.getElementById('server-kind');
+  kindEl.value = 'relay';
+  kindEl.dispatchEvent(new window.Event('change'));
+  assert.equal(document.getElementById('server-api-key').value, 'my-own-key');
+});
+
+test('the Generate button fills a fresh random key and clears the remove-key checkbox', async () => {
+  loadFixture('new');
+  await flush();
+  const apiKeyEl = document.getElementById('server-api-key');
+  document.getElementById('server-generate-api-key-btn').dispatchEvent(new window.Event('click'));
+  const first = apiKeyEl.value;
+  assert.notEqual(first, '');
+  document.getElementById('server-generate-api-key-btn').dispatchEvent(new window.Event('click'));
+  assert.notEqual(apiKeyEl.value, first);
+});
+
+// withNoCrypto temporarily hides global.crypto (a getter-only property on this Node version,
+// so plain assignment throws) to exercise randomAPIKey's no-fallback error path.
+function withNoCrypto(fn) {
+  const original = Object.getOwnPropertyDescriptor(global, 'crypto');
+  Object.defineProperty(global, 'crypto', { value: undefined, configurable: true });
+  try {
+    fn();
+  } finally {
+    Object.defineProperty(global, 'crypto', original);
+  }
+}
+
+test('randomAPIKey throws rather than falling back to a non-cryptographic PRNG', () => {
+  const { randomAPIKey } = loadFixture('new');
+  withNoCrypto(() => {
+    assert.throws(() => randomAPIKey(), /cryptographically secure/);
+  });
+});
+
+test('the Generate button shows an error instead of crashing when no secure RNG is available', async () => {
+  loadFixture('new');
+  await flush();
+  withNoCrypto(() => {
+    document.getElementById('server-generate-api-key-btn').dispatchEvent(new window.Event('click'));
+  });
+  assert.match(document.getElementById('server-status').textContent, /Could not generate an API key/);
+});
+
+test('an existing relay server shows a read-only Base URL and a permanently disabled remove-key checkbox', async () => {
+  loadFixture('my_relay', async () => ({ ok: true, json: async () => baseServer({ id: 'my_relay', kind: 'relay', base_url: 'https://se.mo-sys.de/mcp-relay/my_relay', has_api_key: true }) }));
+  await flush();
+  assert.equal(document.getElementById('server-base-url').readOnly, true);
+  assert.equal(document.getElementById('server-base-url').value, 'https://se.mo-sys.de/mcp-relay/my_relay');
+  assert.equal(document.getElementById('server-clear-api-key').disabled, true);
+  assert.equal(document.getElementById('server-generate-api-key-btn').hidden, false);
+});
+
+test('requestBody sends kind and omits base_url for a new relay server', async () => {
+  const { requestBody } = loadFixture('new');
+  await flush();
+  document.getElementById('server-name').value = 'laptop';
+  const kindEl = document.getElementById('server-kind');
+  kindEl.value = 'relay';
+  kindEl.dispatchEvent(new window.Event('change'));
+  const body = requestBody();
+  assert.equal(body.kind, 'relay');
+  assert.equal(body.base_url, '');
+  assert.notEqual(body.api_key, '');
+});
+
+test('creating a relay server shows its credentials instead of redirecting, then Continue navigates to its page', async () => {
+  loadFixture('new');
+  await flush();
+  document.getElementById('server-name').value = 'laptop';
+  const kindEl = document.getElementById('server-kind');
+  kindEl.value = 'relay';
+  kindEl.dispatchEvent(new window.Event('change'));
+  const typedKey = document.getElementById('server-api-key').value;
+  global.fetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') {
+      return { ok: true, json: async () => ({ id: 'tok123', kind: 'relay', base_url: 'https://se.mo-sys.de/mcp-relay/tok123' }) };
+    }
+    return { ok: true, json: async () => baseServer() };
+  };
+  document.getElementById('server-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(document.getElementById('server-form').hidden, true);
+  assert.equal(document.getElementById('relay-created-panel').hidden, false);
+  assert.equal(document.getElementById('relay-created-id').textContent, 'tok123');
+  assert.equal(document.getElementById('relay-created-key').textContent, typedKey);
+  assert.equal(document.getElementById('relay-created-base-url').textContent, 'https://se.mo-sys.de/mcp-relay/tok123');
+
+  // window.location.href on click prints a harmless jsdom "Not implemented: navigation" error,
+  // same limitation noted in admin_embedding_endpoint.test.js -- just confirm it doesn't throw.
+  document.getElementById('relay-created-continue-btn').dispatchEvent(new window.Event('click'));
+});
+
+test('creating a direct server still redirects straight to its page (no credentials panel)', async () => {
+  loadFixture('new');
+  await flush();
+  document.getElementById('server-name').value = 'x';
+  document.getElementById('server-base-url').value = 'https://x.example.com';
+  global.fetch = async (url, opts) => {
+    if (opts && opts.method === 'POST') return { ok: true, json: async () => baseServer({ id: 'new_server', kind: 'direct' }) };
+    return { ok: true, json: async () => baseServer() };
+  };
+  document.getElementById('server-form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  await flush();
+  assert.equal(document.getElementById('relay-created-panel').hidden, true);
+});

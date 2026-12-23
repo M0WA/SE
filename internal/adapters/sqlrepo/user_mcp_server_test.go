@@ -58,6 +58,75 @@ func TestCreateUserMCPServer_ThenListRoundTrips(t *testing.T) {
 	if g.Prompt != s.Prompt || g.GatedByWebSearch {
 		t.Errorf("expected Prompt/GatedByWebSearch to round trip, got %+v", g)
 	}
+	if g.RequireApproval {
+		t.Errorf("expected RequireApproval to default to false, got %+v", g)
+	}
+	// newUserMCPServer leaves Kind at its Go zero value (""); a fresh row
+	// still reports it back as domain.MCPServerKindDirect once persisted,
+	// since CreateUserMCPServer stores s.EffectiveKind(), never the raw
+	// (possibly blank) field.
+	if g.EffectiveKind() != domain.MCPServerKindDirect {
+		t.Errorf("expected a blank Kind to persist/round-trip as %q, got %q", domain.MCPServerKindDirect, g.Kind)
+	}
+}
+
+// TestCreateUserMCPServer_RequireApprovalAndRelayKindRoundTrip covers the
+// two fields TestCreateUserMCPServer_ThenListRoundTrips' zero-value
+// newUserMCPServer leaves untested: RequireApproval=true and
+// Kind=MCPServerKindRelay.
+func TestCreateUserMCPServer_RequireApprovalAndRelayKindRoundTrip(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	s := newUserMCPServer("srv1")
+	s.RequireApproval = true
+	s.Kind = domain.MCPServerKindRelay
+	s.BaseURL = "https://se.mo-sys.de/mcp-relay/srv1"
+	if err := repo.CreateUserMCPServer(ctx, "alice", s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, err := repo.ListUserMCPServers(ctx, "alice")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 server, got %d", len(got))
+	}
+	g := got[0]
+	if !g.RequireApproval {
+		t.Errorf("expected RequireApproval to round trip as true, got %+v", g)
+	}
+	if g.Kind != domain.MCPServerKindRelay || g.BaseURL != s.BaseURL {
+		t.Errorf("expected Kind/BaseURL to round trip, got %+v", g)
+	}
+}
+
+func TestGetUserMCPServerByID_FindsRowRegardlessOfOwner(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+	s := newUserMCPServer("srv1")
+	s.Kind = domain.MCPServerKindRelay
+	if err := repo.CreateUserMCPServer(ctx, "alice", s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, err := repo.GetUserMCPServerByID(ctx, "srv1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.ID != "srv1" || got.Kind != domain.MCPServerKindRelay {
+		t.Errorf("unexpected row: %+v", got)
+	}
+}
+
+func TestGetUserMCPServerByID_NotFound(t *testing.T) {
+	repo := newTestRepo(t)
+	_, err := repo.GetUserMCPServerByID(context.Background(), "missing")
+	if !errors.Is(err, ports.ErrUserMCPServerNotFound) {
+		t.Errorf("expected ErrUserMCPServerNotFound, got %v", err)
+	}
 }
 
 func TestListUserMCPServers_ScopedToOwner(t *testing.T) {
@@ -145,6 +214,7 @@ func TestUpdateUserMCPServer_ReplacesEditableFields(t *testing.T) {
 	s.Enabled = false
 	s.Prompt = "renamed prompt"
 	s.GatedByWebSearch = true
+	s.RequireApproval = true
 	if err := repo.UpdateUserMCPServer(ctx, "alice", s); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -160,8 +230,8 @@ func TestUpdateUserMCPServer_ReplacesEditableFields(t *testing.T) {
 	if g.Name != "renamed" || g.BaseURL != s.BaseURL || g.APIKey != s.APIKey || g.Enabled {
 		t.Errorf("expected every editable field replaced, got %+v", g)
 	}
-	if g.Prompt != "renamed prompt" || !g.GatedByWebSearch {
-		t.Errorf("expected Prompt/GatedByWebSearch replaced too, got %+v", g)
+	if g.Prompt != "renamed prompt" || !g.GatedByWebSearch || !g.RequireApproval {
+		t.Errorf("expected Prompt/GatedByWebSearch/RequireApproval replaced too, got %+v", g)
 	}
 }
 

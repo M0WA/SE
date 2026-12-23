@@ -418,6 +418,57 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
 
+  /chat/jobs/{id}/approve:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The job_id returned by POST /chat.
+        schema: { type: string }
+    post:
+      tags: [search]
+      summary: Approve or deny a chat job's currently pending tool call
+      description: >-
+        Resolves the job's current ChatJobRunning.pending_approval (see GET
+        /chat/jobs/{id}), delivered to the goroutine running the turn,
+        which then either runs the tool call (approved=true) or reports it
+        as denied (approved=false) and continues the turn. Same ownership
+        check as every other /chat/jobs/{id} endpoint. A decision not
+        delivered within roughly 3 minutes of the pending_approval first
+        appearing is auto-denied with a timeout reason; approving after
+        that has already happened reports 409, same as approving a job
+        with nothing pending at all.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approved]
+              properties:
+                approved: { type: boolean }
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, approved]
+                properties:
+                  job_id: { type: string }
+                  approved: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The job exists but has no pending approval right now (already resolved, timed out, or there never was one).
+          content:
+            text/plain: { schema: { type: string } }
+
   /chat/options:
     get:
       tags: [search]
@@ -924,6 +975,137 @@ paths:
               schema: { type: object, properties: { ok: { type: boolean } } }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /mcp-relay/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: A self-service MCP server's own id, created with kind="relay".
+        schema: { type: string }
+    get:
+      tags: [search]
+      summary: MCP Streamable-HTTP endpoint for a relay server (chat-service side)
+      description: >-
+        What internal/adapters/mcpclient actually dials for a kind="relay"
+        server, exactly as if it were any other http-transport MCP server
+        -- implemented with github.com/modelcontextprotocol/go-sdk's
+        mcp.NewStreamableHTTPHandler, the standard MCP Streamable HTTP
+        transport (GET opens/continues an event stream, POST carries a
+        JSON-RPC request; both verbs share this one path per the MCP
+        spec, hence the two operations documented on it here). Never a
+        session cookie: authenticated ONLY by "Authorization: Bearer
+        <api_key>" against the relay server's own stored key (the exact
+        header mcpclient already sends for any http-transport server with
+        a configured api_key), checked on every single request. Hardcodes
+        exactly three tools -- run_shell(command, cwd), read_file(path),
+        write_file(path, content) -- whose JSON schemas live in this
+        handler, never declared by the connected host-agent itself. A
+        tools/call is bridged to whichever host-agent is currently
+        long-polling GET /mcp-relay/{id}/next-job for this same id; with
+        none connected it fails fast with a clear tool-level error
+        instead of waiting out the full per-call timeout (~4 minutes).
+      responses:
+        "200": { description: "A normal MCP Streamable-HTTP response (SSE stream or JSON-RPC result) -- see the MCP spec." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Unknown id, or a row that isn't actually kind="relay".
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+    post:
+      tags: [search]
+      summary: MCP Streamable-HTTP endpoint for a relay server (chat-service side)
+      description: See the GET operation on this same path -- POST carries the JSON-RPC request body (initialize, tools/list, tools/call, ...).
+      responses:
+        "200": { description: "A normal MCP Streamable-HTTP JSON-RPC response -- see the MCP spec." }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Unknown id, or a row that isn't actually kind="relay".
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /mcp-relay/{id}/next-job:
+    get:
+      tags: [search]
+      summary: Host-agent long-poll -- "give me the next tool call to run"
+      description: >-
+        The standalone host-agent binary's own retry loop (a plain
+        long-poll, matching this repo's existing polling idiom -- e.g. GET
+        /chat/jobs/{id} -- rather than adding a websocket dependency; none
+        exists in go.mod today). Blocks up to ~45 seconds for a tool call
+        queued by a chat turn's tools/call (see /mcp-relay/{id}); answers
+        204 on timeout, meaning simply "nothing queued yet, call this
+        again." Authenticated the same way as /mcp-relay/{id}: a bearer
+        token checked against this same id's own stored api_key.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: A tool call to run
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [job_id, tool_name, arguments_json]
+                properties:
+                  job_id: { type: string, description: "Echo this back verbatim to POST .../jobs/{job_id}/result." }
+                  tool_name: { type: string, enum: [run_shell, read_file, write_file] }
+                  arguments_json: { type: string, description: "The call's arguments, JSON-encoded -- field names match the tool's own schema (e.g. {\"command\":\"...\",\"cwd\":\"...\"} for run_shell)." }
+        "204": { description: Nothing queued within the long-poll window -- call this again at once. }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Unknown id, or a row that isn't actually kind="relay".
+          content:
+            text/plain: { schema: { type: string } }
+        "405": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/NotConfigured" }
+
+  /mcp-relay/{id}/jobs/{jobID}/result:
+    post:
+      tags: [search]
+      summary: Host-agent result delivery for one tool call
+      description: >-
+        Delivers the outcome of a tool call the host-agent got from GET
+        .../next-job. Always 200 once authenticated, whether or not
+        job_id is still live server-side (a result for an id that's
+        already been delivered, timed out, or never existed is harmless
+        and the host-agent has nothing useful to retry over).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: jobID
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                output: { type: string, description: "The tool's result text (e.g. command stdout/stderr, or a file's content)." }
+                is_error: { type: boolean, description: "True if the host-agent itself failed to execute the call (e.g. command not found, file not found) -- surfaced to the model as a tool-level error, not a transport failure." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Unknown id, or a row that isn't actually kind="relay".
+          content:
+            text/plain: { schema: { type: string } }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /account/api/agent/run:
@@ -4042,6 +4224,27 @@ components:
             Present once the turn's first completion call has returned (the
             same estimate ChatResponse's own token_usage would carry if the
             turn ended right now); absent before that.
+        pending_approval:
+          allOf:
+            - $ref: "#/components/schemas/ChatJobPendingApproval"
+          description: >-
+            Present only while a tool call owned by a require_approval MCP
+            server (see MCPServer) is blocked waiting on POST
+            /chat/jobs/{id}/approve; absent the rest of the time.
+
+    ChatJobPendingApproval:
+      type: object
+      required: [server_name, tool_name, description]
+      properties:
+        server_name: { type: string, description: The MCP server (admin-configured or self-service) that owns the blocked tool call. }
+        tool_name: { type: string }
+        description:
+          type: string
+          description: >-
+            A human-readable rendering of the call for a reviewer -- the
+            tool name plus a best-effort "key=value, ..." summary of its
+            top-level arguments (e.g. "run_shell(command=rm -rf /)"),
+            never the raw arguments JSON directly.
 
     ChatJobDone:
       description: >-
@@ -4721,6 +4924,37 @@ components:
             that gates web-search context injection (web_search_enabled,
             overridable per-question by ChatOptions.web_search). false (the
             default) means this server is active whenever enabled is true.
+        require_approval:
+          type: boolean
+          description: >-
+            When true, every tool call this server's active session
+            produces is gated behind an explicit human decision: the chat
+            job reports it as pending_approval (see GET /chat/jobs/{id})
+            and nothing runs until POST /chat/jobs/{id}/approve resolves
+            it, denying it outright on a timeout. false (the default)
+            preserves every pre-existing server's behavior exactly -- a
+            tool call runs at once, no gate at all. Settable on both an
+            admin-configured server (/admin/api/mcp-servers) and a
+            self-service one (/account/api/mcp-servers).
+        kind:
+          type: string
+          enum: [direct, relay]
+          description: >-
+            Self-service servers only (/account/api/mcp-servers) -- always
+            "direct" on an admin-configured one. "direct" (the default,
+            and the only kind that ever existed before this field) means
+            base_url is whatever the owner typed in, reached as-is.
+            "relay" means this row is actually served BY this instance
+            itself, at /mcp-relay/{id}: base_url is computed server-side
+            from the row's own id once created and can never be set or
+            changed by the client (POST must omit it entirely; any
+            following PATCH is simply ignored for it) -- see
+            /mcp-relay/{id} and its sibling host-agent endpoints below.
+            api_key becomes mandatory for this kind: it's the one bearer
+            secret a separate host-agent binary authenticates with on
+            both the host-agent-facing and the chat-service-facing side
+            of the relay, so an empty key would mean "no auth" rather
+            than a looser setting and is rejected instead.
 
     MCPServerRequest:
       description: >-
@@ -4728,13 +4962,16 @@ components:
         server. api_key is write-only -- an MCPServer response never
         echoes it back (see its own has_api_key). Leaving it blank means
         "keep whatever is already stored," not "clear it" -- clear_api_key
-        is the explicit way to actually remove it.
+        is the explicit way to actually remove it. On a self-service
+        request with kind="relay", base_url must be omitted (or empty);
+        api_key must be non-empty (directly, for a POST; or already
+        stored, for a PATCH -- clear_api_key is rejected on a relay row).
       allOf:
         - $ref: "#/components/schemas/MCPServerOptions"
         - type: object
           properties:
-            api_key: { type: string, description: "\"http\" only: sent as an Authorization: Bearer header; optional. Blank preserves the existing value unless clear_api_key is set." }
-            clear_api_key: { type: boolean, default: false, description: "Removes the stored key instead of preserving it when api_key is left blank." }
+            api_key: { type: string, description: "\"http\" only: sent as an Authorization: Bearer header; optional for kind=direct, mandatory for kind=relay. Blank preserves the existing value unless clear_api_key is set." }
+            clear_api_key: { type: boolean, default: false, description: "Removes the stored key instead of preserving it when api_key is left blank. Rejected outright for a kind=relay server, which must always have one." }
 
     MCPServer:
       allOf:
@@ -4745,7 +4982,12 @@ components:
               type: string
               description: >-
                 Minted from name at creation (see domain.NewMCPServerID)
-                and never changed afterward, even if name is edited later.
+                and never changed afterward, even if name is edited
+                later -- EXCEPT a self-service kind="relay" row, whose id
+                is a random opaque token instead (never name-derived),
+                since it also doubles as a public URL path segment
+                (/mcp-relay/{id}) that must stay unique across every
+                owner, not just the one creating it.
             has_api_key:
               type: boolean
               description: Whether an API key is stored for this server -- its actual value is never returned.

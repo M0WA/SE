@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
@@ -213,6 +214,169 @@ func TestHandleAccountMCPServers_CreateDedupesIDOnNameCollision(t *testing.T) {
 	})
 	if first.ID == second.ID {
 		t.Errorf("expected distinct IDs for two servers named the same, got both %q", first.ID)
+	}
+}
+
+// TestHandleAccountMCPServers_CreateValidation_KindBranches covers
+// validateUserMCPServerRequest's Kind-specific branches: an unrecognized
+// kind, a "relay" request that (wrongly) carries its own base_url, and a
+// "relay" request missing api_key (checked after validation, in the
+// handler itself).
+func TestHandleAccountMCPServers_CreateValidation_KindBranches(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, &fakeUserMCPServerStore{}, userStore.users[0])
+
+	cases := []struct {
+		name string
+		body map[string]interface{}
+	}{
+		{"unrecognized kind", map[string]interface{}{"name": "agent", "transport": "http", "kind": "carrier-pigeon"}},
+		{"relay with client-supplied base_url", map[string]interface{}{"name": "agent", "transport": "http", "kind": "relay", "base_url": "https://evil.example.com", "api_key": "sk-test"}},
+		{"relay with no api_key", map[string]interface{}{"name": "agent", "transport": "http", "kind": "relay"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _ := createTestUserMCPServer(t, h, cookie, tc.body)
+			if code != http.StatusBadRequest {
+				t.Errorf("expected 400, got %d", code)
+			}
+		})
+	}
+}
+
+// TestHandleAccountMCPServers_CreateRelayKind_AutoFillsBaseURLAndRandomID
+// proves a Kind="relay" row gets its BaseURL computed server-side
+// (scheme+host from the request, path /mcp-relay/<id>) and its ID minted
+// as a random opaque token rather than domain.NewMCPServerID's
+// name-derived slug -- see relayBaseURLFor and
+// ports.UserMCPServerStore.GetUserMCPServerByID's own doc comment for why.
+func TestHandleAccountMCPServers_CreateRelayKind_AutoFillsBaseURLAndRandomID(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, &fakeUserMCPServerStore{}, userStore.users[0])
+
+	code, created := createTestUserMCPServer(t, h, cookie, map[string]interface{}{
+		"name": "My Agent", "transport": "http", "kind": "relay", "api_key": "sk-relay-secret", "enabled": true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", code)
+	}
+	if created.Kind != "relay" {
+		t.Errorf("expected kind %q to round trip, got %q", "relay", created.Kind)
+	}
+	wantPrefix := "http://example.com/mcp-relay/"
+	if !strings.HasPrefix(created.BaseURL, wantPrefix) {
+		t.Errorf("expected base_url computed as %s<id>, got %q", wantPrefix, created.BaseURL)
+	}
+	if created.ID == "my_agent" {
+		t.Errorf("expected a random id, not the name-derived slug, got %q", created.ID)
+	}
+	if !strings.HasSuffix(created.BaseURL, created.ID) {
+		t.Errorf("expected base_url to end with the row's own id %q, got %q", created.ID, created.BaseURL)
+	}
+	if !created.HasAPIKey {
+		t.Errorf("expected has_api_key true, got %+v", created)
+	}
+}
+
+// TestHandleAccountMCPServers_CreateRelayKind_HTTPSSchemeFromForwardedProto
+// proves relayBaseURLFor reads X-Forwarded-Proto (nginx sets it on every
+// real request -- see packaging/nginx/searchengine.conf), not just
+// r.TLS, matching isHTTPS's own convention.
+func TestHandleAccountMCPServers_CreateRelayKind_HTTPSSchemeFromForwardedProto(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, &fakeUserMCPServerStore{}, userStore.users[0])
+
+	data, _ := json.Marshal(map[string]interface{}{
+		"name": "My Agent", "transport": "http", "kind": "relay", "api_key": "sk-relay-secret",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/account/api/mcp-servers", bytes.NewReader(data))
+	req.Header.Set("X-Forwarded-Proto", "https")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created mcpServerResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if !strings.HasPrefix(created.BaseURL, "https://example.com/mcp-relay/") {
+		t.Errorf("expected an https base_url, got %q", created.BaseURL)
+	}
+}
+
+// TestHandleAccountMCPServers_CreateRequireApprovalRoundTrips proves
+// RequireApproval is accepted and stored on a self-service row, same as
+// every other already-covered field.
+func TestHandleAccountMCPServers_CreateRequireApprovalRoundTrips(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, &fakeUserMCPServerStore{}, userStore.users[0])
+
+	code, created := createTestUserMCPServer(t, h, cookie, map[string]interface{}{
+		"name": "agent", "transport": "http", "base_url": "https://example.com/mcp", "require_approval": true,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", code)
+	}
+	if !created.RequireApproval {
+		t.Errorf("expected require_approval to round trip as true, got %+v", created)
+	}
+	if created.Kind != "direct" {
+		t.Errorf("expected a blank Kind to report as %q, got %q", "direct", created.Kind)
+	}
+}
+
+// TestHandleAccountUpdateMCPServer_RelayKind_BaseURLNeverClientEditable
+// proves a PATCH to an existing "relay" row keeps its own server-computed
+// BaseURL/Kind regardless of what the request body sends -- same
+// immutability as ID/Transport. A client-supplied base_url for a "relay"
+// row is already rejected outright by validateUserMCPServerRequest (see
+// TestHandleAccountMCPServers_CreateValidation_KindBranches), so a
+// well-behaved client simply omits it, same as this test does.
+func TestHandleAccountUpdateMCPServer_RelayKind_BaseURLNeverClientEditable(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	mcpStore := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
+		"user1": {{ID: "srv1", Name: "agent", Transport: "http", BaseURL: "https://se.mo-sys.de/mcp-relay/srv1", APIKey: "sk-test", Kind: domain.MCPServerKindRelay}},
+	}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, mcpStore, userStore.users[0])
+
+	rec := patchTestUserMCPServer(t, h, cookie, "srv1", map[string]interface{}{
+		"name": "renamed", "transport": "http", "kind": "relay", "enabled": true,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var updated mcpServerResp
+	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if updated.BaseURL != "https://se.mo-sys.de/mcp-relay/srv1" {
+		t.Errorf("expected base_url unchanged, got %q", updated.BaseURL)
+	}
+	if updated.Kind != "relay" {
+		t.Errorf("expected kind to stay %q, got %q", "relay", updated.Kind)
+	}
+	if updated.Name != "renamed" {
+		t.Errorf("expected name still editable, got %q", updated.Name)
+	}
+}
+
+// TestHandleAccountUpdateMCPServer_RelayKind_ClearingAPIKeyRejected proves
+// clearing the one secret a relay depends on is rejected outright, same
+// reasoning as msgRelayAPIKeyRequired on create.
+func TestHandleAccountUpdateMCPServer_RelayKind_ClearingAPIKeyRejected(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	mcpStore := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
+		"user1": {{ID: "srv1", Name: "agent", Transport: "http", BaseURL: "https://se.mo-sys.de/mcp-relay/srv1", APIKey: "sk-test", Kind: domain.MCPServerKindRelay}},
+	}}
+	h, cookie := accountMCPServersAuthedHandler(t, userStore, mcpStore, userStore.users[0])
+
+	rec := patchTestUserMCPServer(t, h, cookie, "srv1", map[string]interface{}{
+		"name": "agent", "transport": "http", "kind": "relay", "clear_api_key": true,
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 

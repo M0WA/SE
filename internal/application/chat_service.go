@@ -173,6 +173,18 @@ type ChatOptions struct {
 	// it must not block for long -- it runs inline in the turn's own
 	// goroutine and delays the turn itself.
 	OnProgress func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage TokenUsage)
+	// OnApprovalNeeded, when non-nil, gates every tool call whose owning
+	// server has domain.MCPServer.RequireApproval set: Chat calls it (from
+	// the same goroutine running Chat, like OnProgress) with this turn's
+	// context, the owning server's name, the tool name, and the
+	// model-supplied raw arguments JSON, and proceeds to actually run the
+	// call only when it returns approved=true. nil (the default) means any
+	// RequireApproval server's tools are denied outright rather than run
+	// ungated -- see runToolCalls' own doc comment for why this fails
+	// closed, not open. restapi's runChatJob is the real implementation:
+	// it records a pending approval on the chat job and blocks on a
+	// bounded timeout for POST /chat/jobs/{id}/approve to resolve it.
+	OnApprovalNeeded func(ctx context.Context, serverName, toolName, argumentsJSON string) (approved bool, err error)
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -477,8 +489,12 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// round, the forced final, the empty-answer retry): the turn then answers with what it has.
 	// If that leaves no real answer, it is reported instead of an empty or half-finished reply.
 	var completionErr error
+	// approvals is built once, before the first tool call of the turn --
+	// activeServers/discoveredTools are both already fixed by this point
+	// (session.Open already ran above) and never change again mid-turn.
+	approvals := buildToolApprovals(discoveredTools, activeServers)
 	for round := 0; round < maxHookFollowUpRounds && len(assistantMsg.ToolCalls) > 0; round++ {
-		roundResults := runToolCalls(ctx, session, assistantMsg.ToolCalls)
+		roundResults := runToolCalls(ctx, session, assistantMsg.ToolCalls, approvals, opts.OnApprovalNeeded)
 		toolResults = append(toolResults, roundResults...)
 		// A tool result is visible the instant it's produced, before the
 		// next completion call (which can itself take a while) even starts.

@@ -97,11 +97,12 @@ func (f *fakeMCPServerStore) DeleteMCPServer(ctx context.Context, id string) err
 // userID so two owners' rows never leak into each other's calls -- same
 // isolation the real sqlrepo's user_id-scoped SQL gives.
 type fakeUserMCPServerStore struct {
-	byUser    map[string][]domain.MCPServer
-	listErr   error
-	createErr error
-	updateErr error
-	deleteErr error
+	byUser     map[string][]domain.MCPServer
+	listErr    error
+	createErr  error
+	updateErr  error
+	deleteErr  error
+	getByIDErr error
 }
 
 func (f *fakeUserMCPServerStore) ListUserMCPServers(ctx context.Context, userID string) ([]domain.MCPServer, error) {
@@ -147,6 +148,23 @@ func (f *fakeUserMCPServerStore) DeleteUserMCPServer(ctx context.Context, userID
 		}
 	}
 	return ports.ErrUserMCPServerNotFound
+}
+
+// getByIDErr, when set, is what GetUserMCPServerByID returns instead of
+// scanning f.byUser -- lets a test exercise the relay handlers' lookup-error
+// branch without needing a real not-found id.
+func (f *fakeUserMCPServerStore) GetUserMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	if f.getByIDErr != nil {
+		return domain.MCPServer{}, f.getByIDErr
+	}
+	for _, servers := range f.byUser {
+		for _, s := range servers {
+			if s.ID == id {
+				return s, nil
+			}
+		}
+	}
+	return domain.MCPServer{}, ports.ErrUserMCPServerNotFound
 }
 
 // fakeAgentStore is a minimal ports.AgentStore fake, used by admin_test.go's

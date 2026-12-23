@@ -17,6 +17,7 @@ Everything about running and using SE: installing and configuring a deployment, 
 - **[Search & Chat](search-chat.md)** -- The page every signed-in user lands on after logging in -- not an admin screen.
 - **[Your account](account.md)** -- Self-service page for a regular-user (not admin) account to change its password and set a personal chat prompt.
 - **[Your MCP servers](account-mcp-servers.md)** -- Your own personal MCP tool servers, visible and usable only by you -- like the admin catalog on [MCP servers](mcp-servers.md), scoped to one account.
+- **[local-mcp-agent](local-mcp-agent.md)** -- The standalone binary you run on your own machine for a "relay" MCP server to reach, so the model can run shell commands and read/write files there.
 - **[Your files](account-files.md)** -- Files attached to your pinned chats, or produced by the model via write_file during chat.
 
 ## Content
