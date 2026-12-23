@@ -208,6 +208,6 @@ jobs:
             artifacts/searchengine-debian-amd64-deb/*.deb \
             artifacts/searchengine-ubuntu-amd64-deb/*.deb \
             artifacts/searchengine-gpu-control-debian-amd64-deb/*.deb \
-            artifacts/searchengine-gpu-control-ubuntu-amd64-deb/*.deb
-            artifacts/searchengine-local-mcp-agent-debian-amd64-deb/*.deb
+            artifacts/searchengine-gpu-control-ubuntu-amd64-deb/*.deb \
+            artifacts/searchengine-local-mcp-agent-debian-amd64-deb/*.deb \
             artifacts/searchengine-local-mcp-agent-ubuntu-amd64-deb/*.deb
