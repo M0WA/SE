@@ -20,20 +20,25 @@ type ChatModel struct {
 	CompletionTimeoutSeconds int
 	SystemPromptAddition     string
 	Sampling                 ChatSampling
-	// ThinkingSupported/ThinkingDefault: see ChatThinking. Default is only
-	// meaningful when Supported.
+	// ThinkingSupported: see ChatThinking. Thinking defaults on for every
+	// user whenever a model supports it -- no separate admin toggle for
+	// that (see Settings below); ThinkingDefault is kept only because the
+	// persisted column still exists (mirrors ThinkingSupported on every
+	// write, never read back for its own value).
 	ThinkingSupported bool
 	ThinkingDefault   bool
 }
 
 // Settings returns m's model-dependent properties as a ChatModelSettings.
+// Thinking.Default always mirrors Supported: a model that supports thinking
+// defaults it on for every user, with no separate per-model override.
 func (m ChatModel) Settings() ChatModelSettings {
 	return ChatModelSettings{
 		MaxContextTokens:         m.MaxContextTokens,
 		CompletionTimeoutSeconds: m.CompletionTimeoutSeconds,
 		SystemPromptAddition:     m.SystemPromptAddition,
 		Sampling:                 m.Sampling,
-		Thinking:                 ChatThinking{Supported: m.ThinkingSupported, Default: m.ThinkingDefault},
+		Thinking:                 ChatThinking{Supported: m.ThinkingSupported, Default: m.ThinkingSupported},
 	}
 }
 

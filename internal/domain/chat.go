@@ -113,7 +113,7 @@ type ChatEndpoint struct {
 	// disables trimming, same convention as ChunkSizeTokens.
 	MaxContextTokens int
 	// WebSearchEnabled is the "Web" toggle's default: when on, every
-	// MCPServer with GatedByWebSearch=true becomes active for the turn (its
+	// MCPServer with WebGated=true becomes active for the turn (its
 	// tools offered, its Prompt injected) instead of this layer searching itself.
 	WebSearchEnabled bool
 	// WebSearchBaseURL is the self-hosted SearXNG instance's base URL,
@@ -154,8 +154,13 @@ type ChatEndpoint struct {
 	// Use ResolveEffectiveChatModel/WithEffective to get the values that
 	// apply to the model actually serving a turn.
 	Sampling ChatSampling
-	// ThinkingSupported/ThinkingDefault are the Default entry's own
-	// per-chat "thinking" switch configuration (see ChatThinking).
+	// ThinkingSupported is the Default entry's own per-chat "thinking"
+	// switch configuration (see ChatThinking) -- thinking defaults on for
+	// every user whenever it's supported, no separate admin toggle for
+	// that (see DefaultModelSettings). ThinkingDefault is kept only
+	// because the persisted column still exists (mirrors
+	// ThinkingSupported on every write, never read back for its own
+	// value).
 	ThinkingSupported bool
 	ThinkingDefault   bool
 	// EnableThinking is RUNTIME-ONLY and never persisted (no column, no
@@ -273,16 +278,10 @@ type ChatThinking struct {
 	// Supported: the model's chat template honours enable_thinking, so the
 	// chat page may offer a Thinking toggle.
 	Supported bool
-	// Default is the toggle's initial state; only meaningful when Supported.
+	// Default is the toggle's initial state -- always equal to Supported in
+	// practice (see ChatModel.Settings/ChatEndpoint.DefaultModelSettings),
+	// never independently settable.
 	Default bool
-}
-
-// Validate rejects a Default without Supported.
-func (t ChatThinking) Validate() error {
-	if t.Default && !t.Supported {
-		return errors.New("thinking_default requires thinking_supported")
-	}
-	return nil
 }
 
 // Effective resolves the value to send upstream for one turn: nil (omit the
@@ -320,12 +319,14 @@ type ChatModelSettings struct {
 // DefaultModelSettings returns the settings of the built-in "Default" model
 // entry, which live on the endpoint itself. The Default entry has no
 // SystemPromptAddition: it just uses the global SystemPrompt.
+// Thinking.Default always mirrors Supported: a model that supports thinking
+// defaults it on for every user, with no separate per-model override.
 func (e ChatEndpoint) DefaultModelSettings() ChatModelSettings {
 	return ChatModelSettings{
 		MaxContextTokens:         e.MaxContextTokens,
 		CompletionTimeoutSeconds: e.CompletionTimeoutSeconds,
 		Sampling:                 e.Sampling,
-		Thinking:                 ChatThinking{Supported: e.ThinkingSupported, Default: e.ThinkingDefault},
+		Thinking:                 ChatThinking{Supported: e.ThinkingSupported, Default: e.ThinkingSupported},
 	}
 }
 

@@ -46,7 +46,7 @@ const (
 type chatRequest struct {
 	Messages []domain.ChatMessage `json:"messages"`
 	// WebSearch, when present, overrides the admin default for this
-	// question: it gates GatedByWebSearch MCP servers, not a direct search.
+	// question: it gates WebGated MCP servers, not a direct search.
 	// Omitted (nil) falls back to domain.ChatEndpoint.WebSearchEnabled.
 	WebSearch *bool `json:"web_search,omitempty"`
 	// AgentID, when non-empty, overrides domain.ChatEndpoint.DefaultAgentID
@@ -956,7 +956,10 @@ func (h *Handler) handleChatOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	var out chatOptionsResponse
 	out.Thinking.Supported = settings.Thinking.Supported
-	out.Thinking.Default = settings.Thinking.Supported && settings.Thinking.Default
+	// Default always mirrors Supported -- see domain.ChatModel.Settings'
+	// own doc comment: thinking defaults on for every user whenever the
+	// model supports it, no separate admin toggle for that.
+	out.Thinking.Default = settings.Thinking.Supported
 	s := &out.Sampling
 	s.Temperature, s.TopP, s.TopK, s.MaxTokens = settings.Sampling.Temperature, settings.Sampling.TopP, settings.Sampling.TopK, settings.Sampling.MaxOutputTokens
 	s.MaxTokensCeiling = settings.Sampling.MaxOutputTokens

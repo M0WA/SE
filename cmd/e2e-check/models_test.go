@@ -453,7 +453,7 @@ func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
 		t.Fatal("different addition")
 	}
 	body := a.requestBody()
-	if len(body) != 13 {
+	if len(body) != 12 {
 		t.Fatalf("body has %d keys: %v", len(body), body)
 	}
 	raw, _ := json.Marshal(body)
@@ -552,11 +552,6 @@ func settingsFake(t *testing.T, leakInvalid bool) *client {
 		}
 		if s, _ := b["system_prompt_addition"].(string); len(s) > 20000 {
 			return "system_prompt_addition too long"
-		}
-		if d, _ := b["thinking_default"].(bool); d {
-			if sup, _ := b["thinking_supported"].(bool); !sup {
-				return "thinking_default requires thinking_supported"
-			}
 		}
 		return ""
 	}

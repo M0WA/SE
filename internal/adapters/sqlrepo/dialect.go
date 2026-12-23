@@ -285,8 +285,9 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			web_gated BOOLEAN NOT NULL DEFAULT false,
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			network_gated BOOLEAN NOT NULL DEFAULT false
 		)`,
 		// agents holds admin-defined domain.Agent rows: Description for a
 		// planner/picker, SystemPrompt injected into the agent's own
@@ -384,7 +385,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
+			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind TEXT NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id)
@@ -651,8 +652,9 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, transport VARCHAR(20) NOT NULL,
 			command TEXT NOT NULL, args TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL,
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			web_gated BOOLEAN NOT NULL DEFAULT false,
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			network_gated BOOLEAN NOT NULL DEFAULT false
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -716,7 +718,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			transport VARCHAR(20) NOT NULL DEFAULT 'http',
 			command TEXT NOT NULL, args TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL,
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
+			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind VARCHAR(20) NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id),
@@ -971,8 +973,9 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			web_gated BOOLEAN NOT NULL DEFAULT false,
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			network_gated BOOLEAN NOT NULL DEFAULT false
 		)`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -1037,7 +1040,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			gated_by_web_search BOOLEAN NOT NULL DEFAULT false,
+			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind TEXT NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id)

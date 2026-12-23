@@ -31,7 +31,7 @@ function baseServer(overrides) {
     has_api_key: false,
     enabled: true,
     prompt: '',
-    gated_by_web_search: false,
+    web_gated: false,
   }, overrides);
 }
 
@@ -56,7 +56,7 @@ test.afterEach(async () => {
 test('load() applies the fetched server to the form and reveals it', async () => {
   loadFixture('my_notes', async (url) => {
     assert.equal(url, '/account/api/mcp-servers/my_notes');
-    return { ok: true, json: async () => baseServer({ prompt: 'Be terse.', gated_by_web_search: true }) };
+    return { ok: true, json: async () => baseServer({ prompt: 'Be terse.', web_gated: true }) };
   });
   await flush();
   assert.equal(document.getElementById('server-title').textContent, 'my notes');
@@ -64,7 +64,7 @@ test('load() applies the fetched server to the form and reveals it', async () =>
   assert.equal(document.getElementById('server-name').value, 'my notes');
   assert.equal(document.getElementById('server-base-url').value, 'https://example.com/mcp');
   assert.equal(document.getElementById('server-prompt').value, 'Be terse.');
-  assert.equal(document.getElementById('server-gated-by-web-search').checked, true);
+  assert.equal(document.getElementById('server-web-gated').checked, true);
   const meta = document.getElementById('server-meta').textContent;
   assert.equal(meta.includes('my_notes'), true);
 });

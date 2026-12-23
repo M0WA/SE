@@ -169,7 +169,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 	}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "agent", Name: "agent", Transport: "stdio", Command: "/usr/bin/searchengine-mcp-agent", Enabled: true, Prompt: "agent-server-prompt"},
-		{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, GatedByWebSearch: true},
+		{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
 		{ID: "files", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true},
 	}}
 	svc := application.NewChatService(f.endpoint, f.completer, servers, f.provider, f.agents, nil,

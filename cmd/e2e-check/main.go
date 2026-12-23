@@ -1628,7 +1628,7 @@ func (c *client) checkDatetimeTool() error {
 		return fmt.Errorf("got an empty answer")
 	}
 	if len(out.ToolResults) == 0 {
-		return fmt.Errorf("expected the datetime tool to be called, got no tool_results -- either it's not configured as always-on (gated_by_web_search=false, enabled=true) or MCP wiring is broken")
+		return fmt.Errorf("expected the datetime tool to be called, got no tool_results -- either it's not configured as always-on (web_gated=false, enabled=true) or MCP wiring is broken")
 	}
 	if err := checkNoToolErrors(out); err != nil {
 		return err
@@ -2415,12 +2415,12 @@ type mcpServerResponse struct {
 	Args      []string `json:"args"`
 	BaseURL   string   `json:"base_url"`
 	Enabled   bool     `json:"enabled"`
-	// GatedByWebSearch mirrors domain.MCPServer's own field: this
+	// WebGated mirrors domain.MCPServer's own field: this
 	// server's tools are only offered to the model on a turn where
 	// web_search=true (see ChatOptions.WebSearch) -- checkToolFunctions
 	// needs to know this to actually offer the tools it's about to ask
 	// the model to call, not just discover them.
-	GatedByWebSearch bool `json:"gated_by_web_search"`
+	WebGated bool `json:"web_gated"`
 }
 
 type mcpServerToolInfo struct {
@@ -2521,7 +2521,7 @@ func (c *client) buildMCPConnectivityChecks() (connectivity, functionality []che
 				if len(tools) == 0 {
 					return skip("connectivity check didn't discover any tools to call")
 				}
-				return c.checkToolFunctions(s.Name, s.GatedByWebSearch, tools)
+				return c.checkToolFunctions(s.Name, s.WebGated, tools)
 			},
 		})
 	}
@@ -2696,7 +2696,7 @@ func (c *client) checkAdminMCPServerCRUD() error {
 	var created mcpServerResponse
 	_, err := c.postJSON(pathAdminMCPServers, map[string]any{
 		"name": scratchName, "transport": "http", "base_url": unreachableBaseURL,
-		"enabled": false, "gated_by_web_search": false,
+		"enabled": false, "web_gated": false,
 	}, &created)
 	if err != nil {
 		return err
@@ -3969,9 +3969,9 @@ type adminChatModel struct {
 	TopP                     *float64 `json:"top_p"`
 	TopK                     *int     `json:"top_k"`
 	MaxOutputTokens          *int     `json:"max_output_tokens"`
-	// The model's thinking switch (see domain.ChatThinking): default needs supported.
+	// The model's thinking switch (see domain.ChatThinking): on by default
+	// for every user whenever supported, no separate "default" setting.
 	ThinkingSupported bool `json:"thinking_supported"`
-	ThinkingDefault   bool `json:"thinking_default"`
 }
 
 // requestBody is the COMPLETE POST/PATCH body for this row: PATCH is a full
@@ -3988,7 +3988,6 @@ func (m adminChatModel) requestBody() map[string]any {
 		"top_k":                      m.TopK,
 		"max_output_tokens":          m.MaxOutputTokens,
 		"thinking_supported":         m.ThinkingSupported,
-		"thinking_default":           m.ThinkingDefault,
 	}
 }
 
@@ -4002,7 +4001,7 @@ func sameChatModelSettings(a, b adminChatModel) bool {
 		a.SystemPromptAddition == b.SystemPromptAddition &&
 		eqF(a.Temperature, b.Temperature) && eqF(a.TopP, b.TopP) &&
 		eqI(a.TopK, b.TopK) && eqI(a.MaxOutputTokens, b.MaxOutputTokens) &&
-		a.ThinkingSupported == b.ThinkingSupported && a.ThinkingDefault == b.ThinkingDefault
+		a.ThinkingSupported == b.ThinkingSupported
 }
 
 // activeModelStatus mirrors GET/PUT /admin/api/chat-active-model's body.
@@ -4255,7 +4254,7 @@ func (c *client) checkAdminChatModelCRUD() error {
 		Name: scratchName, Model: upstream, Enabled: true, Position: 999,
 		MaxContextTokens: 4096, CompletionTimeoutSeconds: 120, SystemPromptAddition: "e2e-check scratch addition",
 		Temperature: pf(0), TopP: pf(0.9), TopK: pi(0), MaxOutputTokens: pi(256),
-		ThinkingSupported: true, ThinkingDefault: true,
+		ThinkingSupported: true,
 	}
 	body := want.requestBody()
 	var created adminChatModel
@@ -4302,7 +4301,6 @@ func (c *client) checkAdminChatModelCRUD() error {
 	patched := want
 	patched.MaxContextTokens, patched.CompletionTimeoutSeconds, patched.SystemPromptAddition = 8192, 0, ""
 	patched.TopP, patched.MaxOutputTokens = nil, nil
-	patched.ThinkingDefault = false // supported stays on, default goes off
 	var after adminChatModel
 	if _, err := c.patchJSON(pathAdminChatModels+"/"+created.ID, patched.requestBody(), &after); err != nil {
 		return err
@@ -4337,8 +4335,7 @@ var chatSettingsInvalid = []struct {
 	field   string
 	value   any
 	message string
-	// also are further body fields set after field (thinking_default needs
-	// thinking_supported off to be invalid, whatever the live endpoint has).
+	// also are further body fields set after field.
 	also map[string]any
 }{
 	{"max_context_tokens", -1, "max_context_tokens must not be negative", nil},
@@ -4348,7 +4345,6 @@ var chatSettingsInvalid = []struct {
 	{"top_p", 0, "top_p must be greater than 0 and at most 1", nil},
 	{"top_k", -1, "top_k must not be negative", nil},
 	{"max_output_tokens", 0, "max_output_tokens must be greater than 0", nil},
-	{"thinking_default", true, "thinking_default requires thinking_supported", map[string]any{"thinking_supported": false}},
 }
 
 // checkAdminChatModelSettingsValidation proves every out-of-range per-model
@@ -4436,8 +4432,8 @@ func (c *client) checkAdminChatModelSettingsValidation() error {
 // chat endpoint (GET/PATCH /admin/api/chat-endpoint).
 var chatEndpointSettingsKeys = []string{"max_context_tokens", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"}
 
-// chatEndpointThinkingKeys are the Default entry's thinking switch (booleans).
-var chatEndpointThinkingKeys = []string{"thinking_supported", "thinking_default"}
+// chatEndpointThinkingKeys is the Default entry's thinking switch.
+var chatEndpointThinkingKeys = []string{"thinking_supported"}
 
 // checkAdminChatEndpointSettings is the read-only half of the persistence
 // check for the Default entry's values: GET /admin/api/chat-endpoint must

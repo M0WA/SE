@@ -19,7 +19,9 @@
   const clearAPIKeyEl = document.getElementById('server-clear-api-key');
   const promptEl = document.getElementById('server-prompt');
   const enabledEl = document.getElementById('server-enabled');
-  const gatedEl = document.getElementById('server-gated-by-web-search');
+  const gatedEl = document.getElementById('server-web-gated');
+  const networkGatedRowEl = document.getElementById('server-network-gated-row');
+  const networkGatedEl = document.getElementById('server-network-gated');
   const requireApprovalEl = document.getElementById('server-require-approval');
   const saveBtn = document.getElementById('server-save-btn');
   const deleteBtn = document.getElementById('server-delete-btn');
@@ -35,6 +37,7 @@
     const isStdio = transportEl.value === 'stdio';
     commandRowEl.hidden = !isStdio;
     argsRowEl.hidden = !isStdio;
+    networkGatedRowEl.hidden = !isStdio;
     baseURLRowEl.hidden = isStdio;
     apiKeyRowEl.hidden = isStdio;
     clearAPIKeyRowEl.hidden = isStdio;
@@ -73,7 +76,8 @@
     clearAPIKeyEl.disabled = !s.has_api_key;
     promptEl.value = s.prompt || '';
     enabledEl.checked = s.enabled;
-    gatedEl.checked = s.gated_by_web_search;
+    gatedEl.checked = s.web_gated;
+    networkGatedEl.checked = !!s.network_gated;
     requireApprovalEl.checked = !!s.require_approval;
 
     updateTransportVisibility();
@@ -91,7 +95,8 @@
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,
       enabled: enabledEl.checked,
-      gated_by_web_search: gatedEl.checked,
+      web_gated: gatedEl.checked,
+      network_gated: networkGatedEl.checked,
       require_approval: requireApprovalEl.checked,
     };
   }

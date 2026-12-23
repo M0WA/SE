@@ -167,7 +167,7 @@ func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
 	if err := repo.CreateChatModel(ctx, domain.ChatModel{
 		ID: "secretmodel", Name: "Secret Model Name", Model: "secret-upstream-id", Enabled: true,
 		Sampling:          domain.ChatSampling{Temperature: ptrF(0.7), MaxOutputTokens: ptrI(100)},
-		ThinkingSupported: true, ThinkingDefault: false,
+		ThinkingSupported: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -289,8 +289,8 @@ func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
 		})
 		body := backend.waitStarted(t)
 		kw, _ := body["chat_template_kwargs"].(map[string]any)
-		if kw["enable_thinking"] != false {
-			t.Errorf("model default thinking=false must be sent, got %v", body["chat_template_kwargs"])
+		if kw["enable_thinking"] != true {
+			t.Errorf("model default thinking=true must be sent (thinking defaults on whenever supported), got %v", body["chat_template_kwargs"])
 		}
 		if body["temperature"] != 0.7 {
 			t.Errorf("model default temperature = %v", body["temperature"])
@@ -342,7 +342,7 @@ func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
 			} `json:"sampling"`
 		}
 		_ = json.Unmarshal(raw, &o)
-		if !o.Thinking.Supported || o.Thinking.Default || o.Sampling.MaxTokensCeiling != 100 {
+		if !o.Thinking.Supported || !o.Thinking.Default || o.Sampling.MaxTokensCeiling != 100 {
 			t.Errorf("options = %s", raw)
 		}
 	})

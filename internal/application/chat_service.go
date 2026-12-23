@@ -103,7 +103,7 @@ type VisionConfig struct {
 // global setting. See WebSearch's doc comment for the toggle itself.
 type ChatOptions struct {
 	// WebSearch, when non-nil, decides for this question only whether
-	// GatedByWebSearch MCP servers are active. It doesn't search or fetch
+	// WebGated MCP servers are active. It doesn't search or fetch
 	// itself -- it only decides which servers' tools the model is offered.
 	WebSearch *bool
 	// UserCustomPrompt, when non-empty, is injected as its own leading
@@ -314,7 +314,14 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	if s.mcpServers != nil {
 		if all, err := s.mcpServers.ListMCPServers(ctx); err == nil {
 			for _, srv := range all {
-				if srv.Enabled && (!srv.GatedByWebSearch || useWebSearch) && (!agentActive || agent.AllowsServer(srv.ID)) {
+				if srv.Enabled && (!srv.WebGated || useWebSearch) && (!agentActive || agent.AllowsServer(srv.ID)) {
+					if srv.NetworkGated && useWebSearch && srv.Transport == "stdio" {
+						// Copy, not append-in-place: srv.Args may share a backing
+						// array with other turns' reads of the same admin row.
+						args := make([]string, len(srv.Args), len(srv.Args)+2)
+						copy(args, srv.Args)
+						srv.Args = append(args, "-network", "-host-dns")
+					}
 					activeServers = append(activeServers, srv)
 				}
 			}
@@ -333,7 +340,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	if opts.UserID != "" && s.userMCPServers != nil {
 		if own, err := s.userMCPServers.ListUserMCPServers(ctx, opts.UserID); err == nil {
 			for _, srv := range own {
-				if srv.Enabled && srv.Transport == "http" && (!srv.GatedByWebSearch || useWebSearch) {
+				if srv.Enabled && srv.Transport == "http" && (!srv.WebGated || useWebSearch) {
 					srv.SelfService = true
 					activeServers = append(activeServers, srv)
 				}

@@ -943,7 +943,7 @@ func TestChatOptions_FollowsTheActiveModel(t *testing.T) {
 	if s := out["sampling"].(map[string]any); s["top_p"] != 0.9 {
 		t.Errorf("active row's values expected: %v", s)
 	}
-	if th := out["thinking"].(map[string]any); th["supported"] != true || th["default"] != false {
+	if th := out["thinking"].(map[string]any); th["supported"] != true || th["default"] != true {
 		t.Errorf("thinking: %v", th)
 	}
 }

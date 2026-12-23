@@ -1300,7 +1300,7 @@ func TestChatService_MCPServersListError_Swallowed(t *testing.T) {
 }
 
 // TestChatService_GatedServer_InactiveWhenWebSearchOff proves a
-// GatedByWebSearch server contributes neither its Prompt nor any tool offer
+// WebGated server contributes neither its Prompt nor any tool offer
 // when the effective web-search toggle is off -- even though Enabled is
 // true -- and that Open is never even called (no wasted connection) since
 // ChatService.Chat filters gating before calling it.
@@ -1308,7 +1308,7 @@ func TestChatService_GatedServer_InactiveWhenWebSearchOff(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}}
 	completer := &fakeChatCompleter{answer: "no need to search"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", GatedByWebSearch: true},
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
 	}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
@@ -1348,7 +1348,7 @@ func TestChatService_GatedServer_ActiveWhenWebSearchOn(t *testing.T) {
 		plainMessage("done"),
 	}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", GatedByWebSearch: true},
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
 	}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
@@ -1391,7 +1391,7 @@ func TestChatService_GatedServer_PerQuestionOverrideActivates(t *testing.T) {
 		plainMessage("done"),
 	}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", GatedByWebSearch: true},
+		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
 	}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
@@ -1411,7 +1411,7 @@ func TestChatService_GatedServer_PerQuestionOverrideActivates(t *testing.T) {
 }
 
 // TestChatService_UngatedServer_ActiveRegardlessOfWebSearch proves a
-// GatedByWebSearch=false server's Prompt is injected and its tool runs
+// WebGated=false server's Prompt is injected and its tool runs
 // regardless of the web-search toggle's value -- today's existing
 // behavior, unaffected by adding gating for other servers.
 func TestChatService_UngatedServer_ActiveRegardlessOfWebSearch(t *testing.T) {
@@ -1422,7 +1422,7 @@ func TestChatService_UngatedServer_ActiveRegardlessOfWebSearch(t *testing.T) {
 			plainMessage("done"),
 		}}
 		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", GatedByWebSearch: false},
+			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: false},
 		}}
 		provider := &fakeMCPToolProvider{
 			tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
@@ -1907,14 +1907,14 @@ func TestChatService_UserMCPServers_ListErrorIsBestEffort(t *testing.T) {
 	}
 }
 
-// TestChatService_UserMCPServers_GatedByWebSearchHonored proves a personal
-// server's own GatedByWebSearch flag is respected the same way a global
+// TestChatService_UserMCPServers_WebGatedHonored proves a personal
+// server's own WebGated flag is respected the same way a global
 // server's is.
-func TestChatService_UserMCPServers_GatedByWebSearchHonored(t *testing.T) {
+func TestChatService_UserMCPServers_WebGatedHonored(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	userServers := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
-		"alice": {{ID: "gated", Name: "gated", Transport: "http", BaseURL: "http://example.test", Enabled: true, GatedByWebSearch: true}},
+		"alice": {{ID: "gated", Name: "gated", Transport: "http", BaseURL: "http://example.test", Enabled: true, WebGated: true}},
 	}}
 	provider := &fakeMCPToolProvider{}
 	svc := NewChatService(endpoints, completer, nil, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
@@ -1938,7 +1938,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "You are a pirate.", WebSearchEnabled: false}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "server prompt", GatedByWebSearch: true},
+			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "server prompt", WebGated: true},
 		}}
 		svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 

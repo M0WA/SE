@@ -33,11 +33,24 @@ type MCPServer struct {
 	// independent sources; if a fetch is blocked, try a different domain").
 	// Empty adds no message.
 	Prompt string
-	// GatedByWebSearch ties this server's activation to the same effective
+	// WebGated ties this server's activation to the same effective
 	// "Web" toggle that gates web-search context injection
 	// (WebSearchEnabled/ChatOptions.WebSearch). false (default) means
 	// active whenever Enabled is true, unaffected by the toggle.
-	GatedByWebSearch bool
+	WebGated bool
+	// NetworkGated ties a "stdio" server's *network access* to that same
+	// Web toggle, independent of WebGated: the server itself
+	// stays offered every turn (its non-network tools keep working with
+	// Web off), but on a turn where Web is on, ChatService.Chat appends
+	// "-network" and "-host-dns" to the spawned process's Args -- only
+	// meaningful for a Command that understands those flags (today, only
+	// cmd/mcp-sandbox). This is narrower than WebGated: that
+	// gates the whole server; this gates only its network privilege, so
+	// e.g. run_shell/run_python/run_go stay available with Web off, just
+	// without egress. false (default) leaves Args exactly as configured,
+	// every turn, unaffected by the toggle -- every pre-existing server's
+	// behavior. No-op on an "http" server (nothing to append Args to).
+	NetworkGated bool
 	// SelfService is true for a row from a user's own personal server
 	// store, false for the shared admin catalog -- set by the caller
 	// merging both into one slice, never persisted. mcpclient refuses
@@ -51,7 +64,7 @@ type MCPServer struct {
 	// every pre-existing server's behavior exactly: a tool call runs at
 	// once, no gate at all. Admin-settable on MCPServerStore rows,
 	// user-settable on UserMCPServerStore rows -- same opt-in convention
-	// as GatedByWebSearch.
+	// as WebGated.
 	RequireApproval bool
 	// Kind distinguishes a UserMCPServerStore row's connection style --
 	// never meaningful on an admin-configured (MCPServerStore) row, always
