@@ -598,6 +598,13 @@ type ScheduledCrawlStore interface {
 	// DueScheduledCrawls lists every enabled, not-already-in-progress
 	// schedule whose NextRunAt is at or before now.
 	DueScheduledCrawls(ctx context.Context, now time.Time) ([]domain.ScheduledCrawl, error)
+	// ScheduledCrawlByJobID returns the schedule whose JobID equals jobID
+	// (found=false if none does), so RecoverInterruptedCrawls' completion
+	// callback can find the schedule a crash-resumed job belongs to once
+	// that job finishes -- see application.RecoverInterruptedCrawls for why
+	// this is needed (without it, a crawl-server restart mid-run leaves
+	// in_progress stuck true forever, even after the resumed job finishes).
+	ScheduledCrawlByJobID(ctx context.Context, jobID string) (domain.ScheduledCrawl, bool, error)
 	// MarkScheduledCrawlRun records a trigger/finish, advancing the next
 	// run and runCount; a one-off or MaxRuns-capped entry passes
 	// enabled=false. inProgress stays true for the run's duration so

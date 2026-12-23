@@ -202,9 +202,17 @@ func (h *Handler) createCrawlJob(ctx context.Context, opts ports.CrawlOptions) (
 
 // ResumeCrawlJob re-runs an existing job without creating a new record --
 // used by RecoverInterruptedCrawls at startup, so a crash-interrupted
-// crawl keeps its ID instead of looking replaced.
-func (h *Handler) ResumeCrawlJob(jobID string, opts ports.CrawlOptions) {
-	go h.runCrawlJob(jobID, opts)
+// crawl keeps its ID instead of looking replaced. onDone fires once the
+// resumed job finishes, same convention as TriggerScheduledCrawl's own
+// onDone just below -- RecoverInterruptedCrawls uses it to clear a
+// schedule's in_progress flag the resumed job was keeping alive.
+func (h *Handler) ResumeCrawlJob(jobID string, opts ports.CrawlOptions, onDone func()) {
+	go func() {
+		h.runCrawlJob(jobID, opts)
+		if onDone != nil {
+			onDone()
+		}
+	}()
 }
 
 // runCrawlJob executes opts in the background. Store writes use a fresh

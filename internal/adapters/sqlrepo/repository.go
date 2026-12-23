@@ -3040,6 +3040,21 @@ func (r *Repository) GetScheduledCrawl(ctx context.Context, id string) (domain.S
 	return s, nil
 }
 
+// ScheduledCrawlByJobID returns the schedule whose job_id equals jobID, or
+// found=false if none does (the job was never a scheduled run, or the
+// schedule was already cleared/deleted).
+func (r *Repository) ScheduledCrawlByJobID(ctx context.Context, jobID string) (domain.ScheduledCrawl, bool, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls WHERE job_id = ?`, jobID)
+	s, err := scanScheduledCrawl(row)
+	if err == sql.ErrNoRows {
+		return domain.ScheduledCrawl{}, false, nil
+	}
+	if err != nil {
+		return domain.ScheduledCrawl{}, false, fmt.Errorf("querying scheduled crawl by job id (%s): %w", jobID, err)
+	}
+	return s, true, nil
+}
+
 // ListScheduledCrawls lists every schedule, soonest next run first.
 func (r *Repository) ListScheduledCrawls(ctx context.Context) ([]domain.ScheduledCrawl, error) {
 	rows, err := r.db.QueryContext(ctx, `SELECT `+scheduledCrawlColumns+` FROM scheduled_crawls ORDER BY next_run_at ASC`)
