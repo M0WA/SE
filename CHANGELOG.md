@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.123 - 2026-12-23
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* Persist chat token-usage ring, stream progress live, fix stuck scheduled-crawl in_progress by @M0WA in https://github.com/M0WA/SE/pull/474
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.122...v4.13.123
+
+
 ## v4.13.122 - 2026-12-22
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
