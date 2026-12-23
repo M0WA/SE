@@ -34,6 +34,105 @@ func TestLoadConfigDefaults(t *testing.T) {
 	if cfg.Token != "" || cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
 		t.Errorf("expected blank optional fields, got %+v", cfg)
 	}
+	if cfg.TunnelMode != TunnelModeDirect {
+		t.Errorf("TunnelMode = %q, want default %q", cfg.TunnelMode, TunnelModeDirect)
+	}
+	if cfg.TailscaleHostname != defaultTailscaleHostname {
+		t.Errorf("TailscaleHostname = %q, want default %q", cfg.TailscaleHostname, defaultTailscaleHostname)
+	}
+	if cfg.TailscaleStateDir != defaultStateDir+"/tailscale" {
+		t.Errorf("TailscaleStateDir = %q", cfg.TailscaleStateDir)
+	}
+	if cfg.TailscaleFunnelPort != defaultTailscaleFunnelPort {
+		t.Errorf("TailscaleFunnelPort = %d, want default %d", cfg.TailscaleFunnelPort, defaultTailscaleFunnelPort)
+	}
+	if cfg.TailscaleAuthKey != "" {
+		t.Errorf("expected blank TailscaleAuthKey, got %q", cfg.TailscaleAuthKey)
+	}
+}
+
+func TestLoadConfigInvalidTunnelMode(t *testing.T) {
+	_, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT": "/srv/allowed",
+		"LOCAL_MCP_AGENT_TUNNEL_MODE":    "carrier-pigeon",
+	}))
+	if err == nil {
+		t.Fatal("expected error for invalid tunnel mode, got nil")
+	}
+}
+
+func TestLoadConfigInvalidTailscaleFunnelPortValue(t *testing.T) {
+	_, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT":        "/srv/allowed",
+		"LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT": "not-a-port",
+	}))
+	if err == nil {
+		t.Fatal("expected error for non-numeric funnel port, got nil")
+	}
+}
+
+func TestLoadConfigTailscaleFunnelMissingAuthKey(t *testing.T) {
+	_, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT": "/srv/allowed",
+		"LOCAL_MCP_AGENT_TUNNEL_MODE":    "tailscale-funnel",
+	}))
+	if err == nil {
+		t.Fatal("expected error for missing LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY, got nil")
+	}
+}
+
+func TestLoadConfigTailscaleFunnelInvalidPort(t *testing.T) {
+	_, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT":        "/srv/allowed",
+		"LOCAL_MCP_AGENT_TUNNEL_MODE":           "tailscale-funnel",
+		"LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY":     "tskey-auth-xxx",
+		"LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT": "9999",
+	}))
+	if err == nil {
+		t.Fatal("expected error for unsupported funnel port, got nil")
+	}
+}
+
+func TestLoadConfigTailscaleFunnelRejectsOperatorTLSCert(t *testing.T) {
+	_, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT":    "/srv/allowed",
+		"LOCAL_MCP_AGENT_TUNNEL_MODE":       "tailscale-funnel",
+		"LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY": "tskey-auth-xxx",
+		"LOCAL_MCP_AGENT_TLS_CERT_FILE":     "/tmp/cert.pem",
+		"LOCAL_MCP_AGENT_TLS_KEY_FILE":      "/tmp/key.pem",
+	}))
+	if err == nil {
+		t.Fatal("expected error for operator TLS cert/key in tailscale-funnel mode, got nil")
+	}
+}
+
+func TestLoadConfigTailscaleFunnelValid(t *testing.T) {
+	cfg, err := LoadConfig(getenvFromMap(map[string]string{
+		"LOCAL_MCP_AGENT_ALLOWLIST_ROOT":        "/srv/allowed",
+		"LOCAL_MCP_AGENT_TUNNEL_MODE":           "tailscale-funnel",
+		"LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY":     "tskey-auth-xxx",
+		"LOCAL_MCP_AGENT_TAILSCALE_HOSTNAME":    "my-laptop",
+		"LOCAL_MCP_AGENT_TAILSCALE_STATE_DIR":   "/tmp/ts-state",
+		"LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT": "8443",
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.TunnelMode != TunnelModeTailscaleFunnel {
+		t.Errorf("TunnelMode = %q", cfg.TunnelMode)
+	}
+	if cfg.TailscaleAuthKey != "tskey-auth-xxx" {
+		t.Errorf("TailscaleAuthKey = %q", cfg.TailscaleAuthKey)
+	}
+	if cfg.TailscaleHostname != "my-laptop" {
+		t.Errorf("TailscaleHostname = %q", cfg.TailscaleHostname)
+	}
+	if cfg.TailscaleStateDir != "/tmp/ts-state" {
+		t.Errorf("TailscaleStateDir = %q", cfg.TailscaleStateDir)
+	}
+	if cfg.TailscaleFunnelPort != 8443 {
+		t.Errorf("TailscaleFunnelPort = %d", cfg.TailscaleFunnelPort)
+	}
 }
 
 func TestLoadConfigOverrides(t *testing.T) {

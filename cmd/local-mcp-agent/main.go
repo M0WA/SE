@@ -14,6 +14,14 @@
 // packaging/local-mcp-agent/README.md for the full picture (installation,
 // registering it in the chat page, the trust model).
 //
+// How the chat backend actually reaches this binary's HTTPS endpoint is a
+// config choice (LOCAL_MCP_AGENT_TUNNEL_MODE, see tunnel.go): "direct"
+// binds cfg.ListenAddr and leaves reachability to the operator (port
+// forwarding, a hostname they already control); "tailscale-funnel" joins
+// the operator's own Tailscale tailnet in-process (tsnet, no separate
+// daemon) and serves through Tailscale Funnel instead, so no network
+// configuration is needed on the operator's own machine/router at all.
+//
 // Deliberately self-contained: it does not import internal/bootstrap (that
 // package's own doc comment scopes it to this repo's SQL-backed binaries,
 // and pulls in three database/sql drivers this binary has no use for) or
@@ -25,6 +33,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 )
 
 func main() {
@@ -53,19 +62,29 @@ func main() {
 			"regenerated, on every later start):\n\n" + token + "\n\n")
 	}
 
-	tlsConfig, err := ResolveTLSConfig(cfg)
-	if err != nil {
-		log.Fatalf("TLS: %v", err)
-	}
-
 	server := BuildMCPServer(cfg, audit)
 	mux := NewMux(token, newStreamableHandler(server))
+	httpSrv := &http.Server{Handler: mux}
 
-	httpSrv := &http.Server{
-		Addr:      cfg.ListenAddr,
-		Handler:   mux,
-		TLSConfig: tlsConfig,
+	switch cfg.TunnelMode {
+	case TunnelModeTailscaleFunnel:
+		tsSrv := NewTailscaleServer(cfg)
+		defer tsSrv.Close()
+		ln, err := TailscaleFunnelListener(tsSrv, cfg.TailscaleFunnelPort)
+		if err != nil {
+			log.Fatalf("tailscale funnel: %v", err)
+		}
+		log.Printf("local-mcp-agent listening via Tailscale Funnel on https://%s (allowlist root: %s)",
+			strings.Join(tsSrv.CertDomains(), ","), cfg.AllowlistRoot)
+		log.Fatal(httpSrv.Serve(ln))
+	default:
+		tlsConfig, err := ResolveTLSConfig(cfg)
+		if err != nil {
+			log.Fatalf("TLS: %v", err)
+		}
+		httpSrv.Addr = cfg.ListenAddr
+		httpSrv.TLSConfig = tlsConfig
+		log.Printf("local-mcp-agent listening on https://%s (allowlist root: %s)", cfg.ListenAddr, cfg.AllowlistRoot)
+		log.Fatal(httpSrv.ListenAndServeTLS("", ""))
 	}
-	log.Printf("local-mcp-agent listening on https://%s (allowlist root: %s)", cfg.ListenAddr, cfg.AllowlistRoot)
-	log.Fatal(httpSrv.ListenAndServeTLS("", ""))
 }

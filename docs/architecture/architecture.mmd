@@ -13,6 +13,7 @@ flowchart LR
     subgraph UserHost["Arbitrary user's own machine<br/>(not se.mo-sys.de)"]
       LocalMCPAgent["cmd/local-mcp-agent<br/>HTTPS Streamable MCP server<br/>bearer token, systemd service"]
     end
+    TailscaleFunnel["Tailscale control plane + Funnel<br/>(operator's own tailnet, optional)"]
     SearXNG["SearXNG metasearch<br/>127.0.0.1:8888"]
     Sites["Crawled websites"]
     S3["S3(-compatible) bucket<br/>admin-chosen per import"]
@@ -123,6 +124,7 @@ flowchart LR
   MCPVision -->|"HTTP, X-Internal-API-Key<br/>/search/api/vision-similarity"| Search
   MCPIndex -->|"HTTP, X-Internal-API-Key<br/>/search/api/index"| Search
   MCPClient -.->|"HTTPS Streamable, bearer token<br/>self-service UserMCPServerStore row<br/>run_shell + approve/deny elicitation"| LocalMCPAgent
+  LocalMCPAgent -.->|"tsnet (embedded), outbound-only<br/>LOCAL_MCP_AGENT_TUNNEL_MODE=tailscale-funnel"| TailscaleFunnel
 
   RestAPI -->|"HTTPS, hand-signed SigV4, netguard-checked<br/>per-request creds, never stored"| S3
 

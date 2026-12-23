@@ -98,20 +98,68 @@ ever happens via this round trip to whatever MCP client is connected.
   dedicated non-root user plus this binary's own allowlist/elicitation
   checks are the actual boundary, not systemd.
 
+## Tunnel modes
+
+`LOCAL_MCP_AGENT_TUNNEL_MODE` picks how se.mo-sys.de's chat backend
+actually reaches this binary's MCP endpoint -- it controls only how the
+underlying `net.Listener`/TLS is obtained; the MCP-serving logic itself
+(the mux, the bearer-token check, the tool handlers) is identical either
+way.
+
+| Mode | Reachability | TLS |
+|---|---|---|
+| `direct` (default) | You make `LOCAL_MCP_AGENT_LISTEN_ADDR` reachable yourself -- port-forwarding on your own router, or a hostname you already control. | Self-signed (generated, see below) or an operator-supplied cert via `LOCAL_MCP_AGENT_TLS_CERT_FILE`/`LOCAL_MCP_AGENT_TLS_KEY_FILE`. |
+| `tailscale-funnel` (**recommended**) | This agent joins your own Tailscale tailnet in-process (via the [`tsnet`](https://pkg.go.dev/tailscale.com/tsnet) library -- no separate `tailscaled` daemon to install or manage) and exposes itself through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel): a stable, publicly reachable `https://<hostname>.<your-tailnet>.ts.net` address, with NAT traversal and reachability handled entirely by Tailscale -- nothing to port-forward, no DNS record to create. | Tailscale provisions and renews a real, publicly CA-trusted certificate for that hostname automatically -- see "TLS" below. |
+
+`tailscale-funnel` is the recommended default specifically because it's
+the only mode here with a certificate `internal/adapters/mcpclient`'s
+ordinary TLS verification actually trusts out of the box (see "TLS"
+below) -- `direct` mode still has no fingerprint-pinning option on the
+chat page's "Your MCP servers" settings, so it remains workable only with
+a real operator-supplied certificate for a hostname you already control.
+
+Using `tailscale-funnel` requires a Tailscale account (a free/personal
+one is enough -- Funnel itself has no paid-plan requirement) and an auth
+key you generate yourself at
+`https://login.tailscale.com/admin/settings/keys` -- an external
+credential for an account you own, which this repository never issues,
+stores, or sees beyond this agent passing it through to the `tsnet`
+library for this one running process. Funnel itself needs enabling once
+per tailnet (not per node, and not a recurring manual step): either run
+`tailscale funnel` once from any device already on your tailnet, which
+walks you through approving it in a browser, or tick it on from the
+Funnel section of `https://login.tailscale.com/admin/acls`. See
+`local-mcp-agent.env`'s own comments for every
+`LOCAL_MCP_AGENT_TAILSCALE_*` var.
+
 ## TLS
 
-This binary terminates TLS itself -- there is no reverse proxy in front
-of it, since it runs on an arbitrary user machine, not behind this repo's
-own nginx. On first run, if no cert/key is configured, it generates a
-self-signed certificate and persists it under
-`LOCAL_MCP_AGENT_TLS_STATE_DIR` (default
+This binary terminates TLS itself in both tunnel modes -- there is no
+reverse proxy in front of it, since it runs on an arbitrary user machine,
+not behind this repo's own nginx.
+
+In `tailscale-funnel` mode, TLS is Tailscale's own: Funnel provisions and
+automatically renews a real, publicly CA-trusted certificate for this
+node's `<hostname>.<tailnet>.ts.net` address (the same mechanism
+Tailscale uses for any Funnel-exposed service), so se.mo-sys.de's chat
+backend verifies it with ordinary certificate validation, no pinning or
+special trust needed on the chat-backend side at all. `LOCAL_MCP_AGENT_TLS_CERT_FILE`/`LOCAL_MCP_AGENT_TLS_KEY_FILE`/`LOCAL_MCP_AGENT_TLS_STATE_DIR`
+are not used in this mode.
+
+In `direct` mode (unchanged from before this feature existed): on first
+run, if no cert/key is configured, it generates a self-signed certificate
+and persists it under `LOCAL_MCP_AGENT_TLS_STATE_DIR` (default
 `/var/lib/searchengine-local-mcp-agent/{cert,key}.pem`) so its
-fingerprint stays stable across restarts -- pin that fingerprint on the
-chat-backend side rather than relying on hostname validation, since this
-agent can't know ahead of time which hostname/IP it will actually be
-reached at. Anyone with a real certificate (a reachable hostname's own
-ACME/Let's Encrypt cert, say) can supply it instead via
-`LOCAL_MCP_AGENT_TLS_CERT_FILE`/`LOCAL_MCP_AGENT_TLS_KEY_FILE`.
+fingerprint stays stable across restarts. This self-signed cert is
+**not** trusted by se.mo-sys.de's chat backend -- its HTTP client does
+ordinary certificate verification, same as any browser would, and there
+is still no fingerprint-pinning or "trust this cert" option on the "Your
+MCP servers" page. For anything beyond a same-machine smoke test in
+`direct` mode, supply a certificate the chat backend already trusts
+instead (a real hostname's own ACME/Let's Encrypt cert) via
+`LOCAL_MCP_AGENT_TLS_CERT_FILE`/`LOCAL_MCP_AGENT_TLS_KEY_FILE` -- or use
+`tailscale-funnel` mode instead, which solves this gap entirely rather
+than working around it.
 
 ## Install
 
@@ -134,8 +182,13 @@ ACME/Let's Encrypt cert, say) can supply it instead via
    never logged again on a later restart, since by then it's just
    reusing the persisted one).
 6. On the chat page, open your account's MCP servers settings and add a
-   new server: Transport `http`, URL `https://<this-host>:<port>`
-   (default port `8443`), API key = the token from step 5.
+   new server: Transport `http`, API key = the token from step 5, and a
+   Base URL that depends on `LOCAL_MCP_AGENT_TUNNEL_MODE` -- in `direct`
+   mode (the default), `https://<this-host>:<port>` (default port
+   `8443`), an address you've made reachable yourself; in
+   `tailscale-funnel` mode, the `https://<hostname>.<tailnet>.ts.net`
+   address this agent logs on first successful start (see "Tunnel modes"
+   above).
 
 postinst creates the system user, enables, and attempts to start the
 service automatically, same as every other unit this repo ships -- step
@@ -150,4 +203,8 @@ See `local-mcp-agent.env`'s own inline comments for the full list
 `LOCAL_MCP_AGENT_TOKEN`, `LOCAL_MCP_AGENT_TOKEN_FILE`,
 `LOCAL_MCP_AGENT_TLS_CERT_FILE`, `LOCAL_MCP_AGENT_TLS_KEY_FILE`,
 `LOCAL_MCP_AGENT_TLS_STATE_DIR`, `LOCAL_MCP_AGENT_AUDIT_LOG_FILE`,
-`LOCAL_MCP_AGENT_ELICIT_TIMEOUT_SECONDS`).
+`LOCAL_MCP_AGENT_ELICIT_TIMEOUT_SECONDS`,
+`LOCAL_MCP_AGENT_TUNNEL_MODE`, `LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY`,
+`LOCAL_MCP_AGENT_TAILSCALE_HOSTNAME`,
+`LOCAL_MCP_AGENT_TAILSCALE_STATE_DIR`,
+`LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT`).

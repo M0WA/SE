@@ -65,7 +65,35 @@ anyone who has it, and network access to this agent's listen address, can
 ask it to run a command on your machine (still subject to the same
 Approve/Deny prompt, but able to spam you with requests).
 
-## 4. Register it as a personal MCP server
+## 4. Pick how this deployment reaches your machine
+
+Set `LOCAL_MCP_AGENT_TUNNEL_MODE` in `/etc/searchengine/local-mcp-agent.env`
+before registering the server -- it decides what Base URL you'll use in
+step 5, and what TLS trust story you get:
+
+- **`tailscale-funnel` (recommended).** This agent joins your own
+  [Tailscale](https://tailscale.com) tailnet in-process (no separate
+  software to install beyond the `.deb` you already installed) and
+  exposes itself through Tailscale Funnel -- a stable, publicly reachable
+  `https://<hostname>.<your-tailnet>.ts.net` address with a real,
+  publicly CA-trusted certificate Tailscale provisions and renews for
+  you. You don't open a port on your router, forward anything, or manage
+  a certificate -- and this deployment's chat server trusts the
+  certificate automatically, the same ordinary way it would trust any
+  other HTTPS site. You need a Tailscale account (the free/personal plan
+  is enough) and your own auth key from
+  `https://login.tailscale.com/admin/settings/keys` -- an external
+  credential for an account you own; this deployment never sees, stores,
+  or manages it. See `packaging/local-mcp-agent/README.md`'s "Tunnel
+  modes" section in the repository for the full setup (the env vars
+  involved, and the one-time step of turning Funnel on for your tailnet).
+- **`direct`** (the original behavior, still fully supported): you make
+  `LOCAL_MCP_AGENT_LISTEN_ADDR` reachable yourself (your own
+  router/firewall port-forwarding, or a hostname you already control).
+  See the TLS callout below -- this mode's self-signed default
+  certificate will not work for anything but a same-machine smoke test.
+
+## 5. Register it as a personal MCP server
 
 Sign in here and go to [Your MCP servers](account-mcp-servers.md)
 (`/account/mcp-servers`), then add a new row:
@@ -73,7 +101,7 @@ Sign in here and go to [Your MCP servers](account-mcp-servers.md)
 | Field | Value |
 |---|---|
 | Name | Anything memorable, e.g. "My laptop". |
-| Base URL | `https://<your-host-or-IP>:<port>` -- wherever this deployment's chat server can reach your running agent (default port `8443`). This is a network address the *server* needs to reach, not your own browser -- open the port on your own router/firewall if needed. |
+| Base URL | In `tailscale-funnel` mode: the `https://<hostname>.<tailnet>.ts.net` address this agent logs on its first successful start. In `direct` mode: `https://<your-host-or-IP>:<port>` -- wherever this deployment's chat server can reach your running agent (default port `8443`); this is a network address the *server* needs to reach, not your own browser, so open the port on your own router/firewall if needed. |
 | API key | The bearer token from step 3. |
 | Prompt | A short note telling the model when to use it, e.g. "Use this to run shell commands on my own laptop when I ask for it." |
 | Enabled | Checked. |
@@ -82,19 +110,24 @@ Unlike `stdio`-transport servers (admin-only, since those run a process on
 *this deployment's own* machine), a personal `http` row like this is the
 normal, intended way to reach an agent you yourself are running elsewhere.
 
-> **TLS, read before relying on this in anything but a quick local test:**
-> left unconfigured, local-mcp-agent generates its own self-signed
-> certificate -- which this deployment's chat server does **not**
-> automatically trust (its HTTP client does ordinary certificate
-> verification, same as any browser would, and there is currently no
-> fingerprint-pinning or "trust this cert" option on the "Your MCP
-> servers" page). A self-signed Base URL will fail to connect. For
-> anything beyond a same-machine smoke test, give the agent a certificate
-> this deployment's chat server already trusts -- a real hostname's own
-> ACME/Let's Encrypt certificate, via `LOCAL_MCP_AGENT_TLS_CERT_FILE`/
-> `LOCAL_MCP_AGENT_TLS_KEY_FILE` in its env file (see
-> `packaging/local-mcp-agent/README.md` in the repository for the full
-> list of env vars) -- rather than its own generated one.
+> **TLS trust, by tunnel mode:**
+> - **`tailscale-funnel`:** the certificate Tailscale provisions is
+>   publicly CA-trusted, so this deployment's chat server verifies it the
+>   ordinary way -- nothing further to configure, and this is the real
+>   fix for the gap described below, not a workaround for it.
+> - **`direct`:** left unconfigured, local-mcp-agent generates its own
+>   self-signed certificate -- which this deployment's chat server does
+>   **not** automatically trust (its HTTP client does ordinary
+>   certificate verification, same as any browser would, and there is
+>   currently no fingerprint-pinning or "trust this cert" option on the
+>   "Your MCP servers" page). A self-signed Base URL will fail to
+>   connect. For anything beyond a same-machine smoke test in this mode,
+>   give the agent a certificate this deployment's chat server already
+>   trusts -- a real hostname's own ACME/Let's Encrypt certificate, via
+>   `LOCAL_MCP_AGENT_TLS_CERT_FILE`/`LOCAL_MCP_AGENT_TLS_KEY_FILE` in its
+>   env file (see `packaging/local-mcp-agent/README.md` in the repository
+>   for the full list of env vars) -- rather than its own generated one,
+>   or switch to `tailscale-funnel` mode instead.
 
 ## What happens in chat when the model wants to run a command
 

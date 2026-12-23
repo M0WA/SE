@@ -15,6 +15,9 @@ const (
 	defaultStateDir      = "/var/lib/searchengine-local-mcp-agent"
 	defaultAuditLogFile  = "/var/log/searchengine-local-mcp-agent/audit.log"
 	defaultElicitTimeout = 150 * time.Second // bounded wait for an approve/deny answer, well under the chat side's own ceiling
+
+	defaultTailscaleHostname   = "local-mcp-agent"
+	defaultTailscaleFunnelPort = 443
 )
 
 // Config is this binary's full runtime configuration, read once at startup
@@ -60,6 +63,21 @@ type Config struct {
 	// client to answer its approve/deny elicitation before treating it as a
 	// denial.
 	ElicitTimeout time.Duration
+
+	// TunnelMode selects how this binary's MCP endpoint becomes reachable
+	// from se.mo-sys.de's chat backend -- see tunnel.go.
+	TunnelMode TunnelMode
+
+	// TailscaleAuthKey/TailscaleHostname/TailscaleStateDir/
+	// TailscaleFunnelPort configure the embedded tsnet node used when
+	// TunnelMode is TunnelModeTailscaleFunnel; ignored otherwise. The auth
+	// key is an operator-supplied Tailscale credential (generated in the
+	// Tailscale admin console) -- this repo never issues, stores, or sees
+	// it beyond passing it through to tsnet for this one process.
+	TailscaleAuthKey    string
+	TailscaleHostname   string
+	TailscaleStateDir   string
+	TailscaleFunnelPort int
 }
 
 // LoadConfig reads every LOCAL_MCP_AGENT_* variable via getenv (os.Getenv in
@@ -75,14 +93,18 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 
 	cfg := Config{
-		ListenAddr:    get("LOCAL_MCP_AGENT_LISTEN_ADDR", defaultListenAddr),
-		Token:         get("LOCAL_MCP_AGENT_TOKEN", ""),
-		TokenFile:     get("LOCAL_MCP_AGENT_TOKEN_FILE", defaultStateDir+"/token"),
-		TLSCertFile:   get("LOCAL_MCP_AGENT_TLS_CERT_FILE", ""),
-		TLSKeyFile:    get("LOCAL_MCP_AGENT_TLS_KEY_FILE", ""),
-		TLSStateDir:   get("LOCAL_MCP_AGENT_TLS_STATE_DIR", defaultStateDir),
-		AllowlistRoot: get("LOCAL_MCP_AGENT_ALLOWLIST_ROOT", ""),
-		AuditLogFile:  get("LOCAL_MCP_AGENT_AUDIT_LOG_FILE", defaultAuditLogFile),
+		ListenAddr:        get("LOCAL_MCP_AGENT_LISTEN_ADDR", defaultListenAddr),
+		Token:             get("LOCAL_MCP_AGENT_TOKEN", ""),
+		TokenFile:         get("LOCAL_MCP_AGENT_TOKEN_FILE", defaultStateDir+"/token"),
+		TLSCertFile:       get("LOCAL_MCP_AGENT_TLS_CERT_FILE", ""),
+		TLSKeyFile:        get("LOCAL_MCP_AGENT_TLS_KEY_FILE", ""),
+		TLSStateDir:       get("LOCAL_MCP_AGENT_TLS_STATE_DIR", defaultStateDir),
+		AllowlistRoot:     get("LOCAL_MCP_AGENT_ALLOWLIST_ROOT", ""),
+		AuditLogFile:      get("LOCAL_MCP_AGENT_AUDIT_LOG_FILE", defaultAuditLogFile),
+		TunnelMode:        TunnelMode(get("LOCAL_MCP_AGENT_TUNNEL_MODE", string(TunnelModeDirect))),
+		TailscaleAuthKey:  get("LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY", ""),
+		TailscaleHostname: get("LOCAL_MCP_AGENT_TAILSCALE_HOSTNAME", defaultTailscaleHostname),
+		TailscaleStateDir: get("LOCAL_MCP_AGENT_TAILSCALE_STATE_DIR", defaultStateDir+"/tailscale"),
 	}
 
 	rawTimeout := get("LOCAL_MCP_AGENT_ELICIT_TIMEOUT_SECONDS", "")
@@ -96,11 +118,39 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		cfg.ElicitTimeout = time.Duration(n) * time.Second
 	}
 
+	rawFunnelPort := get("LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT", "")
+	if rawFunnelPort == "" {
+		cfg.TailscaleFunnelPort = defaultTailscaleFunnelPort
+	} else {
+		n, err := strconv.Atoi(rawFunnelPort)
+		if err != nil {
+			return Config{}, fmt.Errorf("LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT: invalid value %q, must be an integer", rawFunnelPort)
+		}
+		cfg.TailscaleFunnelPort = n
+	}
+
 	if cfg.AllowlistRoot == "" {
 		return Config{}, errors.New("LOCAL_MCP_AGENT_ALLOWLIST_ROOT must be set -- refusing to start a filesystem-and-shell agent with no configured allowlist root")
 	}
 	if (cfg.TLSCertFile == "") != (cfg.TLSKeyFile == "") {
 		return Config{}, errors.New("LOCAL_MCP_AGENT_TLS_CERT_FILE and LOCAL_MCP_AGENT_TLS_KEY_FILE must either both be set or both be left blank")
+	}
+
+	switch cfg.TunnelMode {
+	case TunnelModeDirect:
+		// Today's existing behavior -- nothing further to validate.
+	case TunnelModeTailscaleFunnel:
+		if cfg.TailscaleAuthKey == "" {
+			return Config{}, errors.New("LOCAL_MCP_AGENT_TAILSCALE_AUTHKEY must be set when LOCAL_MCP_AGENT_TUNNEL_MODE=tailscale-funnel -- generate one in the Tailscale admin console (Settings > Keys)")
+		}
+		if cfg.TailscaleFunnelPort != 443 && cfg.TailscaleFunnelPort != 8443 && cfg.TailscaleFunnelPort != 10000 {
+			return Config{}, fmt.Errorf("LOCAL_MCP_AGENT_TAILSCALE_FUNNEL_PORT: invalid value %d, Tailscale Funnel only supports 443, 8443, or 10000", cfg.TailscaleFunnelPort)
+		}
+		if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+			return Config{}, errors.New("LOCAL_MCP_AGENT_TLS_CERT_FILE/LOCAL_MCP_AGENT_TLS_KEY_FILE are not used in tailscale-funnel mode -- Tailscale Funnel provisions its own trusted certificate")
+		}
+	default:
+		return Config{}, fmt.Errorf("LOCAL_MCP_AGENT_TUNNEL_MODE: invalid value %q, must be %q or %q", string(cfg.TunnelMode), string(TunnelModeDirect), string(TunnelModeTailscaleFunnel))
 	}
 
 	return cfg, nil
