@@ -396,7 +396,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
-			thinking BOOLEAN NULL, sampling TEXT NULL,
+			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,
@@ -722,7 +722,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			id VARCHAR(32) NOT NULL, user_id VARCHAR(20) NOT NULL,
 			title VARCHAR(255) NOT NULL, agent_id VARCHAR(20) NOT NULL DEFAULT '',
 			history LONGTEXT NOT NULL,
-			thinking BOOLEAN NULL, sampling TEXT NULL,
+			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
 			created_at VARCHAR(64) NOT NULL, updated_at VARCHAR(64) NOT NULL,
 			PRIMARY KEY (id),
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -1038,7 +1038,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
-			thinking BOOLEAN NULL, sampling TEXT NULL,
+			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,

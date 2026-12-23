@@ -130,11 +130,11 @@ func TestChatService_ActiveModel_StoreErrorsPropagate(t *testing.T) {
 
 func modelToolFixtures() (*fakeMCPServerStore, *fakeMCPToolProvider) {
 	return &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
-	}}, &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
-	}
+			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+		}}, &fakeMCPToolProvider{
+			tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
+			session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
+		}
 }
 
 func assertAllModels(t *testing.T, c *fakeChatCompleter, want int) {

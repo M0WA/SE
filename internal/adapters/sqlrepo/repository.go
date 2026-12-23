@@ -406,8 +406,10 @@ func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 }
 
 // migrateChatColumns adds the per-chat thinking toggle (NULL = follow the
-// model default) and sampling overrides (JSON text of domain.ChatSampling,
-// NULL = none) to a chats table predating them.
+// model default), sampling overrides (JSON text of domain.ChatSampling,
+// NULL = none), and the last completed turn's token-usage breakdown (JSON
+// text of domain.ChatTokenUsage, NULL = none yet) to a chats table
+// predating them.
 func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "chats")
 	if err != nil {
@@ -416,7 +418,10 @@ func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chats", existing, "thinking", "thinking BOOLEAN NULL"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL")
+	if err := r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL"); err != nil {
+		return err
+	}
+	return r.addColumnIfMissing(ctx, "chats", existing, "last_token_usage", "last_token_usage TEXT NULL")
 }
 
 // migrateChatModelColumns adds the model-dependent columns (see

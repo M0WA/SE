@@ -542,6 +542,9 @@ func (c *client) checkChatJobPinnedPersistence() error {
 	if role, content := lastHistoryEntry(saved); len(saved.History) != 2 || role != "assistant" || content != st.answer() {
 		return fmt.Errorf("expected the saved chat to end with the assistant's answer (2 messages), got %d messages ending in role %q", len(saved.History), role)
 	}
+	if len(saved.TokenUsage) == 0 || string(saved.TokenUsage) == "null" {
+		return fmt.Errorf("expected GET %s to carry a non-null token_usage after a turn completed, got %s", pathAccountChats, truncate(saved.TokenUsage, 200))
+	}
 
 	// A cancelled turn leaves only the user message; a second turn for the
 	// same chat while it runs is refused.
@@ -935,6 +938,66 @@ func (c *client) checkChatThinkingResult() error {
 		// only with a reasoning parser configured), so
 		// this is a skip, not a failure -- but a visible one.
 		return skip("the model returned no reasoning for a thinking-enabled turn (backend does not expose it); the follow-up turn still worked")
+	}
+	return nil
+}
+
+// checkChatJobLivePartial proves GET /chat/jobs/{id} carries a live,
+// in-progress snapshot (tool_results and/or thinking) while status is still
+// "running", not only once the job reaches done -- polls manually (like
+// waitChatJob, but inspecting every intermediate body instead of only the
+// final one) so it can look for partial content on each still-running
+// response. Uses extrasPrompt to force a tool call, so the turn is expected
+// to take a moment and accumulate at least one tool result along the way.
+// A model fast enough to finish before any running poll is observed, or
+// before that poll carries any partial content yet, is a skip, not a
+// failure -- same convention as checkChatThinkingResult's "backend returned
+// no reasoning" skip: this is about observing timing on a live backend, not
+// a hard guarantee of when content appears.
+func (c *client) checkChatJobLivePartial() error {
+	acc, err := c.startChatJob(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}}, "web_search": false,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _, _ = c.cancelChatJob(acc.JobID) }()
+
+	deadline := time.Now().Add(chatJobDeadline)
+	sawRunning, sawPartial := false, false
+	for {
+		status, st, body, err := c.getChatJob(acc.JobID)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("GET %s/%s: expected 200, got %d: %s", pathChatJobs, acc.JobID, status, truncate(body, 200))
+		}
+		if st.Status != "running" {
+			if st.gpuUnavailable() {
+				return skip("chat unavailable (gpu_mode_unavailable)")
+			}
+			break
+		}
+		sawRunning = true
+		var toolResults []json.RawMessage
+		_ = json.Unmarshal(st.Raw["tool_results"], &toolResults)
+		var thinking []json.RawMessage
+		_ = json.Unmarshal(st.Raw["thinking"], &thinking)
+		if len(toolResults) > 0 || len(thinking) > 0 {
+			sawPartial = true
+			break
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("chat job %s still running after %s", acc.JobID, chatJobDeadline)
+		}
+		time.Sleep(chatJobPollInterval)
+	}
+	if !sawRunning {
+		return skip("the turn finished before any running poll was observed (fast backend)")
+	}
+	if !sawPartial {
+		return skip("the turn never showed partial tool_results/thinking on a running poll before finishing (fast backend)")
 	}
 	return nil
 }

@@ -1152,6 +1152,11 @@ button:focus-visible {
 .chat-msg-assistant .chat-msg-bubble > :first-child { margin-top: 0; }
 .chat-msg-assistant .chat-msg-bubble > :last-child { margin-bottom: 0; }
 
+/* .chat-msg-live is the still-running turn's live thinking/tool-result progress (see
+   renderLiveTurnProgress in index.js) -- a subtle muted cue that it's provisional, not yet the
+   final answer, without inventing a whole new visual language for one element. */
+.chat-msg-live { opacity: 0.75; }
+
 .chat-msg-assistant .chat-msg-bubble p { margin: 0.6rem 0; }
 
 .chat-msg-assistant .chat-msg-bubble ul,

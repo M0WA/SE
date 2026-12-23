@@ -902,8 +902,10 @@ type ChatStore interface {
 	// only when that history still equals expected (same length and the same
 	// final role+content), as a compare-and-set on the stored text; applied
 	// is false, with a nil error, when the history changed in between (or a
-	// concurrent writer won the race). ErrChatNotFound if the chat does not exist.
-	AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage) (applied bool, err error)
+	// concurrent writer won the race). tokenUsage is stored alongside the
+	// appended message as the chat's LastTokenUsage, atomically with the
+	// same compare-and-set write. ErrChatNotFound if the chat does not exist.
+	AppendChatMessageIfHistoryUnchanged(ctx context.Context, ownerUserID, id string, expected []domain.ChatMessage, msg domain.ChatMessage, tokenUsage domain.ChatTokenUsage) (applied bool, err error)
 }
 
 // ErrAgentNotFound is returned by AgentStore's Update and Delete when no

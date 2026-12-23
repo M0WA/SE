@@ -86,6 +86,12 @@ type chatJob struct {
 	cancelRequested bool
 	result          *chatResponse
 	fail            *chatJobFailure
+	// partial is the most recent in-progress snapshot of tool results/
+	// thinking/token usage (see setPartial), set while the job is still
+	// running so a poll can show them as they happen instead of only once
+	// the job reaches a terminal state. Left nil until the turn's first
+	// progress callback fires.
+	partial *chatResponse
 }
 
 // chatJobView is an immutable snapshot of a chatJob, safe to use without the
@@ -96,13 +102,15 @@ type chatJobView struct {
 	finishedAt         time.Time
 	result             *chatResponse
 	fail               *chatJobFailure
-	now                time.Time
+	// partial mirrors chatJob.partial -- see its own doc comment.
+	partial *chatResponse
+	now     time.Time
 }
 
 func (j *chatJob) view(now time.Time) chatJobView {
 	return chatJobView{
 		id: j.id, chatID: j.chatID, status: j.status, startedAt: j.startedAt, finishedAt: j.finishedAt,
-		result: j.result, fail: j.fail, now: now,
+		result: j.result, fail: j.fail, partial: j.partial, now: now,
 	}
 }
 
@@ -309,6 +317,20 @@ func (s *chatJobStore) finish(j *chatJob, o chatJobOutcome) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.finishLocked(j, o, s.now())
+}
+
+// setPartial records an in-progress snapshot of j's tool results/thinking/
+// token usage so far, so a concurrent poll can render them while the turn is
+// still running. A no-op once j has reached a terminal state (same
+// still-running guard as finishLocked, just without flipping the status) --
+// a late progress callback racing a cancel/finish must never resurrect a
+// job's displayed state after it's done.
+func (s *chatJobStore) setPartial(j *chatJob, partial *chatResponse) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j.status == chatJobRunning {
+		j.partial = partial
+	}
 }
 
 // cancelWasRequested reports whether DELETE cancelled j.

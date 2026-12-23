@@ -4019,6 +4019,29 @@ components:
         chat_id: { type: string }
         started_at: { type: string, format: date-time }
         elapsed_seconds: { type: integer }
+        tool_results:
+          type: array
+          description: >-
+            A live, in-progress snapshot of the turn's tool results so far --
+            same shape as ChatResponse's own tool_results, just populated
+            before the job finishes instead of only once. Omitted while the
+            turn has not produced any yet.
+          items: { $ref: "#/components/schemas/ToolCallResult" }
+        thinking:
+          type: array
+          description: >-
+            A live, in-progress snapshot of the turn's thinking blocks so far
+            -- same shape as ChatResponse's own thinking, just populated
+            before the job finishes instead of only once. Omitted while the
+            turn has not produced any yet.
+          items: { $ref: "#/components/schemas/ChatThinkingBlock" }
+        token_usage:
+          allOf:
+            - $ref: "#/components/schemas/ChatTokenUsage"
+          description: >-
+            Present once the turn's first completion call has returned (the
+            same estimate ChatResponse's own token_usage would carry if the
+            turn ended right now); absent before that.
 
     ChatJobDone:
       description: >-
@@ -4870,6 +4893,14 @@ components:
           description: null = follow the model.
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
+        token_usage:
+          allOf:
+            - $ref: "#/components/schemas/ChatTokenUsage"
+          description: >-
+            The most recent completed turn's context-window breakdown.
+            Omitted entirely when the chat has never completed a turn (or
+            was saved before this field existed) -- the client's
+            reload-time usage ring stays empty/zero in that case.
 
     MCPServerCandidateRequest:
       type: object

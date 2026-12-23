@@ -532,6 +532,16 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 		}
 	}()
 
+	// Mirror the same conversions the success path below uses, just fired
+	// during the turn instead of only at the end -- so a poll can render the
+	// tool results/thinking gathered so far while the job is still running.
+	opts.OnProgress = func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage application.TokenUsage) {
+		h.chatJobs.setPartial(job, &chatResponse{
+			ToolResults: toToolCallResultResponses(toolResults),
+			Thinking:    toThinkingBlockResponses(thinking),
+			TokenUsage:  chatTokenUsageResponse(usage),
+		})
+	}
 	result, err := h.chat.Chat(job.ctx, messages, opts)
 	if h.finishInterruptedChatJob(job) {
 		return
@@ -554,7 +564,7 @@ func (h *Handler) runChatJob(job *chatJob, messages []domain.ChatMessage, opts a
 			domain.SanitizeMessageExtras(domain.ChatMessage{
 				Role: domain.ChatRoleAssistant, Content: result.Answer,
 				Thinking: result.Thinking, ToolResults: domain.ToolResultRecords(result.ToolResults),
-			}))
+			}), domain.ChatTokenUsage(result.TokenUsage))
 		cancel()
 		if perr != nil || !applied {
 			log.Printf("chat job %s: assistant message not appended to pinned chat %s (applied=%v err=%v)", job.id, chatID, applied, perr)
@@ -611,10 +621,22 @@ type chatJobDoneBody struct {
 	chatResponse
 }
 
-// chatJobRunningBody adds the elapsed time to a running job's body.
+// chatJobRunningBody adds the elapsed time to a running job's body, plus
+// (once the turn has made any progress) a snapshot of the tool results and
+// thinking gathered so far, so the page can show them live instead of only
+// once the job reaches a terminal state (see chatJobStore.setPartial).
+// ToolResults/Thinking reuse chatResponse's own field types/json-tags
+// exactly, so the wire shape matches between a running and a done job; a
+// running job with nothing yet has them omitted entirely (empty slice,
+// omitempty), same as today. TokenUsage is a pointer here (unlike
+// chatResponse's own always-present value field) specifically so it, too,
+// can be omitted while no progress has been reported yet.
 type chatJobRunningBody struct {
 	chatJobBase
-	ElapsedSeconds int `json:"elapsed_seconds"`
+	ElapsedSeconds int                      `json:"elapsed_seconds"`
+	ToolResults    []toolCallResultResponse `json:"tool_results,omitempty"`
+	Thinking       []thinkingBlockResponse  `json:"thinking,omitempty"`
+	TokenUsage     *chatTokenUsageResponse  `json:"token_usage,omitempty"`
 }
 
 // writeNoStoreJSON is writeJSON with Cache-Control: no-store, for job and
@@ -628,7 +650,18 @@ func writeNoStoreJSON(w http.ResponseWriter, status int, v any) {
 func (v chatJobView) body() any {
 	switch v.status {
 	case chatJobRunning:
-		return chatJobRunningBody{chatJobBase: v.base(), ElapsedSeconds: int(v.now.Sub(v.startedAt).Seconds())}
+		rb := chatJobRunningBody{chatJobBase: v.base(), ElapsedSeconds: int(v.now.Sub(v.startedAt).Seconds())}
+		if v.partial != nil {
+			if len(v.partial.ToolResults) > 0 {
+				rb.ToolResults = v.partial.ToolResults
+			}
+			if len(v.partial.Thinking) > 0 {
+				rb.Thinking = v.partial.Thinking
+			}
+			usage := v.partial.TokenUsage
+			rb.TokenUsage = &usage
+		}
+		return rb
 	case chatJobDone:
 		return chatJobDoneBody{chatJobBase: v.base(), chatResponse: *v.result}
 	case chatJobError:

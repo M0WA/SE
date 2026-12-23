@@ -161,6 +161,18 @@ type ChatOptions struct {
 	// model's configured value when it sets one (see ChatSampling.Override).
 	// Sub-agent runs leave it zero: they use the model's defaults.
 	Sampling domain.ChatSampling
+	// OnProgress, when non-nil, is called zero or more times DURING Chat --
+	// as tool results and/or thinking blocks become available, not just once
+	// at the end -- so a long-running turn's caller can show them as they
+	// happen. nil by default: every existing caller (cmd/e2e-check, tests,
+	// sub-agent runs) is unaffected. Each call's slices are a full snapshot
+	// of everything gathered so far (not just the delta since the last
+	// call), the same values ChatResult.ToolResults/Thinking/TokenUsage
+	// would carry if the turn ended right now. Always called from the same
+	// goroutine running Chat, so it's safe to do I/O or copy the slices, but
+	// it must not block for long -- it runs inline in the turn's own
+	// goroutine and delays the turn itself.
+	OnProgress func(toolResults []domain.ToolCallResult, thinking []domain.ReasoningBlock, usage TokenUsage)
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -434,10 +446,24 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// Every completion of the turn goes through recorder, which lifts the
 	// model's reasoning text off each message (see reasoningRecorder).
 	recorder := &reasoningRecorder{inner: s.completer, discard: opts.SubAgent}
+	// toolResults accumulates every round's tool call results across the
+	// loop below; declared here (rather than next to the loop) so
+	// reportProgress can close over it from its very first call, before the
+	// tool-calling loop even starts.
+	var toolResults []domain.ToolCallResult
+	// reportProgress is a no-op when opts.OnProgress is nil (the default for
+	// every existing caller), so every call site below can fire it
+	// unconditionally after it captures the current toolResults.
+	reportProgress := func() {
+		if opts.OnProgress != nil {
+			opts.OnProgress(toolResults, recorder.blocks, tokenUsage)
+		}
+	}
 	assistantMsg, messages, err := completeDetectingLeakedToolCalls(ctx, recorder, endpoint, messages, tools)
 	if err != nil {
 		return ChatResult{}, fmt.Errorf("chat: %w", err)
 	}
+	reportProgress()
 
 	// When the model invokes tools (ToolCalls non-empty), run them, feed
 	// results back as ChatRoleTool messages, and ask again -- standard
@@ -446,7 +472,6 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// in the follow-up. All rounds' toolResults accumulate into the final
 	// ChatResult. Reuses the SAME session every round -- Open isn't
 	// called again mid-turn.
-	var toolResults []domain.ToolCallResult
 	currentMessages := messages
 	// completionErr is the last completion error this turn swallowed on purpose (a follow-up
 	// round, the forced final, the empty-answer retry): the turn then answers with what it has.
@@ -455,6 +480,9 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	for round := 0; round < maxHookFollowUpRounds && len(assistantMsg.ToolCalls) > 0; round++ {
 		roundResults := runToolCalls(ctx, session, assistantMsg.ToolCalls)
 		toolResults = append(toolResults, roundResults...)
+		// A tool result is visible the instant it's produced, before the
+		// next completion call (which can itself take a while) even starts.
+		reportProgress()
 
 		followUp := make([]domain.ChatMessage, 0, len(currentMessages)+1+len(roundResults))
 		followUp = append(followUp, currentMessages...)
@@ -471,6 +499,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 		assistantMsg = nextMsg
 		currentMessages = updatedFollowUp
+		reportProgress()
 	}
 	// A cancelled/expired turn must not return a partial "success": the
 	// follow-up error above is best-effort (break), and would otherwise let
@@ -517,6 +546,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		if finalMsg, err := recorder.Complete(ctx, endpoint, forceFinal, nil); err == nil {
 			answer = trimAnswer(finalMsg.Content)
 			forceFinalOK = true
+			reportProgress()
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResult{}, ctxErr
 		} else {
@@ -535,6 +565,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	if answer == "" {
 		if retryMsg, err := recorder.Complete(ctx, endpoint, retryMessages, nil); err == nil {
 			answer = trimAnswer(retryMsg.Content)
+			reportProgress()
 		} else if ctxErr := ctx.Err(); ctxErr != nil {
 			return ChatResult{}, ctxErr
 		} else {
