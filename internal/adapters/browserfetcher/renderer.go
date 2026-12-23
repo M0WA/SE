@@ -30,6 +30,16 @@ type Renderer struct {
 	// httptest.Server, whose loopback address the default guard rejects.
 	AllowURL func(rawURL string) bool
 
+	// Launch installs (if needed) and starts this renderer's browser
+	// engine, returning the running Playwright driver and the launched
+	// browser. Defaults to defaultBrowserLauncher when nil; overridable so
+	// unit tests can inject a fake Browser/BrowserContext/Page tree (see
+	// the package's internal test file) and exercise Render's own logic
+	// -- context/route/cookie setup, timeout wiring, cancellation,
+	// response parsing -- without paying for a real Playwright install or
+	// driving a real browser process.
+	Launch func(engine string) (*playwright.Playwright, playwright.Browser, error)
+
 	mu      sync.Mutex
 	pw      *playwright.Playwright
 	browser playwright.Browser
@@ -54,12 +64,33 @@ func (r *Renderer) ensureBrowser() (playwright.Browser, error) {
 		return r.browser, nil
 	}
 
-	if err := playwright.Install(&playwright.RunOptions{Browsers: []string{r.Engine}}); err != nil {
-		return nil, fmt.Errorf("installing playwright browser %q: %w", r.Engine, err)
+	launch := r.Launch
+	if launch == nil {
+		launch = defaultBrowserLauncher
+	}
+	pw, browser, err := launch(r.Engine)
+	if err != nil {
+		return nil, err
+	}
+
+	r.pw = pw
+	r.browser = browser
+	return r.browser, nil
+}
+
+// defaultBrowserLauncher is Renderer.Launch's default: lazily installs (if
+// needed) and launches a real Playwright-managed browser. Pulled out of
+// ensureBrowser so tests can substitute a fake in its place (see Launch's
+// doc comment). A package-level var, not a plain func, so an internal test
+// can also swap it out to cover ensureBrowser's own "Launch left nil, fall
+// back to the package default" branch without driving a real browser.
+var defaultBrowserLauncher = func(engine string) (*playwright.Playwright, playwright.Browser, error) {
+	if err := playwright.Install(&playwright.RunOptions{Browsers: []string{engine}}); err != nil {
+		return nil, nil, fmt.Errorf("installing playwright browser %q: %w", engine, err)
 	}
 	pw, err := playwright.Run()
 	if err != nil {
-		return nil, fmt.Errorf("starting playwright driver: %w", err)
+		return nil, nil, fmt.Errorf("starting playwright driver: %w", err)
 	}
 
 	// Playwright defaults ChromiumSandbox to false, but this crawler renders
@@ -67,7 +98,7 @@ func (r *Renderer) ensureBrowser() (playwright.Browser, error) {
 	// toggle -- its sandboxing is always active.
 	launchOpts := playwright.BrowserTypeLaunchOptions{}
 	browserType := pw.Chromium
-	if r.Engine == "firefox" {
+	if engine == "firefox" {
 		browserType = pw.Firefox
 	} else {
 		launchOpts.ChromiumSandbox = playwright.Bool(true)
@@ -75,12 +106,9 @@ func (r *Renderer) ensureBrowser() (playwright.Browser, error) {
 	browser, err := browserType.Launch(launchOpts)
 	if err != nil {
 		_ = pw.Stop()
-		return nil, fmt.Errorf("launching %s: %w", r.Engine, err)
+		return nil, nil, fmt.Errorf("launching %s: %w", engine, err)
 	}
-
-	r.pw = pw
-	r.browser = browser
-	return r.browser, nil
+	return pw, browser, nil
 }
 
 // Render implements ports.Renderer: opens a fresh, isolated browser

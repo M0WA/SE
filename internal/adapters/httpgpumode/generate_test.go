@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -64,6 +65,26 @@ func TestGenerate_Success(t *testing.T) {
 	}
 	if gotBody.Megapixels != 1.2 || gotBody.NegativePrompt != "blurry" || !gotBody.EnhancePrompt {
 		t.Fatalf("expected megapixels/negative_prompt/enhance_prompt forwarded, got %+v", gotBody)
+	}
+}
+
+// TestGenerate_EncodingRequestBodyFails exercises Generate's own
+// json.Marshal error branch: a NaN Megapixels value is the one field
+// caller-controlled enough to make encoding/json itself fail ("json:
+// unsupported value: NaN"), since every other field is a plain string/int/
+// bool that always marshals.
+func TestGenerate_EncodingRequestBodyFails(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("control service should never be called when encoding the request fails")
+	}))
+	defer srv.Close()
+
+	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	_, err := c.Generate(context.Background(), cfgFor(srv.URL), domain.VisionGenerateOptions{
+		Prompt: "a cat", Megapixels: math.NaN(),
+	})
+	if err == nil {
+		t.Fatal("expected an error encoding a NaN megapixels value")
 	}
 }
 

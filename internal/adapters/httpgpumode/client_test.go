@@ -105,6 +105,25 @@ func TestSwitch_AlreadyInTargetModeReturns200(t *testing.T) {
 	}
 }
 
+// TestSwitch_EmptyResponseBodyReturnsZeroStatus proves do() handles an
+// accepted-status response with no body at all (e.g. a bare 202 with no
+// JSON) without trying to json.Unmarshal an empty byte slice.
+func TestSwitch_EmptyResponseBodyReturnsZeroStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	st, err := c.Switch(context.Background(), cfgFor(srv.URL), domain.GPUModeChat)
+	if err != nil {
+		t.Fatalf("Switch: %v", err)
+	}
+	if st != (domain.GPUModeStatus{}) {
+		t.Fatalf("expected a zero-value status for an empty response body, got %+v", st)
+	}
+}
+
 func TestSwitch_ConflictReturnsErrGPUModeSwitchConflict(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

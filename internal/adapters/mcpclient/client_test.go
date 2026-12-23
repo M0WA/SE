@@ -1,7 +1,9 @@
 package mcpclient_test
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -268,6 +270,77 @@ func TestProvider_Open_HTTPTransport_BlockedURL_SkippedNotFatal(t *testing.T) {
 	}
 	if _, err := session.CallTool(context.Background(), "anything", "{}"); err == nil {
 		t.Error("expected an error calling a tool that was never registered")
+	}
+}
+
+// TestProvider_Open_HTTPTransport_ListToolsFailure_SkippedNotFatal proves a
+// server that connects/initializes fine but fails the subsequent
+// "tools/list" call is skipped (logged, session closed), same as a
+// connect-time failure -- never fails the whole Open call.
+func TestProvider_Open_HTTPTransport_ListToolsFailure_SkippedNotFatal(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "http-helper", Version: "1"}, nil)
+	type pingArgs struct{}
+	mcp.AddTool(server, &mcp.Tool{Name: "ping", Description: "Replies pong."},
+		func(ctx context.Context, req *mcp.CallToolRequest, args pingArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		// Let the initialize handshake through, but fail the "tools/list"
+		// request that follows it -- proving Open's own ListTools error
+		// branch, distinct from a connect-time failure.
+		if bytes.Contains(body, []byte(`"method":"tools/list"`)) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	mcpServer := domain.MCPServer{ID: "s1", Name: "remote", Transport: "http", BaseURL: srv.URL, Enabled: true}
+	p := mcpclient.New()
+	session, tools := p.Open(context.Background(), []domain.MCPServer{mcpServer}, nil)
+	t.Cleanup(session.Close)
+
+	if len(tools) != 0 {
+		t.Fatalf("expected no tools discovered when listing tools fails, got %+v", tools)
+	}
+}
+
+// TestSession_CallTool_TransportErrorSurfaced proves conn.session.CallTool
+// itself failing (a transport-level error, not a tool-level IsError
+// result) is surfaced as-is -- distinct from
+// TestSession_CallTool_ToolLevelErrorSurfaced.
+func TestSession_CallTool_TransportErrorSurfaced(t *testing.T) {
+	server := mcp.NewServer(&mcp.Implementation{Name: "http-helper", Version: "1"}, nil)
+	type pingArgs struct{}
+	mcp.AddTool(server, &mcp.Tool{Name: "ping", Description: "Replies pong."},
+		func(ctx context.Context, req *mcp.CallToolRequest, args pingArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "pong"}}}, nil, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+	srv := httptest.NewServer(handler)
+
+	mcpServer := domain.MCPServer{ID: "s1", Name: "remote", Transport: "http", BaseURL: srv.URL, Enabled: true}
+	p := mcpclient.New()
+	session, tools := p.Open(context.Background(), []domain.MCPServer{mcpServer}, nil)
+	t.Cleanup(session.Close)
+	if len(tools) != 1 {
+		t.Fatalf("expected the 'ping' tool discovered, got %+v", tools)
+	}
+
+	// Pull the rug out from under the now-open session before calling its
+	// tool, forcing conn.session.CallTool to fail at the transport level.
+	srv.Close()
+
+	_, err := session.CallTool(context.Background(), "ping", "{}")
+	if err == nil {
+		t.Fatal("expected a transport-level error calling a tool on a now-dead server")
+	}
+	if strings.Contains(err.Error(), "tool error:") {
+		t.Errorf("expected a transport error, not a tool-level IsError result, got %v", err)
 	}
 }
 

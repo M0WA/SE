@@ -110,6 +110,66 @@ func TestParse_MalformedCanonicalHrefIgnored(t *testing.T) {
 // page used to leak raw bytes into text, which Postgres then rejected.
 // Windows-1252 encodes "ü"/"ß" as single bytes (0xFC, 0xDF) invalid on
 // their own in UTF-8; a <meta charset> page must still transcode correctly.
+// TestParse_UnparsablePageURLSkipsAllLinkResolution proves that when
+// pageURL itself fails url.Parse (base ends up nil), resolveHTTPURL's
+// nil-base guard discards every href/canonical rather than panicking on a
+// nil *url.URL dereference.
+func TestParse_UnparsablePageURLSkipsAllLinkResolution(t *testing.T) {
+	raw := `<html><head><link rel="canonical" href="/seite"></head><body><a href="/relativ">x</a></body></html>`
+	_, _, links, canonicalURL := htmlparser.Parse(strings.NewReader(raw), "http://[::invalidbase")
+	if len(links) != 0 {
+		t.Errorf("expected no links resolved against an unparsable page URL, got %v", links)
+	}
+	if canonicalURL != "" {
+		t.Errorf("expected no canonical URL resolved against an unparsable page URL, got %q", canonicalURL)
+	}
+}
+
+// TestParse_NonHTTPSchemeHrefIgnored proves resolveHTTPURL filters out a
+// successfully-parsed href whose resolved scheme still isn't http/https
+// (e.g. mailto:), distinct from the malformed-URL tests above.
+func TestParse_NonHTTPSchemeHrefIgnored(t *testing.T) {
+	raw := `<html><body><a href="mailto:test@example.com">x</a></body></html>`
+	_, _, links, _ := htmlparser.Parse(strings.NewReader(raw), "https://basis.example/start")
+	if len(links) != 0 {
+		t.Errorf("expected a non-http(s) scheme href ignored, got %v", links)
+	}
+}
+
+// TestParse_CharsetDetectionErrorFallsBackToRawReaderAndSanitizesInvalidUTF8
+// regression-tests the defense-in-depth backstop: charset.NewReader can
+// itself fail (e.g. a sniff-time I/O hiccup), in which case Parse falls back
+// to the raw, untranscoded reader -- the only thing left to guarantee valid
+// UTF-8 output is Parse's own utf8.ValidString/ToValidUTF8 check.
+func TestParse_CharsetDetectionErrorFallsBackToRawReaderAndSanitizesInvalidUTF8(t *testing.T) {
+	raw := []byte("<html><head><title>T\xa0X</title></head><body><p>Berlin\xa0Wahl</p></body></html>")
+	r := &flakyCharsetReader{Reader: bytes.NewReader(raw)}
+	title, text, _, _ := htmlparser.Parse(r, "https://basis.example/start")
+	if !utf8.ValidString(title) || !utf8.ValidString(text) {
+		t.Fatalf("expected valid UTF-8 output even on a charset-detection error, got title=%q text=%q", title, text)
+	}
+	if !strings.Contains(text, "Berlin") || !strings.Contains(text, "Wahl") {
+		t.Errorf("expected the surrounding valid text preserved around the bad byte, got %q", text)
+	}
+}
+
+// flakyCharsetReader fails charset.NewReader's initial 1024-byte sniff read
+// (non-EOF error on the first Read call) but serves its real content
+// normally from the second call on -- the only way to exercise Parse's
+// charset-error fallback path without a genuinely flaky network reader.
+type flakyCharsetReader struct {
+	calls int
+	*bytes.Reader
+}
+
+func (f *flakyCharsetReader) Read(p []byte) (int, error) {
+	f.calls++
+	if f.calls == 1 {
+		return 0, errors.New("charset sniff failed")
+	}
+	return f.Reader.Read(p)
+}
+
 func TestParse_LegacyEncodingViaMetaCharsetIsTranscodedToUTF8(t *testing.T) {
 	raw := []byte("<html><head><meta charset=\"windows-1252\"></head><body><p>Gr\xfc\xdfe</p></body></html>")
 	_, text, _, _ := htmlparser.Parse(bytes.NewReader(raw), "https://basis.example/start")

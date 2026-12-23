@@ -573,6 +573,114 @@ func TestEmbedder_RetryAbortsOnContextCancellation(t *testing.T) {
 	}
 }
 
+// TestListModels_RetryAbortsOnContextCancellation mirrors
+// TestEmbedder_RetryAbortsOnContextCancellation for ListModels' own retry
+// loop -- its waitForRetry call is a separate code path from Embed's.
+func TestListModels_RetryAbortsOnContextCancellation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, RateLimitInitialBackoff: time.Hour})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := e.ListModels(ctx); err == nil {
+		t.Fatal("expected an error")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("expected the context's own timeout to cut the backoff short, took %v", elapsed)
+	}
+}
+
+// capCrossingBackoff is just over half of rateLimitMaxBackoff (30s, an
+// internal const): doubled once, it exceeds the cap in a single hop, so a
+// single real wait proves the clamp without a tiny initial backoff forcing
+// ~35 doublings (and, worse, several further retries each then waiting the
+// newly-capped 30s -- a real, previously-hit multi-minute test hang).
+const capCrossingBackoff = 16 * time.Second
+
+// TestListModels_RetryBackoffCapsAtMax proves ListModels' own backoff
+// doubling is capped at rateLimitMaxBackoff, mirroring
+// TestEmbedder_RetryBackoffCapsAtMax for Embed's identical logic. Exactly
+// one retry: the single real wait (capCrossingBackoff) completes, backoff
+// doubles past the cap and gets clamped, then the final attempt exhausts
+// retries and returns without ever waiting the clamped value.
+func TestListModels_RetryBackoffCapsAtMax(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{
+		BaseURL: srv.URL, RateLimitMaxRetries: 1, RateLimitInitialBackoff: capCrossingBackoff,
+	})
+	_, err := e.ListModels(context.Background())
+	if err == nil {
+		t.Fatal("expected an error once retries are exhausted")
+	}
+	if calls != 2 {
+		t.Errorf("expected 2 calls (1 initial + 1 retry), got %d", calls)
+	}
+}
+
+// TestEmbedder_RetryBackoffCapsAtMax proves embedWithRetry's backoff
+// doubling is capped at rateLimitMaxBackoff rather than growing unbounded.
+// See TestListModels_RetryBackoffCapsAtMax's comment for why exactly one
+// retry at capCrossingBackoff, not many retries from a tiny backoff.
+func TestEmbedder_RetryBackoffCapsAtMax(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{
+		BaseURL: srv.URL, Dimensions: 1, RateLimitMaxRetries: 1, RateLimitInitialBackoff: capCrossingBackoff,
+	})
+	_, err := e.Embed(context.Background(), "x")
+	if err == nil {
+		t.Fatal("expected an error once retries are exhausted")
+	}
+	if calls != 2 {
+		t.Errorf("expected 2 calls (1 initial + 1 retry), got %d", calls)
+	}
+}
+
+// TestEmbedder_RateLimiterWaitAbortsOnContextCancellation proves the
+// rateLimiter's own wait select statement returns promptly on context
+// cancellation rather than only ever firing its timer branch.
+func TestEmbedder_RateLimiterWaitAbortsOnContextCancellation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{{"embedding": []float32{1, 0}}},
+		})
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, RateLimitPerSecond: 10})
+	// Warm-up call reserves the next pacing slot immediately.
+	if _, err := e.Embed(context.Background(), "x"); err != nil {
+		t.Fatalf("unexpected error on warm-up call: %v", err)
+	}
+	// The second call must wait ~100ms for its slot -- cancel its context
+	// well before that, so rateLimiter.wait's ctx.Done() branch fires
+	// instead of its timer.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := e.Embed(ctx, "y"); err == nil {
+		t.Fatal("expected an error once the context is cancelled mid-wait")
+	}
+	if elapsed := time.Since(start); elapsed > 80*time.Millisecond {
+		t.Errorf("expected rateLimiter.wait to abort promptly on context cancellation, took %v", elapsed)
+	}
+}
+
 func TestListModels_RetriesOn429ThenSucceeds(t *testing.T) {
 	var calls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1126,6 +1234,80 @@ func TestEmbedder_FitChunkToTokenBudgetPropagatesRightHalfTokenizeError(t *testi
 	}
 	if tokenizeCalls != 3 {
 		t.Errorf("expected exactly 3 tokenize calls (whole chunk, left half, then the failing right half), got %d", tokenizeCalls)
+	}
+}
+
+// TestEmbedder_FitChunkToTokenBudgetPropagatesLeftHalfRuneSplitTokenizeError
+// mirrors TestEmbedder_FitChunkToTokenBudgetPropagatesLeftHalfTokenizeError,
+// but for the rune-split branch (no whitespace left to split on) rather
+// than the word-split branch -- a single unsplittable word has
+// len(strings.Fields(text)) < 2 from the first call, so it recurses
+// straight into the rune-halving path.
+func TestEmbedder_FitChunkToTokenBudgetPropagatesLeftHalfRuneSplitTokenizeError(t *testing.T) {
+	embedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("embeddings endpoint should never be called when a recursive tokenize check fails")
+	}))
+	defer embedSrv.Close()
+
+	var tokenizeCalls int
+	tokenizeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenizeCalls++
+		if tokenizeCalls == 1 {
+			// The whole word: report it over budget, forcing a rune-based split.
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"count": 999})
+			return
+		}
+		// The left rune half's own verification call: fail it.
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer tokenizeSrv.Close()
+
+	e := httpembed.New(httpembed.Config{
+		BaseURL: embedSrv.URL, Dimensions: 1, ChunkSizeTokens: 4, TokenizeURL: tokenizeSrv.URL,
+	})
+	_, err := e.Embed(context.Background(), "oneunsplittablewordnowhitespace")
+	if err == nil {
+		t.Fatal("expected an error when the rune-split left half's tokenize verification fails")
+	}
+	if tokenizeCalls != 2 {
+		t.Errorf("expected exactly 2 tokenize calls (whole word, then the failing left rune half), got %d", tokenizeCalls)
+	}
+}
+
+// TestEmbedder_FitChunkToTokenBudgetPropagatesRightHalfRuneSplitTokenizeError
+// mirrors the left-half rune-split test above for the right rune half.
+func TestEmbedder_FitChunkToTokenBudgetPropagatesRightHalfRuneSplitTokenizeError(t *testing.T) {
+	embedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("embeddings endpoint should never be called when a recursive tokenize check fails")
+	}))
+	defer embedSrv.Close()
+
+	var tokenizeCalls int
+	tokenizeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenizeCalls++
+		switch tokenizeCalls {
+		case 1:
+			// The whole word: over budget, forcing a rune-based split.
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"count": 999})
+		case 2:
+			// The left rune half: within budget, no further recursion.
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"count": 1})
+		default:
+			// The right rune half's own verification call: fail it.
+			http.Error(w, "boom", http.StatusInternalServerError)
+		}
+	}))
+	defer tokenizeSrv.Close()
+
+	e := httpembed.New(httpembed.Config{
+		BaseURL: embedSrv.URL, Dimensions: 1, ChunkSizeTokens: 4, TokenizeURL: tokenizeSrv.URL,
+	})
+	_, err := e.Embed(context.Background(), "oneunsplittablewordnowhitespace")
+	if err == nil {
+		t.Fatal("expected an error when the rune-split right half's tokenize verification fails")
+	}
+	if tokenizeCalls != 3 {
+		t.Errorf("expected exactly 3 tokenize calls (whole word, left rune half, then the failing right rune half), got %d", tokenizeCalls)
 	}
 }
 
