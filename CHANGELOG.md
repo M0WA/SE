@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.136 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: best-effort pre-pull mcp-sandbox's Docker images at install time by @M0WA in https://github.com/M0WA/SE/pull/507
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.135...v4.13.136
+
+
 ## v4.13.135 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
