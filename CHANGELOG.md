@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.130 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat: 3-tier PrioritizeUnindexed path priority; per-tab Web persistence; rename Default chat model row by @M0WA in https://github.com/M0WA/SE/pull/493
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.129...v4.13.130
+
+
 ## v4.13.129 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
