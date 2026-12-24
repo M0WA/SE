@@ -125,12 +125,14 @@ func (m ChatMessage) extrasSize() int {
 // exceeds MaxMessageExtrasBytes the oldest extras go first (thinking blocks,
 // then tool results). The answer (Content) is never touched. The operation is
 // idempotent. The returned message shares no extras slices with m.
-func SanitizeMessageExtras(m ChatMessage) ChatMessage {
-	if m.Role != ChatRoleAssistant {
-		return m.WithoutExtras()
-	}
+// sanitizeThinkingBlocks drops a blank-text block, assigns a round to one
+// that didn't have one (1-indexed position), truncates its text, and caps
+// the result to MaxThinkingBlocksPerMessage newest entries -- extracted out
+// of SanitizeMessageExtras to keep that function's own cognitive complexity
+// down.
+func sanitizeThinkingBlocks(in []ReasoningBlock) []ReasoningBlock {
 	var thinking []ReasoningBlock
-	for i, b := range m.Thinking {
+	for i, b := range in {
 		if strings.TrimSpace(b.Text) == "" {
 			continue
 		}
@@ -140,8 +142,19 @@ func SanitizeMessageExtras(m ChatMessage) ChatMessage {
 		}
 		thinking = append(thinking, ReasoningBlock{Round: round, Text: TruncateWithin(b.Text, MaxThinkingBlockBytes)})
 	}
+	if len(thinking) > MaxThinkingBlocksPerMessage {
+		thinking = thinking[len(thinking)-MaxThinkingBlocksPerMessage:]
+	}
+	return thinking
+}
+
+// sanitizeToolResults drops a nameless result, assigns a round to one that
+// didn't have one, truncates every field, and caps the result to
+// MaxToolResultsPerMessage newest entries -- extracted out of
+// SanitizeMessageExtras.
+func sanitizeToolResults(in []ToolResultRecord) []ToolResultRecord {
 	var results []ToolResultRecord
-	for i, r := range m.ToolResults {
+	for i, r := range in {
 		if r.ToolName == "" {
 			continue
 		}
@@ -157,13 +170,18 @@ func SanitizeMessageExtras(m ChatMessage) ChatMessage {
 			Round:     round,
 		})
 	}
-	if len(thinking) > MaxThinkingBlocksPerMessage {
-		thinking = thinking[len(thinking)-MaxThinkingBlocksPerMessage:]
-	}
 	if len(results) > MaxToolResultsPerMessage {
 		results = results[len(results)-MaxToolResultsPerMessage:]
 	}
-	m.Thinking, m.ToolResults = thinking, results
+	return results
+}
+
+func SanitizeMessageExtras(m ChatMessage) ChatMessage {
+	if m.Role != ChatRoleAssistant {
+		return m.WithoutExtras()
+	}
+	m.Thinking = sanitizeThinkingBlocks(m.Thinking)
+	m.ToolResults = sanitizeToolResults(m.ToolResults)
 	for m.extrasSize() > MaxMessageExtrasBytes {
 		if len(m.Thinking) > 0 {
 			m.Thinking = m.Thinking[1:]
