@@ -6,11 +6,16 @@ import "time"
 // time for callers that never populate it (e.g. a freshly-crawled Document
 // not yet saved).
 type Document struct {
-	ID        string
-	URL       string
-	Title     string
-	Text      string
-	Links     []string
+	ID    string
+	URL   string
+	Title string
+	Text  string
+	Links []string
+	// PathKey is PathKey(URL, ...) computed by the crawler before saving --
+	// empty for a document created outside a crawl (upload, manual admin
+	// edit), which simply never participates in PrioritizeUnindexed's
+	// path-based tier (see ports.SQLRepository.ExistingDocumentPaths).
+	PathKey   string
 	CrawledAt time.Time
 }
 

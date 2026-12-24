@@ -15,7 +15,7 @@ import (
 	"searchengine/internal/ports"
 )
 
-const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage"
+const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search"
 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
@@ -61,10 +61,10 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	if err != nil {
 		return domain.PersistedChat{}, err
 	}
-	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
 		nullBool(c.Thinking), sampling,
-		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout), sql.NullString{}); err != nil {
+		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch); err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("creating chat: %w", err)
 	}
 	return c, nil
@@ -84,8 +84,8 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return err
 	}
-	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ?, last_token_usage = ? WHERE id = ? AND user_id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), sql.NullString{}, c.ID, c.OwnerUserID)
+	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ?, last_token_usage = ?, web_search = ? WHERE id = ? AND user_id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch, c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
 	}
@@ -126,7 +126,7 @@ func scanChat(row scanner) (domain.PersistedChat, error) {
 	var history, sampling, lastTokenUsage sql.NullString
 	var thinking sql.NullBool
 	var createdAt, updatedAt string
-	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt, &lastTokenUsage); err != nil {
+	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt, &lastTokenUsage, &c.WebSearch); err != nil {
 		return domain.PersistedChat{}, err
 	}
 	if history.Valid && history.String != "" {

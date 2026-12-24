@@ -154,6 +154,13 @@ type SQLRepository interface {
 	// PrioritizeUnindexed to tell fresh URLs from known ones for any host,
 	// however many documents that host has.
 	ExistingDocumentIDs(ctx context.Context, ids []string) (map[string]bool, error)
+	// ExistingDocumentPaths reports which of pathKeys already have an
+	// indexed document under the same host+path, any query string --
+	// narrower than "brand new" but wider than ExistingDocumentIDs' exact
+	// match, so PrioritizeUnindexed can rank a wholly new path over a new
+	// query string on an already-indexed path, both over a path already
+	// indexed exactly as given.
+	ExistingDocumentPaths(ctx context.Context, pathKeys []string) (map[string]bool, error)
 	ListDocuments(ctx context.Context, limit int, host string) ([]domain.IndexedDocument, error)
 	DeleteDocument(ctx context.Context, docID string) error
 	// RecordDocumentAlias upserts one document_aliases row: aliasURL's

@@ -3147,6 +3147,49 @@ func TestExistingDocumentIDs_ClosedDatabaseReturnsError(t *testing.T) {
 	}
 }
 
+// TestExistingDocumentPaths_SamePathDifferentQueryStringsShareAKey proves
+// two documents whose URLs differ only in query string report the same
+// path_key as existing, while an unrelated path does not.
+func TestExistingDocumentPaths_SamePathDifferentQueryStringsShareAKey(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	indexedKey := domain.PathKey("https://bla.com/indexed_page", false)
+	for _, d := range []domain.Document{
+		{ID: "doc-a", URL: "https://bla.com/indexed_page", Title: "t", Text: "some text", PathKey: indexedKey},
+		{ID: "doc-b", URL: "https://bla.com/indexed_page?other_param=2", Title: "t", Text: "some text", PathKey: indexedKey},
+	} {
+		if err := repo.SaveDocument(ctx, d, map[string][]float32{domain.EmbeddingProviderHash: []float32{1}}, 100, 2); err != nil {
+			t.Fatalf("unexpected error saving %s: %v", d.ID, err)
+		}
+	}
+
+	newQueryKey := domain.PathKey("https://bla.com/indexed_page?unindexed_param=1", false)
+	wholelyNewKey := domain.PathKey("https://bla.com/unindexed_page", false)
+	got, err := repo.ExistingDocumentPaths(ctx, []string{newQueryKey, wholelyNewKey})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !got[newQueryKey] {
+		t.Error("expected the already-indexed path (new query string) to be reported existing")
+	}
+	if got[wholelyNewKey] {
+		t.Error("expected a wholly new path not to be reported existing")
+	}
+}
+
+func TestExistingDocumentPaths_EmptyInputReturnsEmptyWithoutQuerying(t *testing.T) {
+	got, err := closedRepo(t).ExistingDocumentPaths(context.Background(), nil)
+	if err != nil || len(got) != 0 {
+		t.Errorf("expected an empty result and no query for no path keys, got %v, %v", got, err)
+	}
+}
+
+func TestExistingDocumentPaths_ClosedDatabaseReturnsError(t *testing.T) {
+	if _, err := closedRepo(t).ExistingDocumentPaths(context.Background(), []string{"x"}); err == nil {
+		t.Error("expected an error from a closed database")
+	}
+}
+
 func TestDocumentIDsByHost_EmptyHostsReturnsEmptyWithoutQuerying(t *testing.T) {
 	repo := newTestRepo(t)
 	ids, err := repo.DocumentIDsByHost(context.Background(), nil)

@@ -18,6 +18,14 @@ type PersistedChat struct {
 	// overrides (unset fields follow the model).
 	Thinking *bool
 	Sampling ChatSampling
+	// WebSearch is the chat's own Web-toggle value -- unlike Thinking,
+	// always a plain bool at this layer: there's no model-dependent
+	// "default" to follow for it. A zero-value PersistedChat (the Go zero
+	// value, false) is NOT the same as a request that omits web_search --
+	// that "absent means true" mapping (matching index.html's checkbox
+	// default) is the REST layer's own (see pinnedChatRequest.webSearchValue),
+	// applied before a PersistedChat is ever constructed.
+	WebSearch bool
 	// LastTokenUsage is the most recent completed turn's context-window
 	// token-usage breakdown, kept alongside the chat so a reload can
 	// repopulate the small usage ring without replaying the turn. Nil

@@ -36,15 +36,16 @@ type sqliteDialect struct{}
 func (sqliteDialect) Name() string             { return "sqlite" }
 func (sqliteDialect) Placeholder(_ int) string { return "?" }
 func (sqliteDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
-	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary, path_key)
+	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	        ON CONFLICT(id) DO UPDATE SET
 	          url=excluded.url, title=excluded.title, text=excluded.text,
 	          doc_length=excluded.doc_length, embedding=excluded.embedding,
 	          norm_embedding=excluded.norm_embedding, pagerank=excluded.pagerank,
 	          host=excluded.host, version=excluded.version, crawled_at=excluded.crawled_at,
 	          content_hash=excluded.content_hash, simhash=excluded.simhash,
-	          tokenizer_version=excluded.tokenizer_version, index_vocabulary=excluded.index_vocabulary`
+	          tokenizer_version=excluded.tokenizer_version, index_vocabulary=excluded.index_vocabulary,
+	          path_key=excluded.path_key`
 }
 
 // RowLockSuffix: see Dialect.RowLockSuffix.
@@ -122,7 +123,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			host TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL DEFAULT 1,
 			crawled_at TEXT NOT NULL DEFAULT '',
 			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT '',
-			tokenizer_version INTEGER NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
+			tokenizer_version INTEGER NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true,
+			path_key TEXT NOT NULL DEFAULT ''
 		)`,
 		// documents.url has existed since this table's first release, so
 		// (unlike links.to_id below) this index needs no ALTER-based
@@ -132,6 +134,10 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// join key insertLinksBatch/ResolvePendingLinks use to resolve a
 		// link's target in a batch-scoped join rather than a full scan.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
+		// path_key backs ExistingDocumentPaths' batched IN-list lookup (see
+		// PrioritizeUnindexed's path-based priority tier) the same way
+		// idx_documents_url backs ExistingDocumentIDs above.
+		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INTEGER NOT NULL, PRIMARY KEY (term, doc_id)
@@ -401,6 +407,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
+			web_search BOOLEAN NOT NULL DEFAULT true,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,
@@ -436,15 +443,16 @@ type mysqlDialect struct{}
 func (mysqlDialect) Name() string             { return "mysql" }
 func (mysqlDialect) Placeholder(_ int) string { return "?" }
 func (mysqlDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
-	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary, path_key)
+	        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE
 	          url=VALUES(url), title=VALUES(title), text=VALUES(text),
 	          doc_length=VALUES(doc_length), embedding=VALUES(embedding),
 	          norm_embedding=VALUES(norm_embedding), pagerank=VALUES(pagerank),
 	          host=VALUES(host), version=VALUES(version), crawled_at=VALUES(crawled_at),
 	          content_hash=VALUES(content_hash), simhash=VALUES(simhash),
-	          tokenizer_version=VALUES(tokenizer_version), index_vocabulary=VALUES(index_vocabulary)`
+	          tokenizer_version=VALUES(tokenizer_version), index_vocabulary=VALUES(index_vocabulary),
+	          path_key=VALUES(path_key)`
 }
 
 // RowLockSuffix: see Dialect.RowLockSuffix.
@@ -520,7 +528,8 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			host VARCHAR(255) NOT NULL DEFAULT '', version INT NOT NULL DEFAULT 1,
 			crawled_at VARCHAR(64) NOT NULL DEFAULT '',
 			content_hash VARCHAR(64) NOT NULL DEFAULT '', simhash VARCHAR(16) NOT NULL DEFAULT '',
-			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
+			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true,
+			path_key VARCHAR(32) NOT NULL DEFAULT ''
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's idx_documents_url comment. url is TEXT
 		// (unbounded) in MySQL, unlike VARCHAR(n) columns elsewhere in this
@@ -531,6 +540,9 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		// VARCHAR(255) column, ample for a host+path prefix to disambiguate
 		// on already-indexed hosts.
 		`CREATE INDEX idx_documents_url ON documents(url(255))`,
+		// path_key is a fixed-width VARCHAR (sha256-hex, "path-" + 16
+		// chars), no prefix-length workaround needed like url above.
+		`CREATE INDEX idx_documents_path_key ON documents(path_key)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, doc_id VARCHAR(64) NOT NULL,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id),
@@ -731,6 +743,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			title VARCHAR(255) NOT NULL, agent_id VARCHAR(20) NOT NULL DEFAULT '',
 			history LONGTEXT NOT NULL,
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
+			web_search BOOLEAN NOT NULL DEFAULT true,
 			created_at VARCHAR(64) NOT NULL, updated_at VARCHAR(64) NOT NULL,
 			PRIMARY KEY (id),
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -762,15 +775,16 @@ func (postgresDialect) Placeholder(pos int) string {
 	return "$" + strconv.Itoa(pos)
 }
 func (postgresDialect) UpsertDocumentSQL() string {
-	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary)
-	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+	return `INSERT INTO documents (id, url, title, text, doc_length, embedding, norm_embedding, pagerank, host, version, crawled_at, content_hash, simhash, tokenizer_version, index_vocabulary, path_key)
+	        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
 	        ON CONFLICT (id) DO UPDATE SET
 	          url=EXCLUDED.url, title=EXCLUDED.title, text=EXCLUDED.text,
 	          doc_length=EXCLUDED.doc_length, embedding=EXCLUDED.embedding,
 	          norm_embedding=EXCLUDED.norm_embedding, pagerank=EXCLUDED.pagerank,
 	          host=EXCLUDED.host, version=EXCLUDED.version, crawled_at=EXCLUDED.crawled_at,
 	          content_hash=EXCLUDED.content_hash, simhash=EXCLUDED.simhash,
-	          tokenizer_version=EXCLUDED.tokenizer_version, index_vocabulary=EXCLUDED.index_vocabulary`
+	          tokenizer_version=EXCLUDED.tokenizer_version, index_vocabulary=EXCLUDED.index_vocabulary,
+	          path_key=EXCLUDED.path_key`
 }
 
 // RowLockSuffix: see Dialect.RowLockSuffix.
@@ -848,10 +862,12 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			host TEXT NOT NULL DEFAULT '', version INT NOT NULL DEFAULT 1,
 			crawled_at TEXT NOT NULL DEFAULT '',
 			content_hash TEXT NOT NULL DEFAULT '', simhash TEXT NOT NULL DEFAULT '',
-			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true
+			tokenizer_version INT NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true,
+			path_key TEXT NOT NULL DEFAULT ''
 		)`,
 		// See the sqlite dialect's idx_documents_url comment.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id)
@@ -1051,6 +1067,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
+			web_search BOOLEAN NOT NULL DEFAULT true,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,

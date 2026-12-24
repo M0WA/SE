@@ -93,3 +93,34 @@ func TestCanonicalizeURL_NoHostReturnedUnchanged(t *testing.T) {
 		t.Errorf("expected a hostless string returned unchanged, got %q", got)
 	}
 }
+
+func TestCanonicalizePath_DropsQueryString(t *testing.T) {
+	got := domain.CanonicalizePath("https://bla.com/indexed_page?unindexed_param=1", false)
+	want := domain.CanonicalizeURL("https://bla.com/indexed_page", false)
+	if got != want {
+		t.Errorf("CanonicalizePath = %q, want %q", got, want)
+	}
+}
+
+func TestCanonicalizePath_MalformedURLReturnedUnchanged(t *testing.T) {
+	raw := "http://[::invalid"
+	if got := domain.CanonicalizePath(raw, true); got != raw {
+		t.Errorf("expected a malformed URL returned unchanged, got %q", got)
+	}
+}
+
+func TestPathKey_SameForDifferentQueryStrings(t *testing.T) {
+	a := domain.PathKey("https://bla.com/indexed_page", false)
+	b := domain.PathKey("https://bla.com/indexed_page?unindexed_param=1", false)
+	if a != b {
+		t.Errorf("expected the same path key regardless of query string, got %q and %q", a, b)
+	}
+}
+
+func TestPathKey_DiffersForDifferentPaths(t *testing.T) {
+	a := domain.PathKey("https://bla.com/unindexed_page", false)
+	b := domain.PathKey("https://bla.com/indexed_page", false)
+	if a == b {
+		t.Errorf("expected different paths to produce different keys, both got %q", a)
+	}
+}

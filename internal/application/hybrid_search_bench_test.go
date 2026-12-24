@@ -127,6 +127,11 @@ func (r *benchHybridRepo) ExistingDocumentIDs(context.Context, []string) (map[st
 	return nil, nil
 }
 
+// ExistingDocumentPaths is likewise unused and a no-op stub.
+func (r *benchHybridRepo) ExistingDocumentPaths(context.Context, []string) (map[string]bool, error) {
+	return nil, nil
+}
+
 // TopSemanticMatches always reports ANN unavailable -- this benchmark
 // exists to measure the bounded brute-force SampleEmbeddings path
 // (benchHybridRepo's whole point, see its doc comment above), not the ANN

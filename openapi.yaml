@@ -5128,6 +5128,12 @@ components:
           description: >-
             The chat's own sampling overrides; null/absent (or an empty
             object) clears them. Range checked like POST /chat (400).
+        web_search:
+          type: boolean
+          nullable: true
+          description: >-
+            The chat's own Web switch; null/absent defaults true (unlike
+            thinking, there's no model-dependent default to follow).
 
     PersistedChat:
       type: object
@@ -5151,6 +5157,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/ChatSamplingOverride"
           description: null = follow the model.
+        web_search: { type: boolean, description: "Always set; no model-dependent default." }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         token_usage:

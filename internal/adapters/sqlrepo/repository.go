@@ -471,7 +471,14 @@ func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chats", existing, "sampling", "sampling TEXT NULL"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "chats", existing, "last_token_usage", "last_token_usage TEXT NULL")
+	if err := r.addColumnIfMissing(ctx, "chats", existing, "last_token_usage", "last_token_usage TEXT NULL"); err != nil {
+		return err
+	}
+	// web_search is the per-chat Web toggle, unlike thinking/sampling above
+	// never nullable -- there's no "follow the model" concept for it, so a
+	// pre-existing row defaults true, matching the Web checkbox's own
+	// default in index.html.
+	return r.addColumnIfMissing(ctx, "chats", existing, "web_search", "web_search BOOLEAN NOT NULL DEFAULT true")
 }
 
 // migrateChatModelColumns adds the model-dependent columns (see
@@ -793,6 +800,16 @@ func (r *Repository) migrateDocumentColumns(ctx context.Context) error {
 		return err
 	}
 	if err := r.addColumnIfMissing(ctx, "documents", existing, "simhash", "simhash TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	// path_key backs PrioritizeUnindexed's path-based priority tier (see
+	// ExistingDocumentPaths) -- starts '' on a pre-existing row, same as
+	// content_hash/simhash above; never backfilled, since a stale/missing
+	// path_key only ever degrades to "not path-known," the safe default.
+	if err := r.addColumnIfMissing(ctx, "documents", existing, "path_key", "path_key TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := r.ensureIndex(ctx, "documents", "idx_documents_path_key", "path_key"); err != nil {
 		return err
 	}
 	// tokenizer_version/index_vocabulary back the admin "Rebuild search
@@ -1169,7 +1186,7 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 
 	if _, err := tx.ExecContext(ctx, r.dialect.UpsertDocumentSQL(),
 		doc.ID, doc.URL, doc.Title, doc.Text, len(tokens), embBlob, normEmbedding, pagerank, host, version, now, contentHash, simhash,
-		domain.TokenizerVersion, indexVocabulary,
+		domain.TokenizerVersion, indexVocabulary, doc.PathKey,
 	); err != nil {
 		return fmt.Errorf("saving document: %w", err)
 	}
@@ -2612,6 +2629,46 @@ func (r *Repository) ExistingDocumentIDs(ctx context.Context, ids []string) (map
 				return nil, fmt.Errorf("scanning existing document id: %w", err)
 			}
 			result[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+// ExistingDocumentPaths reports which of pathKeys already have an indexed
+// document sharing that path_key (same host+path, any query string) --
+// same batching/shape as ExistingDocumentIDs just above, over path_key
+// instead of id. A pathKey absent from the result has no indexed document
+// under that path at all, the strongest "truly new" signal PrioritizeUnindexed
+// has; one present but whose exact URL isn't in ExistingDocumentIDs' result
+// means only the query string is new.
+func (r *Repository) ExistingDocumentPaths(ctx context.Context, pathKeys []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(pathKeys))
+	for start := 0; start < len(pathKeys); start += maxExistingDocumentIDsBatch {
+		end := start + maxExistingDocumentIDsBatch
+		if end > len(pathKeys) {
+			end = len(pathKeys)
+		}
+		batch := pathKeys[start:end]
+		args := make([]interface{}, len(batch))
+		for i, key := range batch {
+			args[i] = key
+		}
+		rows, err := r.db.QueryContext(ctx, `SELECT DISTINCT path_key FROM documents WHERE path_key IN (`+bindMarks(len(batch))+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("querying existing document paths: %w", err)
+		}
+		for rows.Next() {
+			var key string
+			if err := rows.Scan(&key); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("scanning existing document path: %w", err)
+			}
+			result[key] = true
 		}
 		err = rows.Err()
 		rows.Close()

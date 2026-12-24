@@ -658,8 +658,11 @@
     if (!(await saveChatEndpoint())) errEl.textContent = chatSettingsStatusEl.textContent;
   }
 
-  // defaultRowCells is the always-first "Default" row: the endpoint's own model id and settings.
-  // It can be edited but never disabled, re-ordered or deleted.
+  // defaultRowCells is the always-first row: the endpoint's own model id and settings. It can be
+  // edited but never disabled, re-ordered or deleted. Named for this deployment's actual base
+  // model (RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic) rather than the generic word "Default" --
+  // there's no separate admin-settable name for this row, only the one shared with the Model
+  // column below, so it's a literal label here, same as any other row's Name.
   function defaultRowCells() {
     const d = defaultSettings;
     const actions = document.createElement('td');
@@ -671,7 +674,7 @@
     });
     actions.appendChild(btn);
     return [
-      textCell('Default'), textCell(chatDefaultModelEl.value || d.model || '(not set)'), textCell('always'),
+      textCell('Qwen2.5-72B-Instruct-FP8-dynamic'), textCell(chatDefaultModelEl.value || d.model || '(not set)'), textCell('always'),
       textCell(contextSummary(d.max_context_tokens)), textCell(timeoutSummary(d.completion_timeout_seconds)),
       textCell(thinkingSummary(d.thinking_supported)),
       textCell('-'), actions,

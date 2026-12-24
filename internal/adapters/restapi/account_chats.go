@@ -36,6 +36,11 @@ type pinnedChatRequest struct {
 	// clears them (PATCH is a full replace).
 	Thinking *bool                `json:"thinking"`
 	Sampling *domain.ChatSampling `json:"sampling"`
+	// WebSearch is the chat's own Web toggle; null/absent defaults true
+	// (index.html's checkbox default) -- unlike Thinking there's no
+	// model-dependent default to fall back to, so a request omitting it
+	// isn't "unset," it's "use the ordinary default."
+	WebSearch *bool `json:"web_search"`
 }
 
 // samplingValue is the request's sampling as the domain value (zero for null).
@@ -46,6 +51,15 @@ func (r pinnedChatRequest) samplingValue() domain.ChatSampling {
 	return *r.Sampling
 }
 
+// webSearchValue is the request's web_search as the domain value (true for
+// null/absent -- see WebSearch's own doc comment).
+func (r pinnedChatRequest) webSearchValue() bool {
+	if r.WebSearch == nil {
+		return true
+	}
+	return *r.WebSearch
+}
+
 type pinnedChatResponse struct {
 	ID      string               `json:"id"`
 	Title   string               `json:"title"`
@@ -54,6 +68,7 @@ type pinnedChatResponse struct {
 	// Thinking and Sampling are emitted as explicit nulls when unset.
 	Thinking  *bool                `json:"thinking"`
 	Sampling  *domain.ChatSampling `json:"sampling"`
+	WebSearch bool                 `json:"web_search"`
 	CreatedAt string               `json:"created_at"`
 	UpdatedAt string               `json:"updated_at"`
 	// TokenUsage is the most recent completed turn's context-window
@@ -79,7 +94,7 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 	}
 	return pinnedChatResponse{
 		ID: c.ID, Title: c.Title, AgentID: c.AgentID, History: history,
-		Thinking: c.Thinking, Sampling: sampling,
+		Thinking: c.Thinking, Sampling: sampling, WebSearch: c.WebSearch,
 		CreatedAt:  c.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:  c.UpdatedAt.UTC().Format(time.RFC3339),
 		TokenUsage: tokenUsage,
@@ -152,7 +167,7 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 		c, err := h.chats.CreateChat(r.Context(), domain.PersistedChat{
 			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID,
 			History:  domain.SanitizeHistoryExtras(req.History),
-			Thinking: req.Thinking, Sampling: req.samplingValue(),
+			Thinking: req.Thinking, Sampling: req.samplingValue(), WebSearch: req.webSearchValue(),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -185,7 +200,7 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 	c := domain.PersistedChat{
 		ID: r.PathValue("id"), OwnerUserID: userID,
 		Title: req.Title, AgentID: req.AgentID, History: domain.SanitizeHistoryExtras(req.History),
-		Thinking: req.Thinking, Sampling: req.samplingValue(),
+		Thinking: req.Thinking, Sampling: req.samplingValue(), WebSearch: req.webSearchValue(),
 	}
 	err := h.chats.UpdateChat(r.Context(), c)
 	respondOrNotFound(w, err, ports.ErrChatNotFound, accountChatNotFound, toPinnedChatResponse(c))

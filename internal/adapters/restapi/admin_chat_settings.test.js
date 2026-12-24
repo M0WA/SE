@@ -818,9 +818,9 @@ test('the table has name/model id/enabled/context/timeout/thinking/position colu
   const rows = tableRows();
   assert.equal(rows.length, 3);
   const cells = (r) => Array.from(r.querySelectorAll('td')).map((td) => td.textContent);
-  assert.deepEqual(cells(rows[0]).slice(0, 7), ['Default', 'llama-3', 'always', '6000', '120s', 'No', '-']);
+  assert.deepEqual(cells(rows[0]).slice(0, 7), ['Qwen2.5-72B-Instruct-FP8-dynamic', 'llama-3', 'always', '6000', '120s', 'No', '-']);
   assert.equal(rows[0].querySelector('button[aria-label="Delete"]'), null);
-  assert.equal(rows[0].querySelector('input'), null, 'Default has no enabled checkbox');
+  assert.equal(rows[0].querySelector('input'), null, 'the Default row has no enabled checkbox');
   assert.notEqual(rows[0].querySelector('button[aria-label="Edit"]'), null);
   assert.deepEqual(cells(rows[1]).slice(0, 2).concat(cells(rows[1]).slice(3, 7)), ['Fast <b>', 'org/fast-7b', '24576', '120s', 'Supported, on by default', '1']);
   assert.deepEqual(cells(rows[2]).slice(3, 7), ['0 = no trimming', 'default', 'Supported, on by default', '2']);

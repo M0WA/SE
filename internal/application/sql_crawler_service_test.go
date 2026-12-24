@@ -44,6 +44,21 @@ type recordingSQLRepo struct {
 	// existing single-provider test's convenience).
 	savedEmbeddings []map[string][]float32
 	saveErr         error
+	// existingPaths overrides fakeSQLRepo's ExistingDocumentPaths no-op
+	// stub for tests exercising PrioritizeUnindexed's path tier.
+	existingPaths map[string]bool
+}
+
+// ExistingDocumentPaths reports the path keys in existingPaths as having an
+// indexed document under that path -- see existingPaths' own doc comment.
+func (r *recordingSQLRepo) ExistingDocumentPaths(_ context.Context, pathKeys []string) (map[string]bool, error) {
+	result := make(map[string]bool, len(pathKeys))
+	for _, key := range pathKeys {
+		if r.existingPaths[key] {
+			result[key] = true
+		}
+	}
+	return result, nil
 }
 
 func (r *recordingSQLRepo) SaveDocument(_ context.Context, doc domain.Document, embeddings map[string][]float32, _, _ int) error {

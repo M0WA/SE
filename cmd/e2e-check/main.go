@@ -3250,8 +3250,9 @@ type pinnedChatResponse struct {
 	Title   string           `json:"title"`
 	History []map[string]any `json:"history"`
 	// Thinking/Sampling are the chat's own settings (null = follow the model).
-	Thinking *bool          `json:"thinking"`
-	Sampling map[string]any `json:"sampling"`
+	Thinking  *bool          `json:"thinking"`
+	Sampling  map[string]any `json:"sampling"`
+	WebSearch bool           `json:"web_search"`
 	// TokenUsage is the most recent completed turn's context-window
 	// breakdown, raw so a check can just test it's present (omitted
 	// entirely until a turn has completed for this chat).
@@ -3273,6 +3274,9 @@ func (c *client) checkChatPin() error {
 	}
 	if out.ID == "" {
 		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
+	}
+	if !out.WebSearch {
+		return fmt.Errorf("expected web_search to default true when omitted, got %+v", out)
 	}
 	c.testChatID = out.ID
 	return nil
