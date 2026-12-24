@@ -134,10 +134,12 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// join key insertLinksBatch/ResolvePendingLinks use to resolve a
 		// link's target in a batch-scoped join rather than a full scan.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
-		// path_key backs ExistingDocumentPaths' batched IN-list lookup (see
-		// PrioritizeUnindexed's path-based priority tier) the same way
-		// idx_documents_url backs ExistingDocumentIDs above.
-		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
+		// idx_documents_path_key is NOT created here, unlike idx_documents_url above --
+		// path_key is a column a pre-existing documents table may not have yet (unlike
+		// url, which has existed since the table's first release), so creating its index
+		// this early would fail on that table before migrateDocumentColumns' own
+		// addColumnIfMissing has a chance to add the column. See that function's
+		// ensureIndex call instead, same pattern as idx_documents_tokenizer_version.
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INTEGER NOT NULL, PRIMARY KEY (term, doc_id)
@@ -540,9 +542,8 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		// VARCHAR(255) column, ample for a host+path prefix to disambiguate
 		// on already-indexed hosts.
 		`CREATE INDEX idx_documents_url ON documents(url(255))`,
-		// path_key is a fixed-width VARCHAR (sha256-hex, "path-" + 16
-		// chars), no prefix-length workaround needed like url above.
-		`CREATE INDEX idx_documents_path_key ON documents(path_key)`,
+		// idx_documents_path_key is NOT created here -- see the sqlite dialect's
+		// own comment just above its (likewise absent) index statement.
 		`CREATE TABLE IF NOT EXISTS postings (
 			term VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, doc_id VARCHAR(64) NOT NULL,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id),
@@ -867,7 +868,8 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		)`,
 		// See the sqlite dialect's idx_documents_url comment.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
-		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
+		// idx_documents_path_key is NOT created here -- see the sqlite dialect's
+		// own comment on its (likewise absent) index statement.
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id)
