@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.132 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: BlockedDomains/AllowedDomains no longer collapse a subdomain to its registrable domain by @M0WA in https://github.com/M0WA/SE/pull/497
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.131...v4.13.132
+
+
 ## v4.13.131 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
