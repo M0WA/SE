@@ -2038,7 +2038,7 @@
     const nodes = items.map((it, i) => {
       const sig = liveProgressSignature(it.kind, it.entry);
       const prev = prevNodes[i];
-      if (prev && prev.sig === sig) return prev; // untouched: same node, same slot
+      if (prev?.sig === sig) return prev; // untouched: same node, same slot
       const node = {
         sig,
         el: it.kind === 'think' ? buildThinkingBlock(it.entry, thinking.length) : buildToolResultBlocks([it.entry])[0],

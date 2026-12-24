@@ -517,7 +517,16 @@ func TestUpdateScheduledCrawl_ReplacesEditableFields(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("expected 1 schedule, got %d", len(got))
 	}
-	g := got[0]
+	assertUpdateScheduledCrawlReplacedFields(t, got[0])
+}
+
+// assertUpdateScheduledCrawlReplacedFields checks every field
+// TestUpdateScheduledCrawl_ReplacesEditableFields's edit touched (and the
+// two it deliberately didn't: RunCount, preserved like LastRunAt) -- split
+// out so the test itself stays under the cognitive-complexity limit
+// (go:S3776).
+func assertUpdateScheduledCrawlReplacedFields(t *testing.T, g domain.ScheduledCrawl) {
+	t.Helper()
 	if len(g.SeedURLs) != 1 || g.SeedURLs[0] != "http://changed.example" {
 		t.Errorf("expected updated seed urls, got %+v", g.SeedURLs)
 	}
