@@ -2,6 +2,20 @@ function clear(el) {
   while (el.firstChild) el.firstChild.remove();
 }
 
+// randomAPIKey mints a bearer token client-side -- used by any add/edit page offering a
+// kind="relay" MCP server (a relay row's API key is a bearer secret for a machine to paste into
+// a config file, not a password someone types themselves, so generating a strong one beats
+// asking for one). No Math.random() fallback: every browser this page actually supports has
+// crypto.getRandomValues, and silently degrading a security secret to a non-cryptographic PRNG if
+// it were somehow missing is worse than refusing outright -- callers show the error.
+function randomAPIKey() {
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new TypeError('this browser has no cryptographically secure random number generator');
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 // setButtonLoading swaps a button's label for a spinner+verb while busy, disabling it against
 // double-clicks, and restores the label on setButtonLoading(btn, false). Shared by every admin
 // form's submit button.
@@ -631,7 +645,7 @@ function buildDonutLegend(segments) {
 // Node test-runner export only; no-op in a browser <script> tag.
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
-    clear, setButtonLoading, normalizeURL, kvRow, listItem, buildTile, checkResponse,
+    clear, setButtonLoading, randomAPIKey, normalizeURL, kvRow, listItem, buildTile, checkResponse,
     getJSON, postJSON, deleteRequest, patchJSON, putJSON,
     textCell, snippetCell, urlCell, seedSummary, formatTimestamp, buildTable,
     linesToText, parseLines, regexFilter,

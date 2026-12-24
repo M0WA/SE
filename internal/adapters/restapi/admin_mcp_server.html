@@ -23,12 +23,30 @@
   <p id="server-meta" class="panel-status"></p>
   <p id="server-status" class="panel-status"></p>
 
+  <div id="relay-created-panel" class="panel-status" hidden>
+    <p><strong>Relay server created.</strong> Copy these into the operator's local-mcp-agent config now -- the API key is never shown again after you leave this page.</p>
+    <p>Server ID: <code id="relay-created-id"></code></p>
+    <p>API key: <code id="relay-created-key"></code></p>
+    <p>Base URL: <code id="relay-created-base-url"></code></p>
+    <button id="relay-created-continue-btn" type="button">Continue to the server's page</button>
+  </div>
+
   <form id="server-form" class="stacked-form" hidden>
     <div class="form-row">
       <label for="server-name">Name</label>
       <input id="server-name" class="field" type="text" required placeholder="e.g. web">
     </div>
-    <div class="form-row">
+    <div class="form-row" id="server-kind-row">
+      <div class="label-row">
+        <label for="server-kind">Kind</label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"direct" (default) connects over Transport below, same as always. "relay" instead mints a server ID and bearer token for a local-mcp-agent someone runs on their own machine -- it connects outbound to this site, so there is no Command/Base URL to type; one is computed automatically and shown once, right after you save. Unlike a self-service relay (reachable only by its owner's own chat), an admin-configured one is reachable by every user's chat, the same as any other admin server. Cannot be changed after creation.</span></button>
+      </div>
+      <select id="server-kind" class="field">
+        <option value="direct">direct</option>
+        <option value="relay">relay</option>
+      </select>
+    </div>
+    <div class="form-row" id="server-transport-row">
       <div class="label-row">
         <label for="server-transport">Transport</label>
         <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">"stdio" spawns Command as a child process and speaks MCP over its stdin/stdout -- for a locally installed server. "http" connects to Base URL over MCP's Streamable HTTP transport -- for a remote/third-party server.</span></button>
@@ -59,9 +77,10 @@
     <div class="form-row" id="server-api-key-row">
       <div class="label-row">
         <label for="server-api-key">API key</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Optional. Sent as an "Authorization: Bearer" header on every request to Base URL -- only meaningful for an "http" server that requires auth; ignored for "stdio". Encrypted at rest and never shown again after saving.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">For "direct": optional, sent as an "Authorization: Bearer" header on every request to Base URL -- only meaningful for an "http" server that requires auth; ignored for "stdio". For "relay": required -- this is the bearer token the local-mcp-agent authenticates with, so use "Generate" rather than typing one. Encrypted at rest and never shown again after saving.</span></button>
       </div>
       <input id="server-api-key" class="field" type="password" autocomplete="new-password">
+      <button id="server-generate-api-key-btn" type="button" class="text-button" hidden>Generate</button>
     </div>
     <div class="form-row form-row-check" id="server-clear-api-key-row">
       <label for="server-clear-api-key">

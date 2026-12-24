@@ -198,6 +198,7 @@ func main() {
 	run([]check{
 		{"admin: comfyui proxy authenticates to gpu-control", c.checkAdminComfyProxyAuth},
 		{"admin CRUD: mcp server", c.checkAdminMCPServerCRUD},
+		{"admin: relay MCP server (kind=relay, mints id/base_url, mcp-relay auth contract)", c.checkAdminRelayMCPServerCRUD},
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
 		{"admin: chat model per-model settings validate (400) without saving", c.checkAdminChatModelSettingsValidation},

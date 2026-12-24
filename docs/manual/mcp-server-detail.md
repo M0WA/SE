@@ -12,7 +12,11 @@ The add/edit page for a single MCP server connection, reached from "Add server" 
 
 A human label for this connection, e.g. "web tools" or "internal sandbox". Shown only in this admin UI, never sent to the model, so it can be whatever's clearest to you — unlike the tool names, which the server itself defines.
 
-## Transport: stdio vs http
+## Kind: direct vs relay
+
+Kind picks this server's connection style and can't be changed after creation. "direct" (the default) is everything below: a locally spawned stdio Command or a remote http Base URL, reached exactly as configured. "relay" instead registers a [local-mcp-agent](local-mcp-agent.md) running on someone's own machine -- the same relay style [Your MCP servers](account-mcp-servers.md) offers self-service, just created here as an admin-catalog row so it's reachable by every user's chat instead of only its creator's. Switching Kind to "relay" hides Transport/Command/Arguments/"Grant network access only with web search on" entirely (a relay row is always plain http, with no network-gating concept of its own) and replaces Base URL with an API key field carrying a **Generate** button -- a relay server's key is a bearer secret for a machine to paste into a config file, not a password you type yourself, so generating a strong one beats making one up. Saving shows a one-time panel with this server's **Server ID**, **API key**, and the computed **Base URL** -- copy all three into `local-mcp-agent`'s own config now, since the API key is never shown again once you leave this page. Once created, the key can only be replaced (via Generate again), never removed outright -- a relay row always needs one.
+
+## Transport: stdio vs http (direct only)
 
 Transport picks how this server is reached. "stdio" spawns Command as a local child process fresh at the start of each chat turn, talking MCP over stdin/stdout — what all four built-in servers use, and what any other locally installed binary needs too. "http" connects to a remote MCP endpoint over Streamable HTTP instead. Switching the dropdown shows only the fields that transport actually uses — Command/Arguments for stdio, Base URL/API key for http.
 

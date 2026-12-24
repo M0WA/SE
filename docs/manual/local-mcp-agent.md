@@ -6,7 +6,7 @@ A standalone binary you run on your **own** machine (never on the deployment hos
 
 ## How it works
 
-1. Create a "relay" self-service MCP server in [Your MCP servers](account-mcp-servers.md) -- this mints a **Server ID** and requires you to set an **API key** (use the page's Generate button rather than typing one; it's a bearer secret for a machine, not a password for you). Copy both from the one-time panel shown right after you save; neither is ever shown again.
+1. Create a "relay" MCP server -- self-service, in [Your MCP servers](account-mcp-servers.md) (reachable only by your own chat), or admin-configured, in [MCP Server detail](mcp-server-detail.md) (reachable by every user's chat) -- this mints a **Server ID** and requires you to set an **API key** (use the page's Generate button rather than typing one; it's a bearer secret for a machine, not a password for you). Copy both from the one-time panel shown right after you save; neither is ever shown again.
 2. Install `searchengine-local-mcp-agent_<version>_amd64.deb` on your own machine and set `LOCAL_MCP_AGENT_SERVER_ID` and `LOCAL_MCP_AGENT_TOKEN` to those two values (see "Install" below).
 3. Once started, the agent long-polls this deployment for the next job addressed to its server ID. With nothing queued it retries immediately -- that's a normal outcome, not a failure.
 4. When the chat model calls one of this server's tools, the agent executes it locally and reports the outcome back. On any network error it backs off exponentially (capped at 30 seconds) rather than hammering a down connection.

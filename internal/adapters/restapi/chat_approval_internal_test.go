@@ -24,6 +24,14 @@ func (f fixedMCPServerStore) ListMCPServers(context.Context) ([]domain.MCPServer
 func (fixedMCPServerStore) CreateMCPServer(context.Context, domain.MCPServer) error { return nil }
 func (fixedMCPServerStore) UpdateMCPServer(context.Context, domain.MCPServer) error { return nil }
 func (fixedMCPServerStore) DeleteMCPServer(context.Context, string) error           { return nil }
+func (f fixedMCPServerStore) GetMCPServerByID(_ context.Context, id string) (domain.MCPServer, error) {
+	for _, s := range f.servers {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.MCPServer{}, ports.ErrMCPServerNotFound
+}
 
 // fixedMCPSession is a minimal ports.MCPSession: every tool call succeeds
 // with a fixed output, recording how many times it was actually invoked --

@@ -1150,9 +1150,10 @@ type mcpServerRequest struct {
 	// false (default) preserves every pre-existing server's behavior
 	// exactly.
 	RequireApproval bool `json:"require_approval"`
-	// Kind is self-service-only (see account_mcp_servers.go's own
-	// validateUserMCPServerRequest) -- always ignored here, an admin-
-	// configured row's Kind is always "".
+	// Kind is "" or "direct" (default, every row before this field existed)
+	// or "relay" -- see validateMCPServerRequest/validateUserMCPServerRequest
+	// and domain.MCPServer.Kind's own doc comment. Meaningful on both an
+	// admin-configured and a self-service row.
 	Kind string `json:"kind,omitempty"`
 	// ClearAPIKey mirrors embeddingEndpointRequest.ClearAPIKey exactly --
 	// see that field's doc comment.
@@ -1203,24 +1204,45 @@ func normalizeMCPServerName(req mcpServerRequest) mcpServerRequest {
 // validateMCPServerRequest requires a non-empty Name and a Transport of
 // "stdio" (needs Command) or "http" (needs BaseURL) -- mirroring
 // mcpclient.connect's own switch, so an accepted row is always actionable.
+// Kind splits that in two, same as validateUserMCPServerRequest: a "direct"
+// (default, blank Kind) row follows the stdio/http rule above; a "relay"
+// row must be "http" with no client-set BaseURL (computed server-side once
+// created, see relayBaseURLFor) -- an admin-configured relay row works
+// exactly like a self-service one, just reachable by every user's chat
+// instead of only its creator's.
 func validateMCPServerRequest(w http.ResponseWriter, req mcpServerRequest) bool {
 	if req.Name == "" {
 		http.Error(w, msgNameMustNotBeEmpty, http.StatusBadRequest)
 		return false
 	}
-	switch req.Transport {
-	case "stdio":
-		if req.Command == "" {
-			http.Error(w, "command must not be empty for a stdio transport", http.StatusBadRequest)
+	switch req.Kind {
+	case "", domain.MCPServerKindDirect:
+		switch req.Transport {
+		case "stdio":
+			if req.Command == "" {
+				http.Error(w, "command must not be empty for a stdio transport", http.StatusBadRequest)
+				return false
+			}
+		case "http":
+			if req.BaseURL == "" {
+				http.Error(w, "base_url must not be empty for an http transport", http.StatusBadRequest)
+				return false
+			}
+		default:
+			http.Error(w, `transport must be "stdio" or "http"`, http.StatusBadRequest)
 			return false
 		}
-	case "http":
-		if req.BaseURL == "" {
-			http.Error(w, "base_url must not be empty for an http transport", http.StatusBadRequest)
+	case domain.MCPServerKindRelay:
+		if req.Transport != "http" {
+			http.Error(w, `transport must be "http" for a "relay" server`, http.StatusBadRequest)
+			return false
+		}
+		if req.BaseURL != "" {
+			http.Error(w, `base_url must not be set for a "relay" server -- it is computed automatically`, http.StatusBadRequest)
 			return false
 		}
 	default:
-		http.Error(w, `transport must be "stdio" or "http"`, http.StatusBadRequest)
+		http.Error(w, `kind must be "direct" or "relay"`, http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -1242,36 +1264,75 @@ func (h *Handler) handleAdminMCPServers(w http.ResponseWriter, r *http.Request) 
 		}
 		writeJSON(w, http.StatusOK, mapSlice(servers, toMCPServerResponse))
 	case http.MethodPost:
-		req, ok := decodeJSON[mcpServerRequest](w, r)
-		if !ok {
-			return
-		}
-		req = normalizeMCPServerName(req)
-		if !validateMCPServerRequest(w, req) {
-			return
-		}
-		existing, err := h.mcpServers.ListMCPServers(r.Context())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		existingIDs := existingIDSet(existing, func(s domain.MCPServer) string { return s.ID })
-		s := domain.MCPServer{
-			ID: domain.NewMCPServerID(req.Name, existingIDs), Name: req.Name,
-			Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
-			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
-			Prompt: req.Prompt, WebGated: req.WebGated,
-			NetworkGated:    req.NetworkGated,
-			RequireApproval: req.RequireApproval,
-		}
-		if err := h.mcpServers.CreateMCPServer(r.Context(), s); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusCreated, toMCPServerResponse(s))
+		h.handleAdminCreateMCPServer(w, r)
 	default:
 		http.Error(w, msgMethodNotAllowed, http.StatusMethodNotAllowed)
 	}
+}
+
+// newMCPServerFromRequest builds the domain.MCPServer a validated create
+// request describes, including every kind="relay" normalization
+// (transport/command/args cleared, id and base_url computed server-side)
+// -- split out of handleAdminCreateMCPServer to keep that function's own
+// cognitive complexity (go:S3776) down.
+func (h *Handler) newMCPServerFromRequest(r *http.Request, req mcpServerRequest, kind string, existingIDs map[string]bool) domain.MCPServer {
+	// A "relay" row's ID is a random opaque token, never the name-derived
+	// slug every other row uses -- same reasoning as
+	// handleAccountMCPServers' own POST branch: it also becomes a path
+	// segment reachable with no admin session at all (the mcp-relay HTTP
+	// endpoints), so it must not collide across either catalog.
+	id := domain.NewMCPServerID(req.Name, existingIDs)
+	if kind == domain.MCPServerKindRelay {
+		id = randomToken()
+	}
+	s := domain.MCPServer{
+		ID: id, Name: req.Name,
+		Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
+		APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
+		Prompt: req.Prompt, WebGated: req.WebGated,
+		NetworkGated:    req.NetworkGated,
+		RequireApproval: req.RequireApproval, Kind: kind,
+	}
+	if kind == domain.MCPServerKindRelay {
+		// Command/Args are meaningless for a relay row (validateMCPServerRequest already
+		// required Transport "http"); cleared server-side regardless of what the request sent.
+		s.Command = ""
+		s.Args = nil
+		// BaseURL is computed, never taken from the client -- see relayBaseURLFor and
+		// validateMCPServerRequest.
+		s.BaseURL = relayBaseURLFor(r, s.ID)
+	}
+	return s
+}
+
+// handleAdminCreateMCPServer is handleAdminMCPServers' POST branch, split
+// out to keep that function's own cognitive complexity (go:S3776) down.
+func (h *Handler) handleAdminCreateMCPServer(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[mcpServerRequest](w, r)
+	if !ok {
+		return
+	}
+	req = normalizeMCPServerName(req)
+	if !validateMCPServerRequest(w, req) {
+		return
+	}
+	kind := normalizedMCPServerKind(req)
+	if kind == domain.MCPServerKindRelay && req.APIKey == "" {
+		http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+		return
+	}
+	existing, err := h.mcpServers.ListMCPServers(r.Context())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	existingIDs := existingIDSet(existing, func(s domain.MCPServer) string { return s.ID })
+	s := h.newMCPServerFromRequest(r, req, kind, existingIDs)
+	if err := h.mcpServers.CreateMCPServer(r.Context(), s); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toMCPServerResponse(s))
 }
 
 // handleAdminGetMCPServer returns one server by ID. ports.MCPServerStore
@@ -1317,11 +1378,11 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var existingAPIKey string
+	var existing domain.MCPServer
 	found := false
 	for _, s := range servers {
 		if s.ID == id {
-			existingAPIKey = s.APIKey
+			existing = s
 			found = true
 			break
 		}
@@ -1330,13 +1391,27 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 		http.Error(w, msgMCPServerNotFound, http.StatusNotFound)
 		return
 	}
-	apiKey := h.resolveUpdatedAPIKey(existingAPIKey, req.APIKey, req.ClearAPIKey)
+	apiKey := h.resolveUpdatedAPIKey(existing.APIKey, req.APIKey, req.ClearAPIKey)
+	// Kind/BaseURL are never editable once set, same treatment as ID --
+	// req.Kind/req.BaseURL are validated (so a client can't smuggle a
+	// mismatched pair past validateMCPServerRequest) but never actually
+	// applied here; a relay row keeps its own server-computed BaseURL and
+	// Command/Args stay cleared regardless of what the request sent.
+	kind := existing.EffectiveKind()
+	transport, command, args, baseURL := req.Transport, req.Command, req.Args, req.BaseURL
+	if kind == domain.MCPServerKindRelay {
+		transport, command, args, baseURL = "http", "", nil, existing.BaseURL
+	}
 	s := domain.MCPServer{
-		ID: id, Name: req.Name, Transport: req.Transport, Command: req.Command, Args: req.Args,
-		BaseURL: req.BaseURL, APIKey: apiKey, Enabled: req.Enabled,
+		ID: id, Name: req.Name, Transport: transport, Command: command, Args: args,
+		BaseURL: baseURL, APIKey: apiKey, Enabled: req.Enabled,
 		Prompt: req.Prompt, WebGated: req.WebGated,
 		NetworkGated:    req.NetworkGated,
-		RequireApproval: req.RequireApproval,
+		RequireApproval: req.RequireApproval, Kind: kind,
+	}
+	if kind == domain.MCPServerKindRelay && s.APIKey == "" {
+		http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+		return
 	}
 	err = h.mcpServers.UpdateMCPServer(r.Context(), s)
 	respondOrNotFound(w, err, ports.ErrMCPServerNotFound, msgMCPServerNotFound, toMCPServerResponse(s))
@@ -1723,49 +1798,56 @@ func (h *Handler) handleAdminChatEndpoint(w http.ResponseWriter, r *http.Request
 		}
 		writeJSON(w, http.StatusOK, toChatEndpointResponse(e))
 	case http.MethodPatch:
-		req, ok := decodeJSON[chatEndpointRequest](w, r)
-		if !ok {
-			return
-		}
-		if !validateChatEndpointRequest(w, req) {
-			return
-		}
-		apiKey := ""
-		existing, err := h.chatEndpoints.GetChatEndpoint(r.Context())
-		if err == nil {
-			apiKey = existing.APIKey
-		} else if !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		apiKey = h.resolveUpdatedAPIKey(apiKey, req.APIKey, req.ClearAPIKey)
-		e := domain.ChatEndpoint{
-			BaseURL: req.BaseURL, APIKey: apiKey, Model: req.Model, Enabled: req.Enabled,
-			MaxContextTokens: req.MaxContextTokens,
-			WebSearchEnabled: req.WebSearchEnabled, WebSearchBaseURL: req.WebSearchBaseURL,
-			WebSearchResultCount:     req.WebSearchResultCount,
-			SystemPrompt:             req.SystemPrompt,
-			DefaultAgentID:           req.DefaultAgentID,
-			CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
-			Sampling:                 req.sampling(),
-			ThinkingSupported:        req.ThinkingSupported,
-			ThinkingDefault:          req.ThinkingSupported,
-		}
-		if e.MaxContextTokens <= 0 {
-			// e.APIKey is the stored (sealed) value; the probe needs plaintext.
-			probe := e
-			probe.APIKey = h.decryptAPIKey(e.APIKey)
-			e.MaxContextTokens = h.autoDetectMaxContextTokens(r.Context(), probe)
-		}
-		e.UpdatedAt = time.Now().UTC()
-		if err := h.chatEndpoints.SetChatEndpoint(r.Context(), e); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, toChatEndpointResponse(e))
+		h.handleAdminUpdateChatEndpoint(w, r)
 	default:
 		http.Error(w, msgMethodNotAllowed, http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAdminUpdateChatEndpoint is handleAdminChatEndpoint's PATCH branch,
+// split out to keep that function's own cognitive complexity (go:S3776)
+// down.
+func (h *Handler) handleAdminUpdateChatEndpoint(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[chatEndpointRequest](w, r)
+	if !ok {
+		return
+	}
+	if !validateChatEndpointRequest(w, req) {
+		return
+	}
+	apiKey := ""
+	existing, err := h.chatEndpoints.GetChatEndpoint(r.Context())
+	if err == nil {
+		apiKey = existing.APIKey
+	} else if !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	apiKey = h.resolveUpdatedAPIKey(apiKey, req.APIKey, req.ClearAPIKey)
+	e := domain.ChatEndpoint{
+		BaseURL: req.BaseURL, APIKey: apiKey, Model: req.Model, Enabled: req.Enabled,
+		MaxContextTokens: req.MaxContextTokens,
+		WebSearchEnabled: req.WebSearchEnabled, WebSearchBaseURL: req.WebSearchBaseURL,
+		WebSearchResultCount:     req.WebSearchResultCount,
+		SystemPrompt:             req.SystemPrompt,
+		DefaultAgentID:           req.DefaultAgentID,
+		CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
+		Sampling:                 req.sampling(),
+		ThinkingSupported:        req.ThinkingSupported,
+		ThinkingDefault:          req.ThinkingSupported,
+	}
+	if e.MaxContextTokens <= 0 {
+		// e.APIKey is the stored (sealed) value; the probe needs plaintext.
+		probe := e
+		probe.APIKey = h.decryptAPIKey(e.APIKey)
+		e.MaxContextTokens = h.autoDetectMaxContextTokens(r.Context(), probe)
+	}
+	e.UpdatedAt = time.Now().UTC()
+	if err := h.chatEndpoints.SetChatEndpoint(r.Context(), e); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, toChatEndpointResponse(e))
 }
 
 type chatVisionRequest struct {
@@ -2250,36 +2332,42 @@ func (h *Handler) handleAdminSchedules(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, http.StatusOK, mapSlice(schedules, toScheduledCrawlResponse))
 	case http.MethodPost:
-		req, ok := decodeJSON[scheduledCrawlRequest](w, r)
-		if !ok {
-			return
-		}
-		if !validateScheduledCrawlRequest(w, req) {
-			return
-		}
-		existingID, err := h.scheduledCrawlIDForSameDomain(r.Context(), req.SeedURLs)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if existingID != "" {
-			s := req.toScheduledCrawl(existingID, true, time.Now().UTC())
-			if err := h.scheduledCrawls.UpdateScheduledCrawl(r.Context(), s); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			writeJSON(w, http.StatusOK, toScheduledCrawlResponse(s))
-			return
-		}
-		s := req.toScheduledCrawl(domain.NewScheduledCrawlID(), true, time.Now().UTC())
-		if err := h.scheduledCrawls.CreateScheduledCrawl(r.Context(), s); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusCreated, toScheduledCrawlResponse(s))
+		h.handleAdminCreateSchedule(w, r)
 	default:
 		http.Error(w, msgMethodNotAllowed, http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAdminCreateSchedule is handleAdminSchedules' POST branch, split
+// out to keep that function's own cognitive complexity (go:S3776) down.
+func (h *Handler) handleAdminCreateSchedule(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[scheduledCrawlRequest](w, r)
+	if !ok {
+		return
+	}
+	if !validateScheduledCrawlRequest(w, req) {
+		return
+	}
+	existingID, err := h.scheduledCrawlIDForSameDomain(r.Context(), req.SeedURLs)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if existingID != "" {
+		s := req.toScheduledCrawl(existingID, true, time.Now().UTC())
+		if err := h.scheduledCrawls.UpdateScheduledCrawl(r.Context(), s); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, http.StatusOK, toScheduledCrawlResponse(s))
+		return
+	}
+	s := req.toScheduledCrawl(domain.NewScheduledCrawlID(), true, time.Now().UTC())
+	if err := h.scheduledCrawls.CreateScheduledCrawl(r.Context(), s); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toScheduledCrawlResponse(s))
 }
 
 // scheduledCrawlIDForSameDomain returns the ID of a schedule already
@@ -2845,32 +2933,50 @@ func (h *Handler) handleAdminOverviewMetrics(w http.ResponseWriter, r *http.Requ
 	ctx := r.Context()
 	resp := adminOverviewMetrics{PageRankOrphanThreshold: domain.PageRankOrphanThreshold}
 
+	if err := h.populateOverviewJobsAndSchedules(ctx, &resp); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	resp.Pool = toAdminDBPoolStats(h.admin.PoolStats())
+	if err := h.populateOverviewTrends(ctx, &resp); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// populateOverviewJobsAndSchedules fills resp's running/queued crawl-job
+// and schedule-state counts -- split out of handleAdminOverviewMetrics to
+// keep that function's own cognitive complexity (go:S3776) down; behavior
+// unchanged.
+func (h *Handler) populateOverviewJobsAndSchedules(ctx context.Context, resp *adminOverviewMetrics) error {
 	if h.jobs != nil {
 		jobs, err := h.jobs.ListCrawlJobs(ctx)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return err
 		}
 		resp.RunningCrawlJobs, resp.QueuedCrawlJobs, resp.RunningJobs = summarizeOverviewCrawlJobs(jobs)
 	}
-
 	if h.scheduledCrawls != nil {
 		schedules, err := h.scheduledCrawls.ListScheduledCrawls(ctx)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
+			return err
 		}
 		resp.SchedulesEnabled, resp.SchedulesDisabled, resp.SchedulesInProgress, resp.SchedulesOverdue =
 			summarizeOverviewSchedules(schedules, time.Now().UTC())
 	}
+	return nil
+}
 
-	resp.Pool = toAdminDBPoolStats(h.admin.PoolStats())
-
+// populateOverviewTrends fills resp's job-outcome/throughput/documents/
+// fetch-duration/PageRank trend series -- split out of
+// handleAdminOverviewMetrics to keep that function's own cognitive
+// complexity (go:S3776) down; behavior unchanged.
+func (h *Handler) populateOverviewTrends(ctx context.Context, resp *adminOverviewMetrics) error {
 	now := time.Now().UTC()
 	outcomes, err := h.admin.CrawlJobOutcomes(ctx, now.AddDate(0, 0, -overviewJobOutcomeDays))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	for _, o := range outcomes {
 		resp.JobOutcomes = append(resp.JobOutcomes, adminCrawlJobOutcome{Status: string(o.Status), Count: o.Count})
@@ -2878,15 +2984,13 @@ func (h *Handler) handleAdminOverviewMetrics(w http.ResponseWriter, r *http.Requ
 
 	dailyOutcomes, err := h.admin.DailyFetchOutcomes(ctx, now.AddDate(0, 0, -overviewThroughputDays))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	resp.DailyFetchOutcomes = groupDailyFetchOutcomes(dailyOutcomes)
 
 	docsByDay, err := h.admin.DocumentsIndexedByDay(ctx, now.AddDate(0, 0, -overviewDocumentsTrendDays))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	for _, d := range docsByDay {
 		resp.DocumentsByDay = append(resp.DocumentsByDay, adminDailyCount{Date: d.Date, Count: d.Count})
@@ -2894,8 +2998,7 @@ func (h *Handler) handleAdminOverviewMetrics(w http.ResponseWriter, r *http.Requ
 
 	durationByDay, err := h.admin.DailyFetchDuration(ctx, now.AddDate(0, 0, -overviewFetchDurationDays))
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	for _, d := range durationByDay {
 		resp.FetchDurationByDay = append(resp.FetchDurationByDay, adminDailyDuration{Date: d.Date, AvgDurationMs: d.AvgDurationMs})
@@ -2903,8 +3006,7 @@ func (h *Handler) handleAdminOverviewMetrics(w http.ResponseWriter, r *http.Requ
 
 	buckets, orphanCount, totalDocs, err := h.admin.PageRankHistogram(ctx)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return err
 	}
 	for _, b := range buckets {
 		resp.PageRankBuckets = append(resp.PageRankBuckets, adminAgeBucket{Label: b.Label, Count: b.Count})
@@ -2914,8 +3016,7 @@ func (h *Handler) handleAdminOverviewMetrics(w http.ResponseWriter, r *http.Requ
 	if totalDocs > 0 {
 		resp.PageRankOrphanPercent = float64(orphanCount) / float64(totalDocs) * 100
 	}
-
-	writeJSON(w, http.StatusOK, resp)
+	return nil
 }
 
 // summarizeOverviewCrawlJobs computes the running/queued job counts and

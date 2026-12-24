@@ -12,11 +12,12 @@ const (
 	accountMCPServerNotFound     = "mcp server not found"
 )
 
-// normalizedUserMCPServerKind defaults a blank request Kind to
-// domain.MCPServerKindDirect -- validateUserMCPServerRequest has already
-// rejected anything else, so a caller past that check may rely on the
-// result being exactly one of the two known values.
-func normalizedUserMCPServerKind(req mcpServerRequest) string {
+// normalizedMCPServerKind defaults a blank request Kind to
+// domain.MCPServerKindDirect -- shared by both handleAccountMCPServers and
+// handleAdminMCPServers; validateUserMCPServerRequest/validateMCPServerRequest
+// have already rejected anything else, so a caller past either check may
+// rely on the result being exactly one of the two known values.
+func normalizedMCPServerKind(req mcpServerRequest) string {
 	if req.Kind == "" {
 		return domain.MCPServerKindDirect
 	}
@@ -106,53 +107,60 @@ func (h *Handler) handleAccountMCPServers(w http.ResponseWriter, r *http.Request
 		}
 		writeJSON(w, http.StatusOK, mapSlice(servers, toMCPServerResponse))
 	case http.MethodPost:
-		req, ok := decodeJSON[mcpServerRequest](w, r)
-		if !ok {
-			return
-		}
-		if !validateUserMCPServerRequest(w, req) {
-			return
-		}
-		kind := normalizedUserMCPServerKind(req)
-		if kind == domain.MCPServerKindRelay && req.APIKey == "" {
-			http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
-			return
-		}
-		existing, err := h.userMCPServers.ListUserMCPServers(r.Context(), userID)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		// A "relay" row's ID is a random opaque token, never the name-derived
-		// slug every other row uses -- domain.NewMCPServerID only dedupes
-		// within THIS owner's rows, but the ID also becomes a path segment
-		// reachable with no userID at all (GetUserMCPServerByID, the
-		// mcp-relay HTTP endpoints), so it must not collide across owners
-		// either; see that port method's own doc comment.
-		id := domain.NewMCPServerID(req.Name, existingIDSet(existing, func(s domain.MCPServer) string { return s.ID }))
-		if kind == domain.MCPServerKindRelay {
-			id = randomToken()
-		}
-		s := domain.MCPServer{
-			ID: id, Name: req.Name,
-			Transport: "http", BaseURL: req.BaseURL,
-			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
-			Prompt: req.Prompt, WebGated: req.WebGated,
-			RequireApproval: req.RequireApproval, Kind: kind,
-		}
-		if kind == domain.MCPServerKindRelay {
-			// BaseURL is computed, never taken from the client -- see
-			// relayBaseURLFor and validateUserMCPServerRequest.
-			s.BaseURL = relayBaseURLFor(r, s.ID)
-		}
-		if err := h.userMCPServers.CreateUserMCPServer(r.Context(), userID, s); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusCreated, toMCPServerResponse(s))
+		h.handleAccountCreateMCPServer(w, r, userID)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAccountCreateMCPServer is handleAccountMCPServers' POST branch,
+// split out to keep that function's own cognitive complexity (go:S3776)
+// down.
+func (h *Handler) handleAccountCreateMCPServer(w http.ResponseWriter, r *http.Request, userID string) {
+	req, ok := decodeJSON[mcpServerRequest](w, r)
+	if !ok {
+		return
+	}
+	if !validateUserMCPServerRequest(w, req) {
+		return
+	}
+	kind := normalizedMCPServerKind(req)
+	if kind == domain.MCPServerKindRelay && req.APIKey == "" {
+		http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+		return
+	}
+	existing, err := h.userMCPServers.ListUserMCPServers(r.Context(), userID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	// A "relay" row's ID is a random opaque token, never the name-derived
+	// slug every other row uses -- domain.NewMCPServerID only dedupes
+	// within THIS owner's rows, but the ID also becomes a path segment
+	// reachable with no userID at all (GetUserMCPServerByID, the
+	// mcp-relay HTTP endpoints), so it must not collide across owners
+	// either; see that port method's own doc comment.
+	id := domain.NewMCPServerID(req.Name, existingIDSet(existing, func(s domain.MCPServer) string { return s.ID }))
+	if kind == domain.MCPServerKindRelay {
+		id = randomToken()
+	}
+	s := domain.MCPServer{
+		ID: id, Name: req.Name,
+		Transport: "http", BaseURL: req.BaseURL,
+		APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
+		Prompt: req.Prompt, WebGated: req.WebGated,
+		RequireApproval: req.RequireApproval, Kind: kind,
+	}
+	if kind == domain.MCPServerKindRelay {
+		// BaseURL is computed, never taken from the client -- see
+		// relayBaseURLFor and validateUserMCPServerRequest.
+		s.BaseURL = relayBaseURLFor(r, s.ID)
+	}
+	if err := h.userMCPServers.CreateUserMCPServer(r.Context(), userID, s); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toMCPServerResponse(s))
 }
 
 // handleAccountGetMCPServer returns one of the caller's own servers by ID.

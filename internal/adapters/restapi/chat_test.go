@@ -93,6 +93,15 @@ func (f *fakeMCPServerStore) DeleteMCPServer(ctx context.Context, id string) err
 	return ports.ErrMCPServerNotFound
 }
 
+func (f *fakeMCPServerStore) GetMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	for _, s := range f.servers {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.MCPServer{}, ports.ErrMCPServerNotFound
+}
+
 // fakeUserMCPServerStore is fakeMCPServerStore's per-user sibling, keyed by
 // userID so two owners' rows never leak into each other's calls -- same
 // isolation the real sqlrepo's user_id-scoped SQL gives.
