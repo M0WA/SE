@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.129 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: scheduled-crawl completion no longer re-enables a mid-run disable; thinking box no longer resets scroll on each poll by @M0WA in https://github.com/M0WA/SE/pull/490
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.128...v4.13.129
+
+
 ## v4.13.128 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
