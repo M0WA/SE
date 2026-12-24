@@ -220,8 +220,7 @@ has, just the links.
 
 ## Keep cmd/e2e-check up to date
 
-`cmd/e2e-check` (see its own doc comments, and the root `README.md`'s
-"Development" section for how to run it) is a manual, dev-host-only,
+`cmd/e2e-check` (see its own doc comments too) is a manual, dev-host-only,
 never-CI-wired smoke test that logs into a real deployment and drives real
 chat/MCP/agent/search/account/admin traffic end to end. It is real
 verification, not a nice-to-have, and it goes stale exactly like
@@ -237,6 +236,37 @@ silently asserting the old behavior (or simply not covering the new one) as
 incomplete work, same as every other rule in this section. This doesn't
 replace the Go/JS unit test coverage bar below -- it's the live,
 cross-service layer neither of those reaches on their own.
+
+Run by hand after a release: `go run ./cmd/e2e-check -host <host> -creds
+<path>` (see `cmd/e2e-check/credentials.example.json` for the credentials
+file shape; never commit a real one). By default (`-all-models`, on) every
+model-dependent check (chat, web/datetime/sandbox/files tools, agents,
+`mcp-agent`, vision, audio) runs once for each configured chat model: the
+built-in Default entry first, then every enabled admin allow-list row by
+position. An admin activates each one as the instance's active chat model
+via `PUT /admin/api/chat-active-model` (the GPU host reloads its chat
+backend, 30-60s each way, chat answers 503 for real users meanwhile);
+results are reported per model (`[<model name>] <check>`), a model whose
+switch fails counts as one failed check and the run continues, and the
+originally active model is always restored and verified at the end, even
+after a failure. Model-independent checks (auth, admin CRUD, search,
+account) run once. They include the search index checks: the
+`/admin/api/search-index` status contract and 401/403 rules,
+Chinese/Japanese/Korean/Thai/Russian documents uploaded, found by `/search`
+and deleted again, and a real "Rebuild search index" run that is always
+waited for or cancelled so it never stays running. `-all-models=false` runs
+everything once against whichever model is active and never switches; so
+does a deployment without GPU mode (logged, not a failure). `-include-slow`
+adds the slow sandbox checks (per model) and `-include-vision-generate` an
+opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks
+(`ask_agent`/`ask_agents`, task cap, depth limit) need the
+`searchengine-mcp-agent` binary on the host: the checks use the `agent` row
+`searchengine-admin` seeds at start (or any enabled row running mcp-agent)
+and skip when there is none. The `audio` checks (`transcribe` on an
+uploaded WAV, and its Web-off refusal) need the `searchengine-mcp-audio`
+binary and the seeded `audio` row, and skip when the Chat settings page has
+no transcription endpoint enabled. The run creates no MCP server rows of
+its own.
 
 ## Before committing
 
