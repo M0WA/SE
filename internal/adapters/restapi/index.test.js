@@ -4739,6 +4739,37 @@ test('renderLiveTurnProgress keeps a nested raw-output fold open across a rebuil
   assert.equal(kids[1].open, false);
 });
 
+// A real reported bug: the chat page scrolled to the top every time a user unfolded a thinking/
+// tool-result block while a turn was still running. Cause: every ~1.5s poll rebuilt every
+// progress block from scratch, so the <details> element the user had just focused/opened was
+// removed from the DOM and replaced -- removing a focused element makes the browser drop focus
+// (commonly falling back to scrolling to the page's default position). The fix leaves an
+// unchanged entry's DOM node completely untouched across a poll (same object reference), so it's
+// never removed in the first place.
+test('renderLiveTurnProgress never recreates a DOM node for an unchanged entry (keeps focus intact across a poll)', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: {
+    thinking: [{ round: 1, text: 'first thought' }],
+    tool_results: [],
+  } });
+  renderLiveTurnProgress(activeTab(), job);
+
+  const thinkingNode = job.liveEl.children[0];
+  thinkingNode.open = true;
+  thinkingNode.querySelector('summary').focus();
+  assert.equal(document.activeElement, thinkingNode.querySelector('summary'));
+
+  // A new round arrives; round 1's thinking entry is unchanged.
+  job.partial = { thinking: [
+    { round: 1, text: 'first thought' },
+    { round: 2, text: 'second thought' },
+  ], tool_results: [] };
+  renderLiveTurnProgress(activeTab(), job);
+
+  assert.equal(job.liveEl.children[0], thinkingNode, 'unchanged entry must be the exact same DOM node, never recreated');
+  assert.equal(document.activeElement, thinkingNode.querySelector('summary'), 'focus must survive the poll');
+});
+
 test('renderLiveTurnProgress keeps a thinking block scrolled where the user left it across a rebuild', () => {
   const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
   const job = newChatJob({ partial: {

@@ -602,8 +602,9 @@ type ScheduledCrawlStore interface {
 	ListScheduledCrawls(ctx context.Context) ([]domain.ScheduledCrawl, error)
 	UpdateScheduledCrawl(ctx context.Context, s domain.ScheduledCrawl) error
 	DeleteScheduledCrawl(ctx context.Context, id string) error
-	// DueScheduledCrawls lists every enabled, not-already-in-progress
-	// schedule whose NextRunAt is at or before now.
+	// DueScheduledCrawls lists every not-already-in-progress schedule whose
+	// NextRunAt is at or before now, provided it's either Enabled or has a
+	// pending RunRequested one-off "run now" (see RunScheduledCrawlNow).
 	DueScheduledCrawls(ctx context.Context, now time.Time) ([]domain.ScheduledCrawl, error)
 	// ScheduledCrawlByJobID returns the schedule whose JobID equals jobID
 	// (found=false if none does), so RecoverInterruptedCrawls' completion
@@ -617,11 +618,17 @@ type ScheduledCrawlStore interface {
 	// enabled=false. inProgress stays true for the run's duration so
 	// DueScheduledCrawls can't double-trigger a long crawl. jobID is the
 	// CrawlJob this run created (cleared to "" by onDone) -- see
-	// ScheduledCrawl.JobID/ResetStaleInProgress for why it's tracked.
+	// ScheduledCrawl.JobID/ResetStaleInProgress for why it's tracked. Always
+	// clears RunRequested: a one-off "run now" is consumed the moment it's
+	// actually triggered.
 	MarkScheduledCrawlRun(ctx context.Context, id string, lastRunAt, nextRunAt time.Time, enabled, inProgress bool, runCount int, jobID string) error
-	// RunScheduledCrawlNow sets NextRunAt to now and re-enables if paused,
-	// leaving other fields untouched. Deliberately does NOT force-clear
-	// InProgress: if it's still true here (after ResetStaleInProgress
+	// RunScheduledCrawlNow sets NextRunAt to now and RunRequested to true,
+	// leaving Enabled and other fields untouched -- a disabled schedule
+	// stays disabled (a real reported bug: pressing "run now" silently
+	// re-enabled a schedule the admin had intentionally paused);
+	// RunRequested is what lets DueScheduledCrawls pick it up this once
+	// instead. Deliberately does NOT force-clear InProgress: if it's still
+	// true here (after ResetStaleInProgress
 	// already self-healed a stale one at startup), a crawl for this
 	// schedule is genuinely running, and forcing a second concurrent one
 	// caused two crawlLoop goroutines to violate document_versions'
