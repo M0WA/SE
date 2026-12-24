@@ -139,31 +139,58 @@ func TestChatSampling_IsZero(t *testing.T) {
 	}
 }
 
+// assertOverrideRequestWinsPerField checks that a request-side field, even a
+// zero value like 0, overrides the model's value, while an unset request
+// field falls back to the model's. Extracted from TestChatSampling_Override
+// to keep that function's cognitive complexity under the Sonar S3776 limit.
+func assertOverrideRequestWinsPerField(t *testing.T, model ChatSampling) {
+	t.Helper()
+	got := model.Override(ChatSampling{Temperature: fptr(0), TopK: iptr(0), MaxOutputTokens: iptr(500)})
+	if *got.Temperature != 0 || *got.TopP != 0.9 || *got.TopK != 0 || *got.MaxOutputTokens != 500 {
+		t.Errorf("unexpected merge: %+v", got)
+	}
+}
+
+// assertOverrideEmptyRequestCopiesModel checks that an empty request keeps
+// the model's own values, and that those values are copied rather than
+// aliased through the same pointers. Extracted for the same reason as
+// assertOverrideRequestWinsPerField above.
+func assertOverrideEmptyRequestCopiesModel(t *testing.T, model ChatSampling) {
+	t.Helper()
+	got := model.Override(ChatSampling{})
+	if *got.Temperature != 0.7 || *got.MaxOutputTokens != 1000 {
+		t.Errorf("unexpected: %+v", got)
+	}
+	if got.Temperature == model.Temperature || got.MaxOutputTokens == model.MaxOutputTokens {
+		t.Error("pointers must be copied, not shared")
+	}
+}
+
+// assertOverrideClampsToModelCeiling checks that a request's MaxOutputTokens
+// above the model's own ceiling is clamped down to it, without mutating the
+// receiver. Extracted for the same reason as
+// assertOverrideRequestWinsPerField above.
+func assertOverrideClampsToModelCeiling(t *testing.T, model ChatSampling) {
+	t.Helper()
+	got := model.Override(ChatSampling{MaxOutputTokens: iptr(5000)})
+	if *got.MaxOutputTokens != 1000 {
+		t.Errorf("want clamp to 1000, got %d", *got.MaxOutputTokens)
+	}
+	if *model.MaxOutputTokens != 1000 {
+		t.Error("receiver mutated")
+	}
+}
+
 func TestChatSampling_Override(t *testing.T) {
 	model := ChatSampling{Temperature: fptr(0.7), TopP: fptr(0.9), TopK: iptr(40), MaxOutputTokens: iptr(1000)}
 	t.Run("request wins per field", func(t *testing.T) {
-		got := model.Override(ChatSampling{Temperature: fptr(0), TopK: iptr(0), MaxOutputTokens: iptr(500)})
-		if *got.Temperature != 0 || *got.TopP != 0.9 || *got.TopK != 0 || *got.MaxOutputTokens != 500 {
-			t.Errorf("unexpected merge: %+v", got)
-		}
+		assertOverrideRequestWinsPerField(t, model)
 	})
 	t.Run("empty request keeps model values, copied", func(t *testing.T) {
-		got := model.Override(ChatSampling{})
-		if *got.Temperature != 0.7 || *got.MaxOutputTokens != 1000 {
-			t.Errorf("unexpected: %+v", got)
-		}
-		if got.Temperature == model.Temperature || got.MaxOutputTokens == model.MaxOutputTokens {
-			t.Error("pointers must be copied, not shared")
-		}
+		assertOverrideEmptyRequestCopiesModel(t, model)
 	})
 	t.Run("max tokens clamped to model ceiling", func(t *testing.T) {
-		got := model.Override(ChatSampling{MaxOutputTokens: iptr(5000)})
-		if *got.MaxOutputTokens != 1000 {
-			t.Errorf("want clamp to 1000, got %d", *got.MaxOutputTokens)
-		}
-		if *model.MaxOutputTokens != 1000 {
-			t.Error("receiver mutated")
-		}
+		assertOverrideClampsToModelCeiling(t, model)
 	})
 	t.Run("no model ceiling means no clamp", func(t *testing.T) {
 		got := ChatSampling{}.Override(ChatSampling{MaxOutputTokens: iptr(5000), TopP: fptr(0.5)})

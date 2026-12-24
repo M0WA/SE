@@ -223,19 +223,13 @@ func decodeAgentRun(t *testing.T, rec *httptest.ResponseRecorder) (answer, agent
 	return resp.Answer, resp.AgentID, resp.ToolCalls
 }
 
-func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
-	f := newAgentRunFixture(t)
-	rec := postAgentRun(f.h, f.token(), map[string]string{"task": "  summarize X  "})
-	answer, agentID, toolCalls := decodeAgentRun(t, rec)
-	if answer != "sub answer" || agentID != "a2" || toolCalls != 0 {
-		t.Errorf("got %q, %q, %d", answer, agentID, toolCalls)
-	}
-	if got := f.ensurer.count(); got != 0 {
-		t.Errorf("sub-run must skip EnsureChatModel, got %d calls", got)
-	}
-	if len(f.completer.models) != 1 || f.completer.models[0] != "fast-upstream" {
-		t.Errorf("sub-run must use the active model: %v", f.completer.models)
-	}
+// assertSubRunRouting checks that the sub-run reached exactly the gated
+// servers the parent's web-search claim allows, with a fresh files token and
+// never the parent's own agent token. Extracted out of
+// TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited to keep that test's own
+// cognitive complexity down.
+func assertSubRunRouting(t *testing.T, f *agentRunFixture) {
+	t.Helper()
 	servers, env := f.provider.last()
 	var ids []string
 	for _, s := range servers {
@@ -250,13 +244,16 @@ func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
 	if env["SE_FILES_API_TOKEN"] == "" {
 		t.Error("sub-run should get a fresh file token for the token's user/chat")
 	}
-	var offered []string
-	for _, td := range f.completer.tools[0] {
-		offered = append(offered, td.Name)
-	}
-	if strings.Join(offered, ",") != "web_search,list_files" {
-		t.Errorf("offered tools = %v", offered)
-	}
+}
+
+// assertSubRunMessages checks the sub-run's prompt assembly: a leading
+// sub-agent system prompt, both the user's custom prompt and the resolved
+// agent's own prompt present, the mcp-agent server prompt dropped, and the
+// trimmed task as the final user message. Extracted out of
+// TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited to keep that test's own
+// cognitive complexity down.
+func assertSubRunMessages(t *testing.T, f *agentRunFixture) {
+	t.Helper()
 	msgs := f.completer.messages[0]
 	if len(msgs) != 4 || msgs[0].Role != domain.ChatRoleSystem || !strings.Contains(msgs[0].Content, "sub-agent") {
 		t.Fatalf("expected leading sub-agent system prompt, got %+v", msgs)
@@ -277,6 +274,30 @@ func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
 	if last.Role != domain.ChatRoleUser || last.Content != "summarize X" {
 		t.Errorf("history must be exactly the trimmed task, got %+v", last)
 	}
+}
+
+func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
+	f := newAgentRunFixture(t)
+	rec := postAgentRun(f.h, f.token(), map[string]string{"task": "  summarize X  "})
+	answer, agentID, toolCalls := decodeAgentRun(t, rec)
+	if answer != "sub answer" || agentID != "a2" || toolCalls != 0 {
+		t.Errorf("got %q, %q, %d", answer, agentID, toolCalls)
+	}
+	if got := f.ensurer.count(); got != 0 {
+		t.Errorf("sub-run must skip EnsureChatModel, got %d calls", got)
+	}
+	if len(f.completer.models) != 1 || f.completer.models[0] != "fast-upstream" {
+		t.Errorf("sub-run must use the active model: %v", f.completer.models)
+	}
+	assertSubRunRouting(t, f)
+	var offered []string
+	for _, td := range f.completer.tools[0] {
+		offered = append(offered, td.Name)
+	}
+	if strings.Join(offered, ",") != "web_search,list_files" {
+		t.Errorf("offered tools = %v", offered)
+	}
+	assertSubRunMessages(t, f)
 }
 
 func TestAgentRun_WebSearchClaimFalse_GatedServerInactive(t *testing.T) {

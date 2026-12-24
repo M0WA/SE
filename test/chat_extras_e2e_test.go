@@ -42,22 +42,43 @@ func (p stubMCPProvider) Open(context.Context, []domain.MCPServer, map[string]st
 	}}
 }
 
-// TestChatExtras_PersistAcrossReload proves, over the real stack (sqlrepo on
-// SQLite, httpchat, ChatService with an MCP tool, restapi over HTTP with real
-// sessions) against a stub OpenAI backend, that a pinned chat keeps the
-// display-only thinking blocks and tool results of an assistant message across
-// a "reload" (a fresh GET /account/api/chats), through the page's PATCH resync
-// and the next turn's job-start save -- and that none of it ever reaches the
-// model on a later turn, even when a crafted client echoes it back. Oversize
-// extras are truncated.
-func TestChatExtras_PersistAcrossReload(t *testing.T) {
+// chatExtrasEnv is the wired-up stack TestChatExtras_PersistAcrossReload drives:
+// a real repo+chat service+restapi stack with a stub upstream whose raw request
+// bodies are recorded for later inspection, a logged-in client and a pinned chat.
+type chatExtrasEnv struct {
+	t        *testing.T
+	alice    *e2eClient
+	pinnedID string
+	mu       *sync.Mutex
+	raw      *[]string
+}
+
+func (e chatExtrasEnv) bodiesSince(n int) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), (*e.raw)[n:]...)
+}
+
+func (e chatExtrasEnv) bodyCount() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(*e.raw)
+}
+
+// setupChatExtrasEnv builds the real stack (sqlrepo on SQLite, httpchat,
+// ChatService with an MCP tool, restapi over HTTP with real sessions) against
+// a stub OpenAI backend that replies from a fixed script, and logs in as the
+// owner of a pinned chat. Extracted so the test function itself only reads as
+// the scripted turns/checks that follow setup.
+func setupChatExtrasEnv(t *testing.T) chatExtrasEnv {
+	t.Helper()
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
 	repo, err := sqlrepo.New(ctx, "sqlite", fmt.Sprintf("file:chatextras%d?mode=memory&cache=shared", n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 
 	var mu sync.Mutex
 	var rawBodies []string
@@ -81,7 +102,7 @@ func TestChatExtras_PersistAcrossReload(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, replies[i])
 	}))
-	defer stub.Close()
+	t.Cleanup(stub.Close)
 
 	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
 		BaseURL: stub.URL, Model: "m", Enabled: true, CompletionTimeoutSeconds: 30, UpdatedAt: time.Now().UTC(),
@@ -108,9 +129,9 @@ func TestChatExtras_PersistAcrossReload(t *testing.T) {
 
 	h := restapi.New(restapi.Config{Chat: svc, Users: repo, Chats: repo})
 	searchAPI := httptest.NewServer(h.RoutesSearch())
-	defer searchAPI.Close()
+	t.Cleanup(searchAPI.Close)
 	adminAPI := httptest.NewServer(h.RoutesAdmin())
-	defer adminAPI.Close()
+	t.Cleanup(adminAPI.Close)
 	jar, _ := cookiejar.New(nil)
 	hc := &http.Client{Jar: jar, Transport: &http.Transport{DisableKeepAlives: true}}
 	body, _ := json.Marshal(map[string]string{"username": "alice", "password": "pw-12345678"})
@@ -119,90 +140,106 @@ func TestChatExtras_PersistAcrossReload(t *testing.T) {
 		t.Fatalf("login: %v %v", err, resp)
 	}
 	resp.Body.Close()
-	alice := &e2eClient{t: t, base: searchAPI.URL, http: hc}
 
-	// reloadHistory simulates the page's loadPersistedChats: GET /account/api/chats.
-	reloadHistory := func() []any {
-		t.Helper()
-		code, _, raw := alice.call(http.MethodGet, "/account/api/chats", nil)
-		if code != http.StatusOK {
-			t.Fatalf("GET chats: %d %s", code, raw)
-		}
-		var chats []struct {
-			ID      string `json:"id"`
-			History []any  `json:"history"`
-		}
-		if err := json.Unmarshal(raw, &chats); err != nil {
-			t.Fatal(err)
-		}
-		for _, c := range chats {
-			if c.ID == pinned.ID {
-				return c.History
-			}
-		}
-		t.Fatalf("pinned chat %s not listed: %s", pinned.ID, raw)
-		return nil
+	return chatExtrasEnv{
+		t: t, alice: &e2eClient{t: t, base: searchAPI.URL, http: hc}, pinnedID: pinned.ID, mu: &mu, raw: &rawBodies,
 	}
-	assistantAt := func(history []any, i int) map[string]any {
-		t.Helper()
-		if i >= len(history) {
-			t.Fatalf("history has %d messages, want index %d: %v", len(history), i, history)
-		}
-		return history[i].(map[string]any)
-	}
-	checkTurn1Extras := func(label string, m map[string]any) {
-		t.Helper()
-		if m["role"] != "assistant" || m["content"] != "Cats are great." {
-			t.Fatalf("%s: message = %v", label, m)
-		}
-		th, _ := m["thinking"].([]any)
-		if len(th) != 2 || th[0].(map[string]any)["round"] != float64(1) || th[0].(map[string]any)["text"] != "THINK-ROUND-ONE" ||
-			th[1].(map[string]any)["round"] != float64(2) || th[1].(map[string]any)["text"] != "THINK-ROUND-TWO" {
-			t.Errorf("%s: thinking = %v", label, m["thinking"])
-		}
-		tr, _ := m["tool_results"].([]any)
-		if len(tr) != 1 {
-			t.Fatalf("%s: tool_results = %v", label, m["tool_results"])
-		}
-		if r := tr[0].(map[string]any); r["tool_name"] != "web_search" || r["arguments"] != `{"query":"cats"}` || r["output"] != "TOOL-OUT-MARKER results" {
-			t.Errorf("%s: tool result = %v", label, r)
-		}
-	}
+}
 
-	// Turn 1 (tool call + reasoning), then a reload.
-	id1 := alice.start(map[string]any{"messages": []map[string]string{{"role": "user", "content": "tell me about cats"}}, "chat_id": pinned.ID})
-	job1 := alice.pollUntil(id1, "done")
+// reloadChatExtrasHistory simulates the page's loadPersistedChats: GET
+// /account/api/chats, returning the pinned chat's own history.
+func reloadChatExtrasHistory(e chatExtrasEnv) []any {
+	e.t.Helper()
+	code, _, raw := e.alice.call(http.MethodGet, "/account/api/chats", nil)
+	if code != http.StatusOK {
+		e.t.Fatalf("GET chats: %d %s", code, raw)
+	}
+	var chats []struct {
+		ID      string `json:"id"`
+		History []any  `json:"history"`
+	}
+	if err := json.Unmarshal(raw, &chats); err != nil {
+		e.t.Fatal(err)
+	}
+	for _, c := range chats {
+		if c.ID == e.pinnedID {
+			return c.History
+		}
+	}
+	e.t.Fatalf("pinned chat %s not listed: %s", e.pinnedID, raw)
+	return nil
+}
+
+func assistantAt(t *testing.T, history []any, i int) map[string]any {
+	t.Helper()
+	if i >= len(history) {
+		t.Fatalf("history has %d messages, want index %d: %v", len(history), i, history)
+	}
+	return history[i].(map[string]any)
+}
+
+// checkTurn1Extras asserts the assistant message produced by turn 1 (its
+// answer, its two thinking rounds and its one tool result) however it was
+// just fetched -- a fresh reload, after a resync PATCH, or after turn 2.
+func checkTurn1Extras(t *testing.T, label string, m map[string]any) {
+	t.Helper()
+	if m["role"] != "assistant" || m["content"] != "Cats are great." {
+		t.Fatalf("%s: message = %v", label, m)
+	}
+	th, _ := m["thinking"].([]any)
+	if len(th) != 2 || th[0].(map[string]any)["round"] != float64(1) || th[0].(map[string]any)["text"] != "THINK-ROUND-ONE" ||
+		th[1].(map[string]any)["round"] != float64(2) || th[1].(map[string]any)["text"] != "THINK-ROUND-TWO" {
+		t.Errorf("%s: thinking = %v", label, m["thinking"])
+	}
+	tr, _ := m["tool_results"].([]any)
+	if len(tr) != 1 {
+		t.Fatalf("%s: tool_results = %v", label, m["tool_results"])
+	}
+	if r := tr[0].(map[string]any); r["tool_name"] != "web_search" || r["arguments"] != `{"query":"cats"}` || r["output"] != "TOOL-OUT-MARKER results" {
+		t.Errorf("%s: tool result = %v", label, r)
+	}
+}
+
+// patchChatExtras simulates the page's resync PATCH: the full history as
+// loaded, with whatever extras it carries.
+func patchChatExtras(e chatExtrasEnv, history any) {
+	e.t.Helper()
+	code, _, raw := e.alice.call(http.MethodPatch, "/account/api/chats/"+e.pinnedID, map[string]any{
+		"title": "pinned", "agent_id": "", "history": history, "thinking": nil, "sampling": nil,
+	})
+	if code != http.StatusOK {
+		e.t.Fatalf("PATCH: %d %s", code, raw)
+	}
+}
+
+// runChatExtrasTurn1 drives the tool-call + reasoning turn, confirms the job
+// result carries the extras, then reloads and checks the stored history.
+func runChatExtrasTurn1(e chatExtrasEnv) []any {
+	e.t.Helper()
+	id1 := e.alice.start(map[string]any{"messages": []map[string]string{{"role": "user", "content": "tell me about cats"}}, "chat_id": e.pinnedID})
+	job1 := e.alice.pollUntil(id1, "done")
 	if job1["answer"] != "Cats are great." || job1["tool_results"] == nil || job1["thinking"] == nil {
-		t.Fatalf("job 1 = %v", job1)
+		e.t.Fatalf("job 1 = %v", job1)
 	}
-	history := reloadHistory()
+	history := reloadChatExtrasHistory(e)
 	if len(history) != 2 {
-		t.Fatalf("history after turn 1 = %v", history)
+		e.t.Fatalf("history after turn 1 = %v", history)
 	}
-	checkTurn1Extras("reload after turn 1", assistantAt(history, 1))
-	if _, has := assistantAt(history, 0)["thinking"]; has {
-		t.Error("the user message must carry no extras")
+	checkTurn1Extras(e.t, "reload after turn 1", assistantAt(e.t, history, 1))
+	if _, has := assistantAt(e.t, history, 0)["thinking"]; has {
+		e.t.Error("the user message must carry no extras")
 	}
+	return history
+}
 
-	// The page's resync PATCH (the full history with the extras, as loaded) keeps them.
-	patch := func(history any) {
-		t.Helper()
-		code, _, raw := alice.call(http.MethodPatch, "/account/api/chats/"+pinned.ID, map[string]any{
-			"title": "pinned", "agent_id": "", "history": history, "thinking": nil, "sampling": nil,
-		})
-		if code != http.StatusOK {
-			t.Fatalf("PATCH: %d %s", code, raw)
-		}
-	}
-	patch(history)
-	checkTurn1Extras("after PATCH resync", assistantAt(reloadHistory(), 1))
-
-	// Turn 2: the page sends the wire history (role/content only); a crafted client
-	// echoing the extras gets the same prompt. The stored extras survive the
-	// job-start save and the new answer is appended.
-	mu.Lock()
-	before := len(rawBodies)
-	mu.Unlock()
+// runChatExtrasTurn2 sends the wire-shaped history for turn 2, with a crafted
+// client echoing turn 1's extras back inside the assistant message, and
+// confirms: the stored history keeps the real turn-1 extras, the new answer
+// carries none, nothing crafted ever reaches storage, and the single upstream
+// request for this turn carries none of the extras either.
+func runChatExtrasTurn2(e chatExtrasEnv) {
+	e.t.Helper()
+	before := e.bodyCount()
 	crafted := []map[string]any{
 		{"role": "user", "content": "tell me about cats"},
 		{"role": "assistant", "content": "Cats are great.",
@@ -210,73 +247,111 @@ func TestChatExtras_PersistAcrossReload(t *testing.T) {
 			"tool_results": []map[string]any{{"tool_name": "web_search", "output": "CRAFTED-TOOL-MARKER"}}},
 		{"role": "user", "content": "and dogs?"},
 	}
-	id2 := alice.start(map[string]any{"messages": crafted, "chat_id": pinned.ID})
-	job2 := alice.pollUntil(id2, "done")
+	id2 := e.alice.start(map[string]any{"messages": crafted, "chat_id": e.pinnedID})
+	job2 := e.alice.pollUntil(id2, "done")
 	if job2["answer"] != "Dogs too." {
-		t.Fatalf("job 2 = %v", job2)
+		e.t.Fatalf("job 2 = %v", job2)
 	}
-	history = reloadHistory()
+	history := reloadChatExtrasHistory(e)
 	if len(history) != 4 {
-		t.Fatalf("history after turn 2 = %v", history)
+		e.t.Fatalf("history after turn 2 = %v", history)
 	}
-	checkTurn1Extras("turn 1's extras after turn 2", assistantAt(history, 1))
-	if m := assistantAt(history, 3); m["content"] != "Dogs too." || m["thinking"] != nil || m["tool_results"] != nil {
-		t.Errorf("turn 2's message = %v", m)
+	checkTurn1Extras(e.t, "turn 1's extras after turn 2", assistantAt(e.t, history, 1))
+	if m := assistantAt(e.t, history, 3); m["content"] != "Dogs too." || m["thinking"] != nil || m["tool_results"] != nil {
+		e.t.Errorf("turn 2's message = %v", m)
 	}
 	if raw, _ := json.Marshal(history); strings.Contains(string(raw), "CRAFTED") {
-		t.Errorf("a crafted client injected extras into the stored chat: %s", raw)
+		e.t.Errorf("a crafted client injected extras into the stored chat: %s", raw)
 	}
-	mu.Lock()
-	turn2 := append([]string(nil), rawBodies[before:]...)
-	mu.Unlock()
+	turn2 := e.bodiesSince(before)
 	if len(turn2) != 1 {
-		t.Fatalf("turn 2 made %d upstream calls", len(turn2))
+		e.t.Fatalf("turn 2 made %d upstream calls", len(turn2))
 	}
 	for _, marker := range []string{"THINK-ROUND", "TOOL-OUT-MARKER", "CRAFTED", "tool_results", "thinking", "reasoning"} {
 		if strings.Contains(turn2[0], marker) {
-			t.Errorf("turn 2's upstream request contains %q: %s", marker, turn2[0])
+			e.t.Errorf("turn 2's upstream request contains %q: %s", marker, turn2[0])
 		}
 	}
 	if !strings.Contains(turn2[0], "Cats are great.") || !strings.Contains(turn2[0], "and dogs?") {
-		t.Errorf("turn 2's upstream request lost the history: %s", turn2[0])
+		e.t.Errorf("turn 2's upstream request lost the history: %s", turn2[0])
 	}
+}
 
-	// Oversize extras written by a client are truncated, never rejected.
+// checkChatExtrasOversizeTruncation PATCHes oversize thinking/tool-result
+// extras and confirms they are truncated rather than rejected, and that a
+// resync of the truncated copy is a no-op.
+func checkChatExtrasOversizeTruncation(e chatExtrasEnv) {
+	e.t.Helper()
 	big := strings.Repeat("ü", 30000) // 60000 bytes
-	patch([]map[string]any{
+	patchChatExtras(e, []map[string]any{
 		{"role": "user", "content": "q"},
 		{"role": "assistant", "content": "a",
 			"thinking":     []map[string]any{{"round": 1, "text": strings.Repeat("t", 70000)}},
 			"tool_results": []map[string]any{{"tool_name": "web_fetch", "arguments": big, "output": big}}},
 	})
-	m := assistantAt(reloadHistory(), 1)
+	m := assistantAt(e.t, reloadChatExtrasHistory(e), 1)
 	r := m["tool_results"].([]any)[0].(map[string]any)
 	if out := r["output"].(string); len(out) > domain.MaxToolResultFieldBytes || !strings.HasSuffix(out, "... [truncated, 60000 bytes total]") {
-		t.Errorf("output len %d, tail %q", len(out), out[len(out)-50:])
+		e.t.Errorf("output len %d, tail %q", len(out), out[len(out)-50:])
 	}
 	if args := r["arguments"].(string); len(args) > domain.MaxToolResultFieldBytes || !strings.Contains(args, "[truncated, 60000 bytes total]") {
-		t.Errorf("arguments len %d", len(args))
+		e.t.Errorf("arguments len %d", len(args))
 	}
 	if text := m["thinking"].([]any)[0].(map[string]any)["text"].(string); len(text) > domain.MaxThinkingBlockBytes || !strings.Contains(text, "[truncated, 70000 bytes total]") {
-		t.Errorf("thinking len %d", len(text))
+		e.t.Errorf("thinking len %d", len(text))
 	}
 	// A PATCH of the truncated copy changes nothing (the page resyncs what it loaded).
-	again := reloadHistory()
-	patch(again)
-	if a, b := mustJSON(again), mustJSON(reloadHistory()); a != b {
-		t.Errorf("a resync of truncated extras changed them:\n%s\n%s", a, b)
+	again := reloadChatExtrasHistory(e)
+	patchChatExtras(e, again)
+	if a, b := mustJSON(again), mustJSON(reloadChatExtrasHistory(e)); a != b {
+		e.t.Errorf("a resync of truncated extras changed them:\n%s\n%s", a, b)
 	}
-	// A message that is not from an assistant cannot carry extras; malformed shapes are 400.
+}
+
+// checkChatExtrasMalformedRejected confirms a message that is not from an
+// assistant cannot carry extras, and malformed extras shapes are 400s.
+func checkChatExtrasMalformedRejected(e chatExtrasEnv) {
+	e.t.Helper()
 	for name, hist := range map[string]any{
 		"user with thinking": []map[string]any{{"role": "user", "content": "q", "thinking": []map[string]any{{"round": 1, "text": "x"}}}},
 		"thinking as string": []map[string]any{{"role": "assistant", "content": "a", "thinking": "x"}},
 		"tool_calls":         []map[string]any{{"role": "assistant", "content": "a", "tool_calls": []map[string]any{{"ID": "x"}}}},
 	} {
-		code, _, raw := alice.call(http.MethodPatch, "/account/api/chats/"+pinned.ID, map[string]any{"title": "pinned", "history": hist})
+		code, _, raw := e.alice.call(http.MethodPatch, "/account/api/chats/"+e.pinnedID, map[string]any{"title": "pinned", "history": hist})
 		if code != http.StatusBadRequest {
-			t.Errorf("%s: %d %s", name, code, raw)
+			e.t.Errorf("%s: %d %s", name, code, raw)
 		}
 	}
+}
+
+// TestChatExtras_PersistAcrossReload proves, over the real stack (sqlrepo on
+// SQLite, httpchat, ChatService with an MCP tool, restapi over HTTP with real
+// sessions) against a stub OpenAI backend, that a pinned chat keeps the
+// display-only thinking blocks and tool results of an assistant message across
+// a "reload" (a fresh GET /account/api/chats), through the page's PATCH resync
+// and the next turn's job-start save -- and that none of it ever reaches the
+// model on a later turn, even when a crafted client echoes it back. Oversize
+// extras are truncated.
+func TestChatExtras_PersistAcrossReload(t *testing.T) {
+	env := setupChatExtrasEnv(t)
+
+	// Turn 1 (tool call + reasoning), then a reload.
+	history := runChatExtrasTurn1(env)
+
+	// The page's resync PATCH (the full history with the extras, as loaded) keeps them.
+	patchChatExtras(env, history)
+	checkTurn1Extras(t, "after PATCH resync", assistantAt(t, reloadChatExtrasHistory(env), 1))
+
+	// Turn 2: the page sends the wire history (role/content only); a crafted client
+	// echoing the extras gets the same prompt. The stored extras survive the
+	// job-start save and the new answer is appended.
+	runChatExtrasTurn2(env)
+
+	// Oversize extras written by a client are truncated, never rejected.
+	checkChatExtrasOversizeTruncation(env)
+
+	// A message that is not from an assistant cannot carry extras; malformed shapes are 400.
+	checkChatExtrasMalformedRejected(env)
 }
 
 func mustJSON(v any) string {

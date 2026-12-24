@@ -148,27 +148,36 @@ func TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns(t *test
 	}
 }
 
+// assertChatModelSettingsColumnsForDriver covers one driver's chat_endpoint
+// and chat_models CREATE TABLE statements both carrying every chat-model
+// settings column (extracted so the table-driven loop around it stays
+// within the cognitive-complexity limit).
+func assertChatModelSettingsColumnsForDriver(t *testing.T, driver string) {
+	t.Helper()
+	var endpoint, models string
+	for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {
+		switch {
+		case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_endpoint"):
+			endpoint = stmt
+		case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_models"):
+			models = stmt
+		}
+	}
+	for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+		if !strings.Contains(endpoint, c) {
+			t.Errorf("%s: chat_endpoint lacks %s", driver, c)
+		}
+	}
+	for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+		if !strings.Contains(models, c) {
+			t.Errorf("%s: chat_models lacks %s", driver, c)
+		}
+	}
+}
+
 func TestAllDialects_CreateSchemaSQLIncludesChatModelSettingsColumns(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
-		var endpoint, models string
-		for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {
-			switch {
-			case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_endpoint"):
-				endpoint = stmt
-			case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_models"):
-				models = stmt
-			}
-		}
-		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
-			if !strings.Contains(endpoint, c) {
-				t.Errorf("%s: chat_endpoint lacks %s", driver, c)
-			}
-		}
-		for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
-			if !strings.Contains(models, c) {
-				t.Errorf("%s: chat_models lacks %s", driver, c)
-			}
-		}
+		assertChatModelSettingsColumnsForDriver(t, driver)
 	}
 }
 
@@ -253,24 +262,33 @@ func TestDialects_RowLockSuffix(t *testing.T) {
 	}
 }
 
+// assertDocumentsCarryTokenizerColumnsForDriver covers one driver's upsert
+// and CREATE TABLE statements for documents both carrying the tokenizer
+// columns (extracted for the same reason as
+// assertChatModelSettingsColumnsForDriver above).
+func assertDocumentsCarryTokenizerColumnsForDriver(t *testing.T, driver string) {
+	t.Helper()
+	d := sqlrepo.NewDialect(driver)
+	upsert := d.UpsertDocumentSQL()
+	for _, col := range []string{"tokenizer_version", "index_vocabulary"} {
+		if !strings.Contains(upsert, col) {
+			t.Errorf("%s upsert lacks %s", driver, col)
+		}
+	}
+	var create string
+	for _, stmt := range d.CreateSchemaSQL() {
+		if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS documents (") {
+			create = stmt
+		}
+	}
+	if !strings.Contains(create, "tokenizer_version") || !strings.Contains(create, "index_vocabulary") {
+		t.Errorf("%s documents table lacks the tokenizer columns: %s", driver, create)
+	}
+}
+
 func TestDialects_DocumentsCarryTokenizerColumns(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
-		d := sqlrepo.NewDialect(driver)
-		upsert := d.UpsertDocumentSQL()
-		for _, col := range []string{"tokenizer_version", "index_vocabulary"} {
-			if !strings.Contains(upsert, col) {
-				t.Errorf("%s upsert lacks %s", driver, col)
-			}
-		}
-		var create string
-		for _, stmt := range d.CreateSchemaSQL() {
-			if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS documents (") {
-				create = stmt
-			}
-		}
-		if !strings.Contains(create, "tokenizer_version") || !strings.Contains(create, "index_vocabulary") {
-			t.Errorf("%s documents table lacks the tokenizer columns: %s", driver, create)
-		}
+		assertDocumentsCarryTokenizerColumnsForDriver(t, driver)
 	}
 	for _, stmt := range sqlrepo.NewDialect("mysql").CreateSchemaSQL() {
 		if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS postings") && !strings.Contains(stmt, "utf8mb4_bin") {

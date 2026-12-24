@@ -210,7 +210,7 @@ done
 
 ## 16. (Optional) Configure the built-in MCP tool servers
 
-The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files,vision,audio,agent,index}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
+The `.deb` already installs `/usr/bin/searchengine-mcp-{web,datetime,sandbox,files,vision,audio,agent,index}` -- nothing to copy or chmod. None is a systemd service: search-server/admin-server spawn one on demand as a stdio subprocess whenever an MCP server row on [MCP servers](mcp-servers.md) points at it. `mcp-sandbox` additionally needs the `searchengine` user in the host's `docker` group (`usermod -aG docker searchengine`, then restart the services) -- a deliberate privilege elevation the package never grants automatically. If `docker` was already usable by root at install time, postinst also best-effort pre-pulls its two sandbox images (`python:3-slim`, `golang:1-alpine`) in the background, so the very first real `run_python`/`run_go` call doesn't pay a cold image pull inline -- harmless if docker wasn't available yet (the sandbox still pulls lazily on its own first use otherwise). See [MCP servers](mcp-servers.md) for what each built-in server does and how to add a row for it.
 
 ## 17. (Optional) Configure an embedding and chat inference backend
 

@@ -263,30 +263,46 @@ func TestFuzzyEligible(t *testing.T) {
 	}
 }
 
+// assertTokenInvariants checks the per-token properties every emitted token
+// must hold (non-empty, valid UTF-8, within the rune cap, no separator runes,
+// and a fixed point under re-tokenization). Extracted from tokenizeInvariants
+// to keep that function's cognitive complexity under the Sonar S3776 limit.
+func assertTokenInvariants(t *testing.T, tok, s string) {
+	t.Helper()
+	if tok == "" || !utf8.ValidString(tok) {
+		t.Fatalf("bad token %q from %q", tok, s)
+	}
+	if utf8.RuneCountInString(tok) > domain.MaxTokenRunes {
+		t.Fatalf("token %q over MaxTokenRunes (input %q)", tok, s)
+	}
+	for _, r := range tok {
+		if unicode.IsSpace(r) || unicode.IsPunct(r) {
+			t.Fatalf("token %q contains separator %q (input %q)", tok, r, s)
+		}
+	}
+	if again := domain.Tokenize(tok); len(again) != 1 || again[0] != tok {
+		t.Fatalf("token %q is not a fixed point: %q (input %q)", tok, again, s)
+	}
+}
+
+// assertJoinRoundTrip checks that re-tokenizing the joined tokens reproduces
+// them: the property that keeps a query copied out of an index term
+// searchable. Extracted from tokenizeInvariants for the same reason as
+// assertTokenInvariants above.
+func assertJoinRoundTrip(t *testing.T, toks []string, s string) {
+	t.Helper()
+	if again := domain.Tokenize(strings.Join(toks, " ")); !reflect.DeepEqual(again, toks) && (len(again) != 0 || len(toks) != 0) {
+		t.Fatalf("join round trip changed tokens: %q -> %q (input %q)", toks, again, s)
+	}
+}
+
 func tokenizeInvariants(t *testing.T, s string) {
 	t.Helper()
 	toks := domain.Tokenize(s)
 	for _, tok := range toks {
-		if tok == "" || !utf8.ValidString(tok) {
-			t.Fatalf("bad token %q from %q", tok, s)
-		}
-		if utf8.RuneCountInString(tok) > domain.MaxTokenRunes {
-			t.Fatalf("token %q over MaxTokenRunes (input %q)", tok, s)
-		}
-		for _, r := range tok {
-			if unicode.IsSpace(r) || unicode.IsPunct(r) {
-				t.Fatalf("token %q contains separator %q (input %q)", tok, r, s)
-			}
-		}
-		if again := domain.Tokenize(tok); len(again) != 1 || again[0] != tok {
-			t.Fatalf("token %q is not a fixed point: %q (input %q)", tok, again, s)
-		}
+		assertTokenInvariants(t, tok, s)
 	}
-	// Re-tokenizing the joined tokens must reproduce them: the property
-	// that keeps a query copied out of an index term searchable.
-	if again := domain.Tokenize(strings.Join(toks, " ")); !reflect.DeepEqual(again, toks) && (len(again) != 0 || len(toks) != 0) {
-		t.Fatalf("join round trip changed tokens: %q -> %q (input %q)", toks, again, s)
-	}
+	assertJoinRoundTrip(t, toks, s)
 }
 
 func FuzzTokenize(f *testing.F) {

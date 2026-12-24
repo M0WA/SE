@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"searchengine/internal/adapters/sqlrepo"
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
@@ -378,6 +379,89 @@ func TestSetChatHistory_ReplacesOnlyHistory(t *testing.T) {
 	}
 }
 
+// assertStaleAppendExpectationsAreSkipped covers every kind of stale
+// expectation (different last message, different length, empty) being
+// skipped without error and without touching the stored history.
+func assertStaleAppendExpectationsAreSkipped(t *testing.T, ctx context.Context, repo *sqlrepo.Repository, chatID string, hist []domain.ChatMessage, answer domain.ChatMessage, usage domain.ChatTokenUsage) {
+	t.Helper()
+	for name, expected := range map[string][]domain.ChatMessage{
+		"different last content": {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "user", Content: "other"}},
+		"different last role":    {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "assistant", Content: "q2"}},
+		"shorter":                hist[:2],
+		"longer":                 append(append([]domain.ChatMessage(nil), hist...), answer),
+		"empty":                  nil,
+	} {
+		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", chatID, expected, answer, usage)
+		if err != nil || applied {
+			t.Errorf("%s: applied=%v err=%v, want skipped without error", name, applied, err)
+		}
+	}
+	if got, _ := repo.GetChat(ctx, "alice", chatID); len(got.History) != 3 {
+		t.Fatalf("skipped appends must not modify the history: %+v", got.History)
+	}
+}
+
+// assertAppendUpdatesHistoryUsageAndIsIdempotent covers a matching
+// expectation applying once (history/LastTokenUsage updated, ListChats and
+// SetChatHistory consistent with it) and a second apply against the same
+// now-stale expectation being skipped.
+func assertAppendUpdatesHistoryUsageAndIsIdempotent(t *testing.T, ctx context.Context, repo *sqlrepo.Repository, chatID string, hist []domain.ChatMessage, answer domain.ChatMessage, usage domain.ChatTokenUsage) domain.PersistedChat {
+	t.Helper()
+	applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", chatID, hist, answer, usage)
+	if err != nil || !applied {
+		t.Fatalf("applied=%v err=%v", applied, err)
+	}
+	got, _ := repo.GetChat(ctx, "alice", chatID)
+	if len(got.History) != 4 || got.History[3].Role != "assistant" || got.History[3].Content != "a2" {
+		t.Errorf("history: %+v", got.History)
+	}
+	if got.LastTokenUsage == nil || *got.LastTokenUsage != usage {
+		t.Errorf("LastTokenUsage = %+v, want %+v", got.LastTokenUsage, usage)
+	}
+	// Listing the chat must surface the same LastTokenUsage as GetChat.
+	if list, err := repo.ListChats(ctx, "alice"); err != nil || len(list) != 1 || list[0].LastTokenUsage == nil || *list[0].LastTokenUsage != usage {
+		t.Errorf("ListChats LastTokenUsage = %+v, err=%v, want %+v", list, err, usage)
+	}
+	// SetChatHistory must leave LastTokenUsage untouched -- only
+	// AppendChatMessageIfHistoryUnchanged writes it.
+	if err := repo.SetChatHistory(ctx, "alice", chatID, got.History); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := repo.GetChat(ctx, "alice", chatID); after.LastTokenUsage == nil || *after.LastTokenUsage != usage {
+		t.Errorf("SetChatHistory must not clear LastTokenUsage, got %+v", after.LastTokenUsage)
+	}
+	// Applying the same expectation again is now stale (idempotent, no duplicate).
+	if applied, _ := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", chatID, hist, answer, usage); applied {
+		t.Error("a second append against the old expectation must be skipped")
+	}
+	return got
+}
+
+// assertAppendRejectsWrongOwnerAndMissingChat covers both not-found paths:
+// a different owner, and a chat id that doesn't exist at all.
+func assertAppendRejectsWrongOwnerAndMissingChat(t *testing.T, ctx context.Context, repo *sqlrepo.Repository, chatID string, hist []domain.ChatMessage, answer domain.ChatMessage, usage domain.ChatTokenUsage) {
+	t.Helper()
+	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "bob", chatID, hist, answer, usage); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("wrong owner: %v", err)
+	}
+	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", "missing", hist, answer, usage); !errors.Is(err, ports.ErrChatNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+}
+
+// assertUpdateChatResetsLastTokenUsage covers UpdateChat always clearing
+// LastTokenUsage -- a full replace of the editable fields never carries a
+// fresh server-computed usage.
+func assertUpdateChatResetsLastTokenUsage(t *testing.T, ctx context.Context, repo *sqlrepo.Repository, chatID string, history []domain.ChatMessage) {
+	t.Helper()
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: chatID, OwnerUserID: "alice", Title: "t2", History: history}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := repo.GetChat(ctx, "alice", chatID); after.LastTokenUsage != nil {
+		t.Errorf("UpdateChat must reset LastTokenUsage to nil, got %+v", after.LastTokenUsage)
+	}
+}
+
 func TestAppendChatMessageIfHistoryUnchanged(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
@@ -394,66 +478,10 @@ func TestAppendChatMessageIfHistoryUnchanged(t *testing.T) {
 	answer := domain.ChatMessage{Role: "assistant", Content: "a2"}
 	usage := domain.ChatTokenUsage{GlobalPromptTokens: 1, UserPromptTokens: 2, AgentPromptTokens: 3, ToolPromptTokens: 4, ToolDefinitionTokens: 5, HistoryTokens: 6, MaxContextTokens: 7}
 
-	// A stale expectation (different last message, different length, empty) is skipped.
-	for name, expected := range map[string][]domain.ChatMessage{
-		"different last content": {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "user", Content: "other"}},
-		"different last role":    {{Role: "user", Content: "q1"}, {Role: "assistant", Content: "a1"}, {Role: "assistant", Content: "q2"}},
-		"shorter":                hist[:2],
-		"longer":                 append(append([]domain.ChatMessage(nil), hist...), answer),
-		"empty":                  nil,
-	} {
-		applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, expected, answer, usage)
-		if err != nil || applied {
-			t.Errorf("%s: applied=%v err=%v, want skipped without error", name, applied, err)
-		}
-	}
-	if got, _ := repo.GetChat(ctx, "alice", c.ID); len(got.History) != 3 {
-		t.Fatalf("skipped appends must not modify the history: %+v", got.History)
-	}
-
-	applied, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, hist, answer, usage)
-	if err != nil || !applied {
-		t.Fatalf("applied=%v err=%v", applied, err)
-	}
-	got, _ := repo.GetChat(ctx, "alice", c.ID)
-	if len(got.History) != 4 || got.History[3].Role != "assistant" || got.History[3].Content != "a2" {
-		t.Errorf("history: %+v", got.History)
-	}
-	if got.LastTokenUsage == nil || *got.LastTokenUsage != usage {
-		t.Errorf("LastTokenUsage = %+v, want %+v", got.LastTokenUsage, usage)
-	}
-	// Listing the chat must surface the same LastTokenUsage as GetChat.
-	if list, err := repo.ListChats(ctx, "alice"); err != nil || len(list) != 1 || list[0].LastTokenUsage == nil || *list[0].LastTokenUsage != usage {
-		t.Errorf("ListChats LastTokenUsage = %+v, err=%v, want %+v", list, err, usage)
-	}
-	// SetChatHistory must leave LastTokenUsage untouched -- only
-	// AppendChatMessageIfHistoryUnchanged writes it.
-	if err := repo.SetChatHistory(ctx, "alice", c.ID, got.History); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := repo.GetChat(ctx, "alice", c.ID); after.LastTokenUsage == nil || *after.LastTokenUsage != usage {
-		t.Errorf("SetChatHistory must not clear LastTokenUsage, got %+v", after.LastTokenUsage)
-	}
-	// Applying the same expectation again is now stale (idempotent, no duplicate).
-	if applied, _ := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", c.ID, hist, answer, usage); applied {
-		t.Error("a second append against the old expectation must be skipped")
-	}
-
-	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "bob", c.ID, hist, answer, usage); !errors.Is(err, ports.ErrChatNotFound) {
-		t.Errorf("wrong owner: %v", err)
-	}
-	if _, err := repo.AppendChatMessageIfHistoryUnchanged(ctx, "alice", "missing", hist, answer, usage); !errors.Is(err, ports.ErrChatNotFound) {
-		t.Errorf("missing: %v", err)
-	}
-
-	// UpdateChat resets LastTokenUsage to nil -- a full replace of the
-	// editable fields never carries a fresh server-computed usage.
-	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "t2", History: got.History}); err != nil {
-		t.Fatal(err)
-	}
-	if after, _ := repo.GetChat(ctx, "alice", c.ID); after.LastTokenUsage != nil {
-		t.Errorf("UpdateChat must reset LastTokenUsage to nil, got %+v", after.LastTokenUsage)
-	}
+	assertStaleAppendExpectationsAreSkipped(t, ctx, repo, c.ID, hist, answer, usage)
+	got := assertAppendUpdatesHistoryUsageAndIsIdempotent(t, ctx, repo, c.ID, hist, answer, usage)
+	assertAppendRejectsWrongOwnerAndMissingChat(t, ctx, repo, c.ID, hist, answer, usage)
+	assertUpdateChatResetsLastTokenUsage(t, ctx, repo, c.ID, got.History)
 }
 
 func TestChatModels_ThinkingFlagsPersist(t *testing.T) {

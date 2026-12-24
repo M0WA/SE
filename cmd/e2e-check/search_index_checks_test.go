@@ -47,113 +47,142 @@ func (f *fakeSearchIndex) status() map[string]any {
 	return m
 }
 
-func (f *fakeSearchIndex) handler() http.Handler {
-	mux := http.NewServeMux()
-	guard := func(h http.HandlerFunc) http.HandlerFunc {
-		return func(w http.ResponseWriter, r *http.Request) {
-			if _, err := r.Cookie("s"); err != nil {
-				http.Error(w, "no session", http.StatusUnauthorized)
-				return
+// guard wraps h so it 401s without a session cookie and 403s for a
+// non-admin role, matching the real admin API's auth rules.
+func (f *fakeSearchIndex) guard(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, err := r.Cookie("s"); err != nil {
+			http.Error(w, "no session", http.StatusUnauthorized)
+			return
+		}
+		if f.role != "admin" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}
+}
+
+// handleStatus answers the search-index status GET, advancing an
+// in-progress rebuild by one poll each time it's read.
+func (f *fakeSearchIndex) handleStatus(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(f.status())
+	if f.inProgress > 0 {
+		f.inProgress--
+	}
+}
+
+// handleBuild starts a simulated rebuild, or rejects one already running.
+func (f *fakeSearchIndex) handleBuild(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.startCode != 0 {
+		http.Error(w, "x", f.startCode)
+		return
+	}
+	if f.inProgress > 0 {
+		http.Error(w, "already in progress", http.StatusConflict)
+		return
+	}
+	f.inProgress = 3
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte(`{"started":true}`))
+}
+
+// handleCancel cancels a running rebuild, or answers the idle-cancel status
+// override (409 by default) when none is running.
+func (f *fakeSearchIndex) handleCancel(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels++
+	if f.inProgress == 0 {
+		code := http.StatusConflict
+		if f.idleCancel != 0 {
+			code = f.idleCancel
+		}
+		http.Error(w, "not running", code)
+		return
+	}
+	f.inProgress = 0
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte(`{"cancel_requested":true}`))
+}
+
+// handleDocumentUpload stores an uploaded document's body keyed by a
+// generated job id, the same shape the real document-jobs endpoint returns.
+func (f *fakeSearchIndex) handleDocumentUpload(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	file, _, _ := r.FormFile("file")
+	body, _ := io.ReadAll(file)
+	id := fmt.Sprintf("job%d", len(f.docs)+1)
+	f.docs[id] = string(body)
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "status": "queued"})
+}
+
+func (f *fakeSearchIndex) handleDocumentJobStatus(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := r.PathValue("id")
+	if _, ok := f.docs[id]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "status": "done", "doc_id": "doc-" + id})
+}
+
+func (f *fakeSearchIndex) handleDocumentJobDelete(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleted++
+}
+
+func (f *fakeSearchIndex) handleDocument(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := strings.TrimPrefix(r.PathValue("id"), "doc-")
+	_ = json.NewEncoder(w).Encode(map[string]string{"url": "upload://" + id, "text": f.docs[id]})
+}
+
+// handleSearch answers /search: a bad query reports the same "no searchable
+// terms" 400 the real server does, otherwise every upload whose text
+// contains the query (case-insensitively) is "found".
+func (f *fakeSearchIndex) handleSearch(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	q := r.URL.Query().Get("q")
+	if q == "a" {
+		http.Error(w, "query has no searchable terms: use words of at least 2 characters", http.StatusBadRequest)
+		return
+	}
+	results := []map[string]any{}
+	if f.searchHit {
+		for id, text := range f.docs {
+			// The fake "indexes" every upload under every query that is a substring of its text.
+			if strings.Contains(strings.ToLower(text), strings.ToLower(q)) {
+				results = append(results, map[string]any{"url": "upload://" + id, "bm25_score": f.bm25})
 			}
-			if f.role != "admin" {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			h(w, r)
 		}
 	}
-	mux.HandleFunc("GET "+pathAdminSearchIndex, guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(f.status())
-		if f.inProgress > 0 {
-			f.inProgress--
-		}
-	}))
-	mux.HandleFunc("POST "+pathAdminSearchIndexBuild, guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.startCode != 0 {
-			http.Error(w, "x", f.startCode)
-			return
-		}
-		if f.inProgress > 0 {
-			http.Error(w, "already in progress", http.StatusConflict)
-			return
-		}
-		f.inProgress = 3
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"started":true}`))
-	}))
-	mux.HandleFunc("POST "+pathAdminSearchIndexCancel, guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.cancels++
-		if f.inProgress == 0 {
-			code := http.StatusConflict
-			if f.idleCancel != 0 {
-				code = f.idleCancel
-			}
-			http.Error(w, "not running", code)
-			return
-		}
-		f.inProgress = 0
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"cancel_requested":true}`))
-	}))
-	mux.HandleFunc("POST /admin/api/document-jobs", guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if err := r.ParseMultipartForm(1 << 20); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		file, _, _ := r.FormFile("file")
-		body, _ := io.ReadAll(file)
-		id := fmt.Sprintf("job%d", len(f.docs)+1)
-		f.docs[id] = string(body)
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "status": "queued"})
-	}))
-	mux.HandleFunc("GET "+pathAdminDocumentJobs+"{id}", guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		id := r.PathValue("id")
-		if _, ok := f.docs[id]; !ok {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"id": id, "status": "done", "doc_id": "doc-" + id})
-	}))
-	mux.HandleFunc("DELETE "+pathAdminDocumentJobs+"{id}", guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		f.deleted++
-	}))
-	mux.HandleFunc("GET /admin/api/documents/{id}", guard(func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		id := strings.TrimPrefix(r.PathValue("id"), "doc-")
-		_ = json.NewEncoder(w).Encode(map[string]string{"url": "upload://" + id, "text": f.docs[id]})
-	}))
-	mux.HandleFunc("GET /search", func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		q := r.URL.Query().Get("q")
-		if q == "a" {
-			http.Error(w, "query has no searchable terms: use words of at least 2 characters", http.StatusBadRequest)
-			return
-		}
-		results := []map[string]any{}
-		if f.searchHit {
-			for id, text := range f.docs {
-				// The fake "indexes" every upload under every query that is a substring of its text.
-				if strings.Contains(strings.ToLower(text), strings.ToLower(q)) {
-					results = append(results, map[string]any{"url": "upload://" + id, "bm25_score": f.bm25})
-				}
-			}
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"query": q, "results": results})
-	})
+	_ = json.NewEncoder(w).Encode(map[string]any{"query": q, "results": results})
+}
+
+func (f *fakeSearchIndex) handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+pathAdminSearchIndex, f.guard(f.handleStatus))
+	mux.HandleFunc("POST "+pathAdminSearchIndexBuild, f.guard(f.handleBuild))
+	mux.HandleFunc("POST "+pathAdminSearchIndexCancel, f.guard(f.handleCancel))
+	mux.HandleFunc("POST /admin/api/document-jobs", f.guard(f.handleDocumentUpload))
+	mux.HandleFunc("GET "+pathAdminDocumentJobs+"{id}", f.guard(f.handleDocumentJobStatus))
+	mux.HandleFunc("DELETE "+pathAdminDocumentJobs+"{id}", f.guard(f.handleDocumentJobDelete))
+	mux.HandleFunc("GET /admin/api/documents/{id}", f.guard(f.handleDocument))
+	mux.HandleFunc("GET /search", f.handleSearch)
 	return mux
 }
 

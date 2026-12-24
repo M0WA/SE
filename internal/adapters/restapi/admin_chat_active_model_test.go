@@ -306,20 +306,29 @@ func TestAdminChatActiveModel_ReloadIsDetachedFromTheRequest(t *testing.T) {
 	}
 }
 
+// assertGPUControlRejectedLeavesNoRecord checks the 502 branch of a failed
+// active-model switch: the PUT itself, that no switch record was left
+// behind, and that the status endpoint reports the error without appearing
+// in progress. Extracted out of TestAdminChatActiveModel_PutFailureStatusCodes
+// to keep that test's own cognitive complexity down.
+func assertGPUControlRejectedLeavesNoRecord(t *testing.T, f *activeModelFixture) {
+	t.Helper()
+	f.ctl.setErr = errors.New("boom")
+	rec := f.do(http.MethodPut, map[string]string{"model_id": "fast"})
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.store.get(); rec.ModelID != "" || rec.LastError == "" || !rec.SwitchingSince.IsZero() {
+		t.Errorf("record %+v", rec)
+	}
+	if st := decodeActive(t, f.do(http.MethodGet, nil)); st.LastError == "" || st.InProgress {
+		t.Errorf("status %+v", st)
+	}
+}
+
 func TestAdminChatActiveModel_PutFailureStatusCodes(t *testing.T) {
 	t.Run("502 gpu-control rejected", func(t *testing.T) {
-		f := newActiveModelFixture(t)
-		f.ctl.setErr = errors.New("boom")
-		rec := f.do(http.MethodPut, map[string]string{"model_id": "fast"})
-		if rec.Code != http.StatusBadGateway {
-			t.Fatalf("got %d %s", rec.Code, rec.Body.String())
-		}
-		if rec := f.store.get(); rec.ModelID != "" || rec.LastError == "" || !rec.SwitchingSince.IsZero() {
-			t.Errorf("record %+v", rec)
-		}
-		if st := decodeActive(t, f.do(http.MethodGet, nil)); st.LastError == "" || st.InProgress {
-			t.Errorf("status %+v", st)
-		}
+		assertGPUControlRejectedLeavesNoRecord(t, newActiveModelFixture(t))
 	})
 	t.Run("409 gpu-control busy", func(t *testing.T) {
 		f := newActiveModelFixture(t)
@@ -359,19 +368,59 @@ func TestAdminChatActiveModel_ErrorBodiesArePlainText(t *testing.T) {
 	}
 }
 
+// newActiveRowGuardFixture wires an activeModelFixture with two chat-model
+// rows ("fast", "other") and active set to the given model ID, for
+// TestAdminChatModels_ActiveRowGuard's subtests.
+func newActiveRowGuardFixture(t *testing.T, active string) *activeModelFixture {
+	t.Helper()
+	f := newActiveModelFixture(t)
+	f.models.models = []domain.ChatModel{
+		{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true},
+		{ID: "other", Name: "Other", Model: "other-up", Enabled: true},
+	}
+	f.store.rec = domain.ActiveChatModel{ModelID: active}
+	return f
+}
+
+// patchActiveRowGuardModel sends the PATCH used by
+// TestAdminChatModels_ActiveRowGuard's subtests against the given chat-model
+// row.
+func patchActiveRowGuardModel(f *activeModelFixture, id string, body map[string]interface{}) *httptest.ResponseRecorder {
+	return adminChatModelsDo(f.h, f.cookie, http.MethodPatch, chatModelsPath+"/"+id, body)
+}
+
+// assertNonActiveRowDeletableAndActivePatchable checks that deleting a
+// non-active row succeeds and that a no-op patch of the active row still
+// succeeds. Extracted out of TestAdminChatModels_ActiveRowGuard to keep that
+// test's own cognitive complexity down.
+func assertNonActiveRowDeletableAndActivePatchable(t *testing.T, f *activeModelFixture) {
+	t.Helper()
+	if rec := adminChatModelsDo(f.h, f.cookie, http.MethodDelete, chatModelsPath+"/other", nil); rec.Code != http.StatusNoContent {
+		t.Errorf("got %d", rec.Code)
+	}
+	if rec := patchActiveRowGuardModel(f, "fast", map[string]interface{}{"name": "Fast", "model": "fast-up", "enabled": true}); rec.Code != http.StatusOK {
+		t.Errorf("no-change patch of the active row: got %d", rec.Code)
+	}
+}
+
+// assertStoreFailureIs500 checks that a store read failure surfaces as 500
+// for both the delete and patch active-row guards. Extracted out of
+// TestAdminChatModels_ActiveRowGuard to keep that test's own cognitive
+// complexity down.
+func assertStoreFailureIs500(t *testing.T, f *activeModelFixture) {
+	t.Helper()
+	f.store.getErr = errors.New("db down")
+	if rec := adminChatModelsDo(f.h, f.cookie, http.MethodDelete, chatModelsPath+"/fast", nil); rec.Code != http.StatusInternalServerError {
+		t.Errorf("delete: got %d", rec.Code)
+	}
+	if rec := patchActiveRowGuardModel(f, "fast", map[string]interface{}{"name": "x", "model": "fast-up"}); rec.Code != http.StatusInternalServerError {
+		t.Errorf("patch: got %d", rec.Code)
+	}
+}
+
 func TestAdminChatModels_ActiveRowGuard(t *testing.T) {
-	newFixture := func(t *testing.T, active string) *activeModelFixture {
-		f := newActiveModelFixture(t)
-		f.models.models = []domain.ChatModel{
-			{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true},
-			{ID: "other", Name: "Other", Model: "other-up", Enabled: true},
-		}
-		f.store.rec = domain.ActiveChatModel{ModelID: active}
-		return f
-	}
-	patch := func(f *activeModelFixture, id string, body map[string]interface{}) *httptest.ResponseRecorder {
-		return adminChatModelsDo(f.h, f.cookie, http.MethodPatch, chatModelsPath+"/"+id, body)
-	}
+	newFixture := newActiveRowGuardFixture
+	patch := patchActiveRowGuardModel
 	t.Run("delete active", func(t *testing.T) {
 		f := newFixture(t, "fast")
 		rec := adminChatModelsDo(f.h, f.cookie, http.MethodDelete, chatModelsPath+"/fast", nil)
@@ -397,13 +446,7 @@ func TestAdminChatModels_ActiveRowGuard(t *testing.T) {
 		}
 	})
 	t.Run("non-active row unaffected", func(t *testing.T) {
-		f := newFixture(t, "fast")
-		if rec := adminChatModelsDo(f.h, f.cookie, http.MethodDelete, chatModelsPath+"/other", nil); rec.Code != http.StatusNoContent {
-			t.Errorf("got %d", rec.Code)
-		}
-		if rec := patch(f, "fast", map[string]interface{}{"name": "Fast", "model": "fast-up", "enabled": true}); rec.Code != http.StatusOK {
-			t.Errorf("no-change patch of the active row: got %d", rec.Code)
-		}
+		assertNonActiveRowDeletableAndActivePatchable(t, newFixture(t, "fast"))
 	})
 	t.Run("disable active", func(t *testing.T) {
 		f := newFixture(t, "fast")
@@ -425,14 +468,7 @@ func TestAdminChatModels_ActiveRowGuard(t *testing.T) {
 		}
 	})
 	t.Run("store error is 500", func(t *testing.T) {
-		f := newFixture(t, "fast")
-		f.store.getErr = errors.New("db down")
-		if rec := adminChatModelsDo(f.h, f.cookie, http.MethodDelete, chatModelsPath+"/fast", nil); rec.Code != http.StatusInternalServerError {
-			t.Errorf("delete: got %d", rec.Code)
-		}
-		if rec := patch(f, "fast", map[string]interface{}{"name": "x", "model": "fast-up"}); rec.Code != http.StatusInternalServerError {
-			t.Errorf("patch: got %d", rec.Code)
-		}
+		assertStoreFailureIs500(t, newFixture(t, "fast"))
 	})
 	t.Run("no service wired means no guard", func(t *testing.T) {
 		store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "a", Name: "A", Model: "ma", Enabled: true}}}

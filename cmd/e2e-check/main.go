@@ -4317,13 +4317,9 @@ func (c *client) checkAdminChatModelCRUD() error {
 		Temperature: pf(0), TopP: pf(0.9), TopK: pi(0), MaxOutputTokens: pi(256),
 		ThinkingSupported: true,
 	}
-	body := want.requestBody()
-	var created adminChatModel
-	if _, err := c.postJSON(pathAdminChatModels, body, &created); err != nil {
+	created, err := c.createAndVerifyChatModel(want)
+	if err != nil {
 		return err
-	}
-	if created.ID == "" {
-		return fmt.Errorf("expected a minted id, got %+v", created)
 	}
 	deleted := false
 	defer func() {
@@ -4331,52 +4327,12 @@ func (c *client) checkAdminChatModelCRUD() error {
 			_, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID)
 		}
 	}()
-	if !sameChatModelSettings(want, created) {
-		return fmt.Errorf("POST response lost per-model settings: want %+v, got %+v", want, created)
-	}
 
-	var all []adminChatModel
-	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+	if err := c.checkDuplicateChatModelUpstreamRejected(want); err != nil {
 		return err
 	}
-	if !containsChatModel(all, created.ID) {
-		return fmt.Errorf("created model %q not in the admin list", created.ID)
-	}
-	for _, m := range all {
-		if m.ID == created.ID && !sameChatModelSettings(want, m) {
-			return fmt.Errorf("admin list does not show the stored per-model settings: want %+v, got %+v", want, m)
-		}
-	}
-
-	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
-	if err != nil {
+	if err := c.patchAndVerifyChatModel(created.ID, want); err != nil {
 		return err
-	}
-	if status != http.StatusBadRequest {
-		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
-	}
-
-	// Full-replace PATCH: only temperature 0 and top_k 0 stay set (explicit
-	// zeros), top_p and max_output_tokens go back to null, the addition is
-	// cleared, and the budget/timeout change.
-	patched := want
-	patched.MaxContextTokens, patched.CompletionTimeoutSeconds, patched.SystemPromptAddition = 8192, 0, ""
-	patched.TopP, patched.MaxOutputTokens = nil, nil
-	var after adminChatModel
-	if _, err := c.patchJSON(pathAdminChatModels+"/"+created.ID, patched.requestBody(), &after); err != nil {
-		return err
-	}
-	if !sameChatModelSettings(patched, after) {
-		return fmt.Errorf("PATCH response: want %+v, got %+v", patched, after)
-	}
-	all = nil
-	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
-		return err
-	}
-	for _, m := range all {
-		if m.ID == created.ID && !sameChatModelSettings(patched, m) {
-			return fmt.Errorf("after PATCH the list shows %+v, want %+v (null sampling must stay null, 0 must stay 0)", m, patched)
-		}
 	}
 
 	if _, err := c.deleteRequest(pathAdminChatModels + "/" + created.ID); err != nil {
@@ -4385,6 +4341,80 @@ func (c *client) checkAdminChatModelCRUD() error {
 	deleted = true
 	if st, _ := c.deleteRequest(pathAdminChatModels + "/" + created.ID); st != http.StatusNotFound {
 		return fmt.Errorf("expected 404 on a second delete, got %d", st)
+	}
+	return nil
+}
+
+// createAndVerifyChatModel POSTs want as a new admin chat model row and
+// proves both the POST response and the subsequent admin list carry its
+// per-model settings back unchanged. Extracted from checkAdminChatModelCRUD
+// to keep its cognitive complexity down.
+func (c *client) createAndVerifyChatModel(want adminChatModel) (adminChatModel, error) {
+	var created adminChatModel
+	if _, err := c.postJSON(pathAdminChatModels, want.requestBody(), &created); err != nil {
+		return adminChatModel{}, err
+	}
+	if created.ID == "" {
+		return adminChatModel{}, fmt.Errorf("expected a minted id, got %+v", created)
+	}
+	if !sameChatModelSettings(want, created) {
+		return adminChatModel{}, fmt.Errorf("POST response lost per-model settings: want %+v, got %+v", want, created)
+	}
+
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return adminChatModel{}, err
+	}
+	if !containsChatModel(all, created.ID) {
+		return adminChatModel{}, fmt.Errorf("created model %q not in the admin list", created.ID)
+	}
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(want, m) {
+			return adminChatModel{}, fmt.Errorf("admin list does not show the stored per-model settings: want %+v, got %+v", want, m)
+		}
+	}
+	return created, nil
+}
+
+// checkDuplicateChatModelUpstreamRejected proves POSTing want's own upstream
+// model id again is rejected 400 (the upstream model column is unique).
+// Extracted from checkAdminChatModelCRUD to keep its cognitive complexity down.
+func (c *client) checkDuplicateChatModelUpstreamRejected(want adminChatModel) error {
+	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, want.requestBody())
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("expected 400 for a duplicate upstream model id, got %d: %s", status, truncate(raw, 200))
+	}
+	return nil
+}
+
+// patchAndVerifyChatModel full-replace PATCHes id with want's settings
+// changed (only temperature 0 and top_k 0 stay set as explicit zeros, top_p
+// and max_output_tokens go back to null, the addition is cleared, and the
+// budget/timeout change), and proves both the PATCH response and the
+// subsequent admin list carry that back unchanged. Extracted from
+// checkAdminChatModelCRUD to keep its cognitive complexity down.
+func (c *client) patchAndVerifyChatModel(id string, want adminChatModel) error {
+	patched := want
+	patched.MaxContextTokens, patched.CompletionTimeoutSeconds, patched.SystemPromptAddition = 8192, 0, ""
+	patched.TopP, patched.MaxOutputTokens = nil, nil
+	var after adminChatModel
+	if _, err := c.patchJSON(pathAdminChatModels+"/"+id, patched.requestBody(), &after); err != nil {
+		return err
+	}
+	if !sameChatModelSettings(patched, after) {
+		return fmt.Errorf("PATCH response: want %+v, got %+v", patched, after)
+	}
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
+		return err
+	}
+	for _, m := range all {
+		if m.ID == id && !sameChatModelSettings(patched, m) {
+			return fmt.Errorf("after PATCH the list shows %+v, want %+v (null sampling must stay null, 0 must stay 0)", m, patched)
+		}
 	}
 	return nil
 }
@@ -4415,12 +4445,26 @@ var chatSettingsInvalid = []struct {
 // changed -- a stray 2xx would be a failure AND leave a scratch row behind,
 // which the deferred cleanup removes.
 func (c *client) checkAdminChatModelSettingsValidation() error {
-	var created []adminChatModel
+	created, err := c.checkInvalidChatModelSettingsRejected()
 	defer func() {
 		for _, m := range created {
 			_, _ = c.deleteRequest(pathAdminChatModels + "/" + m.ID)
 		}
 	}()
+	if err != nil {
+		return err
+	}
+	return c.checkInvalidChatEndpointSettingsRejected()
+}
+
+// checkInvalidChatModelSettingsRejected proves every out-of-range per-model
+// setting, plus an over-long system_prompt_addition, is rejected 400 with
+// its message on POST /admin/api/chat-models. Returns any row the server
+// created anyway (which a stray 2xx would also be a failure for), so the
+// caller can clean it up. Extracted from checkAdminChatModelSettingsValidation
+// to keep its cognitive complexity down.
+func (c *client) checkInvalidChatModelSettingsRejected() ([]adminChatModel, error) {
+	var created []adminChatModel
 	for _, tc := range chatSettingsInvalid {
 		row := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-" + tc.field, Enabled: true, MaxContextTokens: 4096}
 		body := row.requestBody()
@@ -4430,7 +4474,7 @@ func (c *client) checkAdminChatModelSettingsValidation() error {
 		}
 		status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, body)
 		if err != nil {
-			return err
+			return created, err
 		}
 		if status < 400 {
 			var m adminChatModel
@@ -4439,18 +4483,26 @@ func (c *client) checkAdminChatModelSettingsValidation() error {
 			}
 		}
 		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
-			return fmt.Errorf("POST chat-models with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+			return created, fmt.Errorf("POST chat-models with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
 		}
 	}
 	long := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-addition", Enabled: true, MaxContextTokens: 4096, SystemPromptAddition: strings.Repeat("x", 20001)}
 	status, raw, err := c.doJSONRaw(http.MethodPost, pathAdminChatModels, long.requestBody())
 	if err != nil {
-		return err
+		return created, err
 	}
 	if status != http.StatusBadRequest || !strings.Contains(string(raw), "system_prompt_addition too long") {
-		return fmt.Errorf("expected 400 \"system_prompt_addition too long\" for a 20001-character addition, got %d: %s", status, truncate(raw, 200))
+		return created, fmt.Errorf("expected 400 \"system_prompt_addition too long\" for a 20001-character addition, got %d: %s", status, truncate(raw, 200))
 	}
+	return created, nil
+}
 
+// checkInvalidChatEndpointSettingsRejected proves the same out-of-range
+// settings are rejected 400 on PATCH /admin/api/chat-endpoint (the Default
+// entry's own values), each request rejected before saving, and that none of
+// them left the live endpoint changed. Extracted from
+// checkAdminChatModelSettingsValidation to keep its cognitive complexity down.
+func (c *client) checkInvalidChatEndpointSettingsRejected() error {
 	// The Default entry's own values: send the endpoint's current body with
 	// one value out of range (rejected before saving, so the live endpoint
 	// is never changed -- re-read below to prove it).

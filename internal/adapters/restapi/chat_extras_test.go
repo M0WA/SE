@@ -81,38 +81,38 @@ func pageShapedHistory() []map[string]any {
 	}
 }
 
-func TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch(t *testing.T) {
-	f := newAccountChatFixture(t)
-	code, created := f.create(t, map[string]any{"title": "c", "history": pageShapedHistory()})
-	if code != http.StatusCreated {
-		t.Fatalf("create: %d", code)
+// assertExtrasRoundTrip checks that a round-tripped history still carries the
+// expected thinking/tool-result extras on its one assistant message. Extracted
+// so it can be reused both as a standalone helper and from the resync checks.
+func assertExtrasRoundTrip(t *testing.T, label string, h []domain.ChatMessage) {
+	t.Helper()
+	if len(h) != 2 || h[0].HasExtras() {
+		t.Fatalf("%s: history = %+v", label, h)
 	}
-	assertExtras := func(label string, h []domain.ChatMessage) {
-		t.Helper()
-		if len(h) != 2 || h[0].HasExtras() {
-			t.Fatalf("%s: history = %+v", label, h)
-		}
-		a := h[1]
-		if len(a.Thinking) != 2 || a.Thinking[1] != (domain.ReasoningBlock{Round: 3, Text: "THINK-2"}) {
-			t.Errorf("%s: thinking = %+v", label, a.Thinking)
-		}
-		if len(a.ToolResults) != 1 || a.ToolResults[0] != (domain.ToolResultRecord{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT", Round: 1}) {
-			t.Errorf("%s: tool results = %+v", label, a.ToolResults)
-		}
+	a := h[1]
+	if len(a.Thinking) != 2 || a.Thinking[1] != (domain.ReasoningBlock{Round: 3, Text: "THINK-2"}) {
+		t.Errorf("%s: thinking = %+v", label, a.Thinking)
 	}
-	assertExtras("create response", created.History)
-	listed := f.list(t)
-	assertExtras("list", listed[0].History)
+	if len(a.ToolResults) != 1 || a.ToolResults[0] != (domain.ToolResultRecord{ToolName: "web_search", Arguments: `{"query":"x"}`, Output: "OUT", Round: 1}) {
+		t.Errorf("%s: tool results = %+v", label, a.ToolResults)
+	}
+}
 
-	// The page's resync PATCH sends the same shape back: nothing is lost.
-	rec := patchChat(t, f, created.ID, map[string]any{"title": "renamed", "agent_id": "", "history": pageShapedHistory()})
+// patchWithResyncShapeAndAssert sends the page's resync PATCH (same shape sent
+// back) and checks the response and stored history both still carry the
+// extras, plus the exact wire JSON field names. Extracted from
+// TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch to separate the
+// resync step from the old-style-PATCH step that follows it.
+func patchWithResyncShapeAndAssert(t *testing.T, f *accountChatFixture, id string) {
+	t.Helper()
+	rec := patchChat(t, f, id, map[string]any{"title": "renamed", "agent_id": "", "history": pageShapedHistory()})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("patch: %d %s", rec.Code, rec.Body.String())
 	}
 	var patched pinnedChatResp
 	_ = json.Unmarshal(rec.Body.Bytes(), &patched)
-	assertExtras("patch response", patched.History)
-	assertExtras("stored after patch", f.list(t)[0].History)
+	assertExtrasRoundTrip(t, "patch response", patched.History)
+	assertExtrasRoundTrip(t, "stored after patch", f.list(t)[0].History)
 
 	// The wire JSON names: thinking/round/text and tool_results/tool_name/arguments/output.
 	for _, needle := range []string{`"thinking":[{"round":1,"text":"THINK"}`, `"tool_results":[{"tool_name":"web_search","arguments":"{\"query\":\"x\"}","output":"OUT","round":1}]`} {
@@ -120,15 +120,34 @@ func TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch(t *testing.T) {
 			t.Errorf("response lacks %s: %s", needle, rec.Body.String())
 		}
 	}
+}
+
+func TestAccountChats_ExtrasRoundTripThroughCreateListAndPatch(t *testing.T) {
+	f := newAccountChatFixture(t)
+	code, created := f.create(t, map[string]any{"title": "c", "history": pageShapedHistory()})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d", code)
+	}
+	assertExtrasRoundTrip(t, "create response", created.History)
+	listed := f.list(t)
+	assertExtrasRoundTrip(t, "list", listed[0].History)
+
+	patchWithResyncShapeAndAssert(t, f, created.ID)
+
 	// A PATCH without the extras (an old page) is a full replace: they are gone.
-	rec = patchChat(t, f, created.ID, map[string]any{"title": "renamed", "history": []map[string]string{{"role": "user", "content": "q"}, {"role": "assistant", "content": "answer"}}})
+	rec := patchChat(t, f, created.ID, map[string]any{"title": "renamed", "history": []map[string]string{{"role": "user", "content": "q"}, {"role": "assistant", "content": "answer"}}})
 	if rec.Code != http.StatusOK || f.list(t)[0].History[1].HasExtras() {
 		t.Errorf("old-style PATCH: %d %+v", rec.Code, f.list(t)[0].History)
 	}
 }
 
-func TestAccountChats_OversizeExtrasAreTruncatedNotRejected(t *testing.T) {
-	f := newAccountChatFixture(t)
+// oversizeExtrasHistory builds a two-message history with a tool_results
+// array (60 entries, each with a 40000-byte output) big enough to exceed both
+// the per-message count and byte budgets, plus a thinking array (25 entries)
+// big enough to exceed the thinking cap. Extracted from
+// TestAccountChats_OversizeExtrasAreTruncatedNotRejected to separate building
+// the oversize fixture from asserting on the truncated result.
+func oversizeExtrasHistory() []map[string]any {
 	big := strings.Repeat("ö", 20000) // 40000 bytes
 	var tools []map[string]any
 	for i := 0; i < 60; i++ {
@@ -138,11 +157,37 @@ func TestAccountChats_OversizeExtrasAreTruncatedNotRejected(t *testing.T) {
 	for i := 1; i <= 25; i++ {
 		thinking = append(thinking, map[string]any{"round": i, "text": "t"})
 	}
-	history := []map[string]any{
+	return []map[string]any{
 		{"role": "assistant", "content": "answer", "tool_results": tools},
 		{"role": "assistant", "content": "thought a lot", "thinking": thinking},
 	}
-	code, created := f.create(t, map[string]any{"title": "c", "history": history})
+}
+
+// assertToolResultsBoundedByCountAndBytes checks that the tool_results cap (at
+// most 50 entries) and the per-message byte budget (256 KiB, so 50 x 16 KiB
+// outputs can't all survive) were both applied, and that every surviving
+// output was truncated with the expected marker. Extracted from
+// TestAccountChats_OversizeExtrasAreTruncatedNotRejected alongside
+// oversizeExtrasHistory for the same reason.
+func assertToolResultsBoundedByCountAndBytes(t *testing.T, results []domain.ToolResultRecord) {
+	t.Helper()
+	if len(results) == 0 || len(results) > 50 {
+		t.Fatalf("tool result cap: %d", len(results))
+	}
+	// 50 x 16 KiB output exceeds the 256 KiB per-message budget: the oldest results were dropped.
+	if len(results) >= 50 {
+		t.Errorf("byte budget not applied: %d results kept", len(results))
+	}
+	for _, r := range results {
+		if len(r.Output) > domain.MaxToolResultFieldBytes || !strings.Contains(r.Output, "... [truncated, 40000 bytes total]") {
+			t.Fatalf("output len %d: %.80q", len(r.Output), r.Output[len(r.Output)-60:])
+		}
+	}
+}
+
+func TestAccountChats_OversizeExtrasAreTruncatedNotRejected(t *testing.T) {
+	f := newAccountChatFixture(t)
+	code, created := f.create(t, map[string]any{"title": "c", "history": oversizeExtrasHistory()})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d", code)
 	}
@@ -153,18 +198,7 @@ func TestAccountChats_OversizeExtrasAreTruncatedNotRejected(t *testing.T) {
 	if th := created.History[1].Thinking; len(th) != 20 || th[0].Round != 6 {
 		t.Errorf("thinking cap: %+v", th)
 	}
-	if len(a.ToolResults) == 0 || len(a.ToolResults) > 50 {
-		t.Fatalf("tool result cap: %d", len(a.ToolResults))
-	}
-	// 50 x 16 KiB output exceeds the 256 KiB per-message budget: the oldest results were dropped.
-	if len(a.ToolResults) >= 50 {
-		t.Errorf("byte budget not applied: %d results kept", len(a.ToolResults))
-	}
-	for _, r := range a.ToolResults {
-		if len(r.Output) > domain.MaxToolResultFieldBytes || !strings.Contains(r.Output, "... [truncated, 40000 bytes total]") {
-			t.Fatalf("output len %d: %.80q", len(r.Output), r.Output[len(r.Output)-60:])
-		}
-	}
+	assertToolResultsBoundedByCountAndBytes(t, a.ToolResults)
 	// The stored copy equals the response (the store was handed the bounded history).
 	stored := f.list(t)[0].History[0]
 	if len(stored.ToolResults) != len(a.ToolResults) {
@@ -348,7 +382,7 @@ func TestHandleChat_RejectsMalformedExtras(t *testing.T) {
 
 // --- pinned chat persistence by the server-side job -----------------------------------------
 
-func toolTurnFixture(t *testing.T, output string, reasoning string) (*jobsFixture, *promptRecorder) {
+func toolTurnFixture(t *testing.T, output, reasoning string) (*jobsFixture, *promptRecorder) {
 	t.Helper()
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true}}}
 	provider := &fakeMCPToolProvider{
@@ -362,13 +396,14 @@ func toolTurnFixture(t *testing.T, output string, reasoning string) (*jobsFixtur
 	return extrasChatFixture(t, rec, servers, provider), rec
 }
 
-func TestRunChatJob_PersistsToolResultsAndThinkingWithTheAssistantMessage(t *testing.T) {
-	f, rec := toolTurnFixture(t, "OUT-"+strings.Repeat("z", 40000), "THINK-ROUND-ONE")
-	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "tell me about cats"), "chat_id": "chat-a"})
-	job := f.waitStatus(t, f.alice, id, "done")
-	if job["answer"] != "Cats are great." || job["tool_results"] == nil || job["thinking"] == nil {
-		t.Fatalf("job result = %v", job)
-	}
+// assertFirstTurnPersistedExtras checks that the first turn's assistant message
+// was stored with its thinking/tool-result extras intact, bounded to
+// domain.MaxToolResultFieldBytes, while the job's own live result keeps the
+// full unbounded output. Extracted from
+// TestRunChatJob_PersistsToolResultsAndThinkingWithTheAssistantMessage to
+// separate the first turn's checks from the second turn's.
+func assertFirstTurnPersistedExtras(t *testing.T, f *jobsFixture, job map[string]any) domain.ChatMessage {
+	t.Helper()
 	h := f.chats.history("u1", "chat-a")
 	if len(h) != 4 {
 		t.Fatalf("history = %+v", h)
@@ -390,15 +425,22 @@ func TestRunChatJob_PersistsToolResultsAndThinkingWithTheAssistantMessage(t *tes
 	if tr := job["tool_results"].([]any)[0].(map[string]any); len(tr["output"].(string)) != 40004 {
 		t.Errorf("job result output was truncated: %d", len(tr["output"].(string)))
 	}
+	return last
+}
 
-	// Next turn: the page resends role/content only; the stored extras survive the
-	// job-start history replace, and the model never sees any of them.
+// assertSecondTurnKeepsExtrasAwayFromModel runs the chat's second turn and
+// checks the first turn's stored extras survive the job-start history
+// replace, the second turn gets its own extras, and thinking never reaches
+// the model in any completion. Extracted alongside
+// assertFirstTurnPersistedExtras for the same reason.
+func assertSecondTurnKeepsExtrasAwayFromModel(t *testing.T, f *jobsFixture, rec *promptRecorder) {
+	t.Helper()
 	rec.mu.Lock()
 	rec.n = 0
 	rec.mu.Unlock()
 	id2 := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "tell me about cats", "Cats are great.", "and dogs"), "chat_id": "chat-a"})
 	f.waitStatus(t, f.alice, id2, "done")
-	h = f.chats.history("u1", "chat-a")
+	h := f.chats.history("u1", "chat-a")
 	if len(h) != 6 || len(h[3].ToolResults) != 1 || len(h[3].Thinking) != 1 {
 		t.Fatalf("stored extras lost by the next turn's job-start save: %+v", h)
 	}
@@ -417,6 +459,20 @@ func TestRunChatJob_PersistsToolResultsAndThinkingWithTheAssistantMessage(t *tes
 	if strings.Contains(firstPrompt, "THINK-ROUND-ONE") || strings.Contains(firstPrompt, "OUT-zzz") || strings.Contains(firstPrompt, "tool_results") {
 		t.Errorf("turn 2's first prompt carries persisted extras: %s", firstPrompt)
 	}
+}
+
+func TestRunChatJob_PersistsToolResultsAndThinkingWithTheAssistantMessage(t *testing.T) {
+	f, rec := toolTurnFixture(t, "OUT-"+strings.Repeat("z", 40000), "THINK-ROUND-ONE")
+	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "tell me about cats"), "chat_id": "chat-a"})
+	job := f.waitStatus(t, f.alice, id, "done")
+	if job["answer"] != "Cats are great." || job["tool_results"] == nil || job["thinking"] == nil {
+		t.Fatalf("job result = %v", job)
+	}
+	assertFirstTurnPersistedExtras(t, f, job)
+
+	// Next turn: the page resends role/content only; the stored extras survive the
+	// job-start history replace, and the model never sees any of them.
+	assertSecondTurnKeepsExtrasAwayFromModel(t, f, rec)
 }
 
 func TestRunChatJob_NoExtrasWhenTheTurnProducedNone(t *testing.T) {

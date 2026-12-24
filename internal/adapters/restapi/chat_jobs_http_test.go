@@ -588,6 +588,48 @@ func TestChatJobs_PreflightAnswersSynchronously(t *testing.T) {
 	})
 }
 
+// runChatJobErrorShapeCase drives one TestChatJobs_ErrorShapes table row: starts
+// a chat job that fails with the case's ensurer error, waits for it, confirms
+// the job HTTP response's status and the polled job body's shape, then lets
+// the case's own check inspect the job. Extracted to pull one table row's
+// handling out of the loop, since each row drives a full request/poll/assert
+// cycle.
+func runChatJobErrorShapeCase(t *testing.T, c struct {
+	name   string
+	err    error
+	status int
+	check  func(t *testing.T, job map[string]any)
+}) {
+	t.Helper()
+	comp := newGatedCompleter("x")
+	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc.SetChatModelEnsurer(fakeEnsurer{err: c.err})
+	h, cookie := chatAuthedHandler(t, svc)
+	rec := postChatRaw(t, h, cookie, oneUserMessage())
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	var accepted struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
+	res := awaitChatJob(t, h, cookie, rec)
+	if res.Code != c.status {
+		t.Fatalf("status_code = %d, want %d: %s", res.Code, c.status, res.Body.String())
+	}
+	poll := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/chat/jobs/"+accepted.JobID, nil)
+	req.AddCookie(cookie)
+	h.RoutesSearch().ServeHTTP(poll, req)
+	var job map[string]any
+	_ = json.Unmarshal(poll.Body.Bytes(), &job)
+	if poll.Code != http.StatusOK || job["status"] != "error" || job["status_code"] != float64(c.status) ||
+		job["started_at"] == nil || job["finished_at"] == nil || job["job_id"] != accepted.JobID {
+		t.Fatalf("unexpected error body (HTTP 200 always): %d %v", poll.Code, job)
+	}
+	c.check(t, job)
+}
+
 func TestChatJobs_ErrorShapes(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -618,33 +660,7 @@ func TestChatJobs_ErrorShapes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			comp := newGatedCompleter("x")
-			svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, nil, nil, nil, nil, nil, application.VisionConfig{})
-			svc.SetChatModelEnsurer(fakeEnsurer{err: c.err})
-			h, cookie := chatAuthedHandler(t, svc)
-			rec := postChatRaw(t, h, cookie, oneUserMessage())
-			if rec.Code != http.StatusAccepted {
-				t.Fatalf("got %d %s", rec.Code, rec.Body.String())
-			}
-			var accepted struct {
-				JobID string `json:"job_id"`
-			}
-			_ = json.Unmarshal(rec.Body.Bytes(), &accepted)
-			res := awaitChatJob(t, h, cookie, rec)
-			if res.Code != c.status {
-				t.Fatalf("status_code = %d, want %d: %s", res.Code, c.status, res.Body.String())
-			}
-			poll := httptest.NewRecorder()
-			req := httptest.NewRequest(http.MethodGet, "/chat/jobs/"+accepted.JobID, nil)
-			req.AddCookie(cookie)
-			h.RoutesSearch().ServeHTTP(poll, req)
-			var job map[string]any
-			_ = json.Unmarshal(poll.Body.Bytes(), &job)
-			if poll.Code != http.StatusOK || job["status"] != "error" || job["status_code"] != float64(c.status) ||
-				job["started_at"] == nil || job["finished_at"] == nil || job["job_id"] != accepted.JobID {
-				t.Fatalf("unexpected error body (HTTP 200 always): %d %v", poll.Code, job)
-			}
-			c.check(t, job)
+			runChatJobErrorShapeCase(t, c)
 		})
 	}
 }
@@ -661,6 +677,23 @@ func TestChatJobs_PanicInTurnBecomes500Job(t *testing.T) {
 	// The slot is free again.
 	for i := 0; i < 3; i++ {
 		f.start(t, f.alice, oneUserMessage())
+	}
+}
+
+// assertRunningJobSummaryShape checks that a still-running job's list summary
+// has chat_id/status/started_at but none of the fields only a finished job
+// carries. Extracted from TestChatJobs_ListNewestFirstScopedAndFilteredByChat
+// to separate the running-summary shape check from the surrounding
+// list/filter/finish flow.
+func assertRunningJobSummaryShape(t *testing.T, summary map[string]any) {
+	t.Helper()
+	if summary["chat_id"] != "chat-a" || summary["status"] != "running" || summary["started_at"] == nil {
+		t.Errorf("summary fields: %v", summary)
+	}
+	for _, k := range []string{"answer", "finished_at", "token_usage"} {
+		if _, has := summary[k]; has {
+			t.Errorf("a running summary must not carry %s: %v", k, summary)
+		}
 	}
 }
 
@@ -688,14 +721,7 @@ func TestChatJobs_ListNewestFirstScopedAndFilteredByChat(t *testing.T) {
 	if len(all) != 2 || all[0]["job_id"] != second || all[1]["job_id"] != first {
 		t.Errorf("newest first, own jobs only: %v", all)
 	}
-	if all[1]["chat_id"] != "chat-a" || all[1]["status"] != "running" || all[1]["started_at"] == nil {
-		t.Errorf("summary fields: %v", all[1])
-	}
-	for _, k := range []string{"answer", "finished_at", "token_usage"} {
-		if _, has := all[1][k]; has {
-			t.Errorf("a running summary must not carry %s: %v", k, all[1])
-		}
-	}
+	assertRunningJobSummaryShape(t, all[1])
 	if byChat := list(f.alice, "?chat_id=chat-a"); len(byChat) != 1 || byChat[0]["job_id"] != first {
 		t.Errorf("chat_id filter: %v", byChat)
 	}
@@ -845,40 +871,37 @@ func optionsGet(t *testing.T, f *jobsFixture, method string) (*httptest.Response
 	return rec, out
 }
 
-func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
-	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{
-		Model: "SECRET-UPSTREAM", BaseURL: "https://secret.example/v1", APIKey: "SECRET-KEY", SystemPrompt: "SECRET-PROMPT",
-		CompletionTimeoutSeconds: 77,
-		ThinkingSupported:        true, ThinkingDefault: true,
-		Sampling: domain.ChatSampling{Temperature: fptrT(0.6), TopK: iptrT(0), MaxOutputTokens: iptrT(2048)},
-	}, comp, nil, nil)
-	rec, out := optionsGet(t, f, http.MethodGet)
-	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+// keysOf returns a map's keys, used by the /chat/options shape assertions to
+// report an unexpected key set.
+func keysOf(m map[string]any) []string {
+	var ks []string
+	for k := range m {
+		ks = append(ks, k)
 	}
+	return ks
+}
+
+// assertOptionsResponseNeverLeaksEndpointSecrets checks that none of the
+// chat endpoint's own secret/identifying fields (model name, base URL, API
+// key, system prompt, timeout) appear anywhere in the raw /chat/options
+// response body. Extracted from TestChatOptions_ShapeRangesAndExactKeySet to
+// separate the leak check from the response-shape checks that follow it.
+func assertOptionsResponseNeverLeaksEndpointSecrets(t *testing.T, body string) {
+	t.Helper()
 	for _, leak := range []string{"SECRET", "secret.example", "77", "model", "timeout"} {
-		if strings.Contains(strings.ToLower(rec.Body.String()), strings.ToLower(leak)) {
-			t.Errorf("/chat/options must not leak %q: %s", leak, rec.Body.String())
+		if strings.Contains(strings.ToLower(body), strings.ToLower(leak)) {
+			t.Errorf("/chat/options must not leak %q: %s", leak, body)
 		}
 	}
-	keys := func(m map[string]any) []string {
-		var ks []string
-		for k := range m {
-			ks = append(ks, k)
-		}
-		return ks
-	}
-	if got := keys(out); len(got) != 2 {
-		t.Errorf("top-level keys: %v", got)
-	}
-	thinking := out["thinking"].(map[string]any)
-	if len(thinking) != 2 || thinking["supported"] != true || thinking["default"] != true {
-		t.Errorf("thinking: %v", thinking)
-	}
-	sampling := out["sampling"].(map[string]any)
+}
+
+// assertSamplingShapeAndDefaults checks the sampling object's exact key set
+// and the endpoint's configured defaults reflected in it. Extracted alongside
+// assertOptionsResponseNeverLeaksEndpointSecrets for the same reason.
+func assertSamplingShapeAndDefaults(t *testing.T, sampling map[string]any) {
+	t.Helper()
 	if len(sampling) != 6 {
-		t.Errorf("sampling keys: %v", keys(sampling))
+		t.Errorf("sampling keys: %v", keysOf(sampling))
 	}
 	if sampling["temperature"] != 0.6 || sampling["top_p"] != nil || sampling["top_k"] != float64(0) ||
 		sampling["max_tokens"] != float64(2048) || sampling["max_tokens_ceiling"] != float64(2048) {
@@ -889,6 +912,13 @@ func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
 			t.Errorf("sampling lacks an explicit %s: %v", k, sampling)
 		}
 	}
+}
+
+// assertSamplingRanges checks the sampling object's "ranges" sub-object
+// against the expected min/max bounds per field. Extracted alongside
+// assertOptionsResponseNeverLeaksEndpointSecrets for the same reason.
+func assertSamplingRanges(t *testing.T, sampling map[string]any) {
+	t.Helper()
 	want := map[string]map[string]any{
 		"temperature": {"min": float64(0), "max": float64(2)},
 		"top_p":       {"min_exclusive": float64(0), "max": float64(1)},
@@ -910,6 +940,31 @@ func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
+	comp := newGatedCompleter("x")
+	f := newJobsFixture(t, domain.ChatEndpoint{
+		Model: "SECRET-UPSTREAM", BaseURL: "https://secret.example/v1", APIKey: "SECRET-KEY", SystemPrompt: "SECRET-PROMPT",
+		CompletionTimeoutSeconds: 77,
+		ThinkingSupported:        true, ThinkingDefault: true,
+		Sampling: domain.ChatSampling{Temperature: fptrT(0.6), TopK: iptrT(0), MaxOutputTokens: iptrT(2048)},
+	}, comp, nil, nil)
+	rec, out := optionsGet(t, f, http.MethodGet)
+	if rec.Code != http.StatusOK || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	assertOptionsResponseNeverLeaksEndpointSecrets(t, rec.Body.String())
+	if got := keysOf(out); len(got) != 2 {
+		t.Errorf("top-level keys: %v", got)
+	}
+	thinking := out["thinking"].(map[string]any)
+	if len(thinking) != 2 || thinking["supported"] != true || thinking["default"] != true {
+		t.Errorf("thinking: %v", thinking)
+	}
+	sampling := out["sampling"].(map[string]any)
+	assertSamplingShapeAndDefaults(t, sampling)
+	assertSamplingRanges(t, sampling)
 }
 
 func TestChatOptions_NullsWhenUnsetAndUnsupportedThinking(t *testing.T) {
