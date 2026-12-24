@@ -98,6 +98,25 @@ func (f *activeFixture) setCount() int {
 	return len(f.store.sets)
 }
 
+// assertSyncSwitchOffGPU runs a Switch with GPU mode off and checks it
+// completes synchronously, without ever consulting the GPU host.
+func assertSyncSwitchOffGPU(t *testing.T, f *activeFixture) {
+	t.Helper()
+	st, started, err := f.svc.Switch(context.Background(), "fast")
+	if err != nil || started {
+		t.Fatalf("started=%v err=%v", started, err)
+	}
+	if rec := f.lastSet(); rec.ModelID != "fast" || !rec.SwitchingSince.IsZero() {
+		t.Errorf("unexpected record %+v", rec)
+	}
+	if st.ActiveModelID != "fast" || st.ActiveModel != "fast-upstream" || st.InProgress || st.DefaultModel != "default-model" {
+		t.Errorf("unexpected status %+v", st)
+	}
+	if f.ctl.readCalls != 0 {
+		t.Error("GPU host must not be consulted")
+	}
+}
+
 func TestActiveChatModel_Switch_GPUModeOffCompletesSynchronously(t *testing.T) {
 	for name, gpu := range map[string]*fakeGPUModeStore{
 		"not configured": {notConfig: true},
@@ -106,19 +125,7 @@ func TestActiveChatModel_Switch_GPUModeOffCompletesSynchronously(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := newActiveFixture()
 			f.svc.gpu = gpu
-			st, started, err := f.svc.Switch(context.Background(), "fast")
-			if err != nil || started {
-				t.Fatalf("started=%v err=%v", started, err)
-			}
-			if rec := f.lastSet(); rec.ModelID != "fast" || !rec.SwitchingSince.IsZero() {
-				t.Errorf("unexpected record %+v", rec)
-			}
-			if st.ActiveModelID != "fast" || st.ActiveModel != "fast-upstream" || st.InProgress || st.DefaultModel != "default-model" {
-				t.Errorf("unexpected status %+v", st)
-			}
-			if f.ctl.readCalls != 0 {
-				t.Error("GPU host must not be consulted")
-			}
+			assertSyncSwitchOffGPU(t, f)
 		})
 	}
 }
@@ -150,47 +157,41 @@ func TestActiveChatModel_Switch_SameIDIsNoop(t *testing.T) {
 	}
 }
 
+// assertSwitchRejected runs Switch(id) and checks it fails with wantErr.
+func assertSwitchRejected(t *testing.T, f *activeFixture, id string, wantErr error) {
+	t.Helper()
+	if _, _, err := f.svc.Switch(context.Background(), id); !errors.Is(err, wantErr) {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestActiveChatModel_Switch_Rejections(t *testing.T) {
 	boom := errors.New("db down")
 	t.Run("unknown id", func(t *testing.T) {
-		f := newActiveFixture()
-		if _, _, err := f.svc.Switch(context.Background(), "nope"); !errors.Is(err, ErrActiveModelUnknown) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, newActiveFixture(), "nope", ErrActiveModelUnknown)
 	})
 	t.Run("disabled id", func(t *testing.T) {
-		f := newActiveFixture()
-		if _, _, err := f.svc.Switch(context.Background(), "off"); !errors.Is(err, ErrActiveModelUnknown) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, newActiveFixture(), "off", ErrActiveModelUnknown)
 	})
 	t.Run("endpoint not configured", func(t *testing.T) {
 		f := newActiveFixture()
 		f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
-		if _, _, err := f.svc.Switch(context.Background(), "fast"); !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, f, "fast", ports.ErrChatEndpointNotConfigured)
 	})
 	t.Run("model list error", func(t *testing.T) {
 		f := newActiveFixture()
 		f.models.err = boom
-		if _, _, err := f.svc.Switch(context.Background(), "fast"); !errors.Is(err, boom) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, f, "fast", boom)
 	})
 	t.Run("active read error", func(t *testing.T) {
 		f := newActiveFixture()
 		f.store.getErr = boom
-		if _, _, err := f.svc.Switch(context.Background(), "fast"); !errors.Is(err, boom) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, f, "fast", boom)
 	})
 	t.Run("gpu settings error", func(t *testing.T) {
 		f := newActiveFixture()
 		f.svc.gpu = &fakeGPUModeStore{err: boom}
-		if _, _, err := f.svc.Switch(context.Background(), "fast"); !errors.Is(err, boom) {
-			t.Errorf("got %v", err)
-		}
+		assertSwitchRejected(t, f, "fast", boom)
 	})
 	t.Run("marker write error", func(t *testing.T) {
 		f := newActiveFixture()
@@ -591,39 +592,62 @@ func TestActiveChatModel_Status_Basics(t *testing.T) {
 	}
 }
 
+// assertStatusNoEndpoint checks Status is a no-error empty-default when the
+// chat endpoint itself isn't configured.
+func assertStatusNoEndpoint(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
+	st, err := f.svc.Status(context.Background())
+	if err != nil || st.DefaultModel != "" {
+		t.Errorf("status %+v err %v", st, err)
+	}
+}
+
+// assertStatusStaleIDFallsBackToDefault checks a recorded model id that no
+// longer exists still reports as active while the served model falls back
+// to the endpoint's default.
+func assertStatusStaleIDFallsBackToDefault(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = domain.ActiveChatModel{ModelID: "gone"}
+	st, _ := f.svc.Status(context.Background())
+	if st.ActiveModelID != "gone" || st.ActiveModel != "default-model" {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// assertStatusGPUOffHasNoServingModel checks Status never consults the GPU
+// host, and reports no serving model, when GPU mode isn't configured.
+func assertStatusGPUOffHasNoServingModel(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.svc.gpu = &fakeGPUModeStore{notConfig: true}
+	st, _ := f.svc.Status(context.Background())
+	if st.ServingModel != "" || f.ctl.readCalls != 0 {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// assertStatusLiveReadFailureIsSwallowed checks a GPU-host read error doesn't
+// fail Status outright, just leaves the serving model unknown.
+func assertStatusLiveReadFailureIsSwallowed(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.ctl.setRead(func(int) (domain.GPUModeStatus, error) { return domain.GPUModeStatus{}, errors.New("down") })
+	st, err := f.svc.Status(context.Background())
+	if err != nil || st.ServingModel != "" {
+		t.Errorf("status %+v err %v", st, err)
+	}
+}
+
 func TestActiveChatModel_Status_Variants(t *testing.T) {
 	boom := errors.New("db down")
-	t.Run("no endpoint", func(t *testing.T) {
-		f := newActiveFixture()
-		f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
-		st, err := f.svc.Status(context.Background())
-		if err != nil || st.DefaultModel != "" {
-			t.Errorf("status %+v err %v", st, err)
-		}
-	})
+	t.Run("no endpoint", func(t *testing.T) { assertStatusNoEndpoint(t, newActiveFixture()) })
 	t.Run("stale active id falls back to default", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = domain.ActiveChatModel{ModelID: "gone"}
-		st, _ := f.svc.Status(context.Background())
-		if st.ActiveModelID != "gone" || st.ActiveModel != "default-model" {
-			t.Errorf("status %+v", st)
-		}
+		assertStatusStaleIDFallsBackToDefault(t, newActiveFixture())
 	})
 	t.Run("gpu off has no serving model", func(t *testing.T) {
-		f := newActiveFixture()
-		f.svc.gpu = &fakeGPUModeStore{notConfig: true}
-		st, _ := f.svc.Status(context.Background())
-		if st.ServingModel != "" || f.ctl.readCalls != 0 {
-			t.Errorf("status %+v", st)
-		}
+		assertStatusGPUOffHasNoServingModel(t, newActiveFixture())
 	})
 	t.Run("live read failure", func(t *testing.T) {
-		f := newActiveFixture()
-		f.ctl.setRead(func(int) (domain.GPUModeStatus, error) { return domain.GPUModeStatus{}, errors.New("down") })
-		st, err := f.svc.Status(context.Background())
-		if err != nil || st.ServingModel != "" {
-			t.Errorf("status %+v err %v", st, err)
-		}
+		assertStatusLiveReadFailureIsSwallowed(t, newActiveFixture())
 	})
 	for name, mutate := range map[string]func(*activeFixture){
 		"endpoint error": func(f *activeFixture) { f.endpoints.getErr = boom },
@@ -654,99 +678,155 @@ func orphanMarker(target string, age time.Duration) domain.ActiveChatModel {
 	return domain.ActiveChatModel{ModelID: "old", TargetID: target, SwitchingSince: time.Now().Add(-age)}
 }
 
+// assertReconcileGPUHostStillReloading checks Status reports the in-progress
+// switch, without writing, while the GPU host is still mid-reload.
+func assertReconcileGPUHostStillReloading(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, true, "starting")))
+	st, _ := f.svc.Status(context.Background())
+	if !st.InProgress || st.TargetModelID != "fast" || st.TargetModel != "fast-upstream" || st.Detail != "starting" {
+		t.Errorf("status %+v", st)
+	}
+	if f.setCount() != 0 {
+		t.Error("must not write while the GPU host is still working")
+	}
+}
+
+// assertReconcileTargetServingCompletes checks reconcile completes the
+// switch once the GPU host reports it's now serving the target model.
+func assertReconcileTargetServingCompletes(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.ctl.setRead(constRead(chatSt("fast-upstream", domain.GPUModeChat, false, "")))
+	st, _ := f.svc.Status(context.Background())
+	if st.InProgress || st.ActiveModelID != "fast" {
+		t.Errorf("status %+v", st)
+	}
+	if rec := f.lastSet(); rec.ModelID != "fast" || !rec.SwitchingSince.IsZero() {
+		t.Errorf("record %+v", rec)
+	}
+}
+
+// assertReconcileTargetNotServingFails checks reconcile falls back to
+// whatever the GPU host is actually serving, carrying its detail as the
+// stored last_error.
+func assertReconcileTargetNotServingFails(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "restored old")))
+	st, _ := f.svc.Status(context.Background())
+	if st.InProgress || st.ActiveModelID != "old" || st.LastError != "restored old" || st.LastErrorAt.IsZero() {
+		t.Errorf("status %+v", st)
+	}
+	if rec := f.lastSet(); rec.ModelID != "old" || rec.LastError != "restored old" || !rec.SwitchingSince.IsZero() {
+		t.Errorf("record %+v", rec)
+	}
+}
+
+// assertReconcileTargetRowDeleted checks reconcile reports a clear error
+// when the target model row was deleted while the switch was in flight.
+func assertReconcileTargetRowDeleted(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("deleted", time.Minute)
+	f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "")))
+	st, _ := f.svc.Status(context.Background())
+	if st.InProgress || !strings.Contains(st.LastError, "no longer available") {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// assertReconcileGPUModeOffMeanwhile checks reconcile reports a clear error
+// when GPU mode was switched off while the switch was in flight.
+func assertReconcileGPUModeOffMeanwhile(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.svc.gpu = &fakeGPUModeStore{notConfig: true}
+	f.store.rec = orphanMarker("fast", time.Minute)
+	st, _ := f.svc.Status(context.Background())
+	if st.InProgress || st.LastError != "gpu mode is not enabled" {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// assertReconcileStaleMarkerIgnored checks a marker older than the stale
+// threshold is left alone rather than reconciled.
+func assertReconcileStaleMarkerIgnored(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", 2*domain.ActiveChatModelSwitchStale)
+	st, _ := f.svc.Status(context.Background())
+	if st.InProgress || f.setCount() != 0 {
+		t.Errorf("status %+v sets=%d", st, f.setCount())
+	}
+}
+
+// assertReconcileReadFailureLeavesMarker checks a GPU-host read error during
+// reconcile leaves the marker as still in-progress, unwritten.
+func assertReconcileReadFailureLeavesMarker(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.ctl.setRead(func(int) (domain.GPUModeStatus, error) { return domain.GPUModeStatus{}, errors.New("down") })
+	st, _ := f.svc.Status(context.Background())
+	if !st.InProgress || f.setCount() != 0 {
+		t.Errorf("status %+v sets=%d", st, f.setCount())
+	}
+}
+
+// assertReconcilePersistFailureKeepsMarker checks that when persisting the
+// reconciled outcome fails, a later Status call still sees the switch as
+// in-progress rather than losing track of it.
+func assertReconcilePersistFailureKeepsMarker(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.store.setErr = errors.New("db down")
+	f.ctl.setRead(constRead(chatSt("fast-upstream", domain.GPUModeChat, false, "")))
+	if st, _ := f.svc.Status(context.Background()); !st.InProgress {
+		t.Errorf("status %+v", st)
+	}
+	f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "")))
+	if st, _ := f.svc.Status(context.Background()); !st.InProgress {
+		t.Errorf("status %+v", st)
+	}
+}
+
+// assertReconcileLocalJobBlocksReconcile checks reconcile leaves a marker
+// untouched when a switch is already running in this same process.
+func assertReconcileLocalJobBlocksReconcile(t *testing.T, f *activeFixture) {
+	t.Helper()
+	f.store.rec = orphanMarker("fast", time.Minute)
+	f.svc.job = &activeSwitchJob{targetID: "fast"}
+	got := f.svc.reconcile(context.Background(), f.store.rec, chatSt("old-upstream", domain.GPUModeChat, false, ""), testModels, "default-model")
+	if got.SwitchingSince.IsZero() || f.setCount() != 0 {
+		t.Errorf("reconcile touched a live job: %+v", got)
+	}
+}
+
 func TestActiveChatModel_Status_ReconcilesAnOrphanedMarker(t *testing.T) {
 	t.Run("gpu host still reloading", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, true, "starting")))
-		st, _ := f.svc.Status(context.Background())
-		if !st.InProgress || st.TargetModelID != "fast" || st.TargetModel != "fast-upstream" || st.Detail != "starting" {
-			t.Errorf("status %+v", st)
-		}
-		if f.setCount() != 0 {
-			t.Error("must not write while the GPU host is still working")
-		}
+		assertReconcileGPUHostStillReloading(t, newActiveFixture())
 	})
 	t.Run("target is serving: completes", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.ctl.setRead(constRead(chatSt("fast-upstream", domain.GPUModeChat, false, "")))
-		st, _ := f.svc.Status(context.Background())
-		if st.InProgress || st.ActiveModelID != "fast" {
-			t.Errorf("status %+v", st)
-		}
-		if rec := f.lastSet(); rec.ModelID != "fast" || !rec.SwitchingSince.IsZero() {
-			t.Errorf("record %+v", rec)
-		}
+		assertReconcileTargetServingCompletes(t, newActiveFixture())
 	})
 	t.Run("target not serving: fails with detail", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "restored old")))
-		st, _ := f.svc.Status(context.Background())
-		if st.InProgress || st.ActiveModelID != "old" || st.LastError != "restored old" || st.LastErrorAt.IsZero() {
-			t.Errorf("status %+v", st)
-		}
-		if rec := f.lastSet(); rec.ModelID != "old" || rec.LastError != "restored old" || !rec.SwitchingSince.IsZero() {
-			t.Errorf("record %+v", rec)
-		}
+		assertReconcileTargetNotServingFails(t, newActiveFixture())
 	})
 	t.Run("target row deleted meanwhile", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("deleted", time.Minute)
-		f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "")))
-		st, _ := f.svc.Status(context.Background())
-		if st.InProgress || !strings.Contains(st.LastError, "no longer available") {
-			t.Errorf("status %+v", st)
-		}
+		assertReconcileTargetRowDeleted(t, newActiveFixture())
 	})
 	t.Run("gpu mode switched off meanwhile", func(t *testing.T) {
-		f := newActiveFixture()
-		f.svc.gpu = &fakeGPUModeStore{notConfig: true}
-		f.store.rec = orphanMarker("fast", time.Minute)
-		st, _ := f.svc.Status(context.Background())
-		if st.InProgress || st.LastError != "gpu mode is not enabled" {
-			t.Errorf("status %+v", st)
-		}
+		assertReconcileGPUModeOffMeanwhile(t, newActiveFixture())
 	})
 	t.Run("stale marker is ignored", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", 2*domain.ActiveChatModelSwitchStale)
-		st, _ := f.svc.Status(context.Background())
-		if st.InProgress || f.setCount() != 0 {
-			t.Errorf("status %+v sets=%d", st, f.setCount())
-		}
+		assertReconcileStaleMarkerIgnored(t, newActiveFixture())
 	})
 	t.Run("read failure leaves the marker", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.ctl.setRead(func(int) (domain.GPUModeStatus, error) { return domain.GPUModeStatus{}, errors.New("down") })
-		st, _ := f.svc.Status(context.Background())
-		if !st.InProgress || f.setCount() != 0 {
-			t.Errorf("status %+v sets=%d", st, f.setCount())
-		}
+		assertReconcileReadFailureLeavesMarker(t, newActiveFixture())
 	})
 	t.Run("persist failure keeps the marker", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.store.setErr = errors.New("db down")
-		f.ctl.setRead(constRead(chatSt("fast-upstream", domain.GPUModeChat, false, "")))
-		if st, _ := f.svc.Status(context.Background()); !st.InProgress {
-			t.Errorf("status %+v", st)
-		}
-		f.ctl.setRead(constRead(chatSt("old-upstream", domain.GPUModeChat, false, "")))
-		if st, _ := f.svc.Status(context.Background()); !st.InProgress {
-			t.Errorf("status %+v", st)
-		}
+		assertReconcilePersistFailureKeepsMarker(t, newActiveFixture())
 	})
 	t.Run("a local job blocks reconcile", func(t *testing.T) {
-		f := newActiveFixture()
-		f.store.rec = orphanMarker("fast", time.Minute)
-		f.svc.job = &activeSwitchJob{targetID: "fast"}
-		got := f.svc.reconcile(context.Background(), f.store.rec, chatSt("old-upstream", domain.GPUModeChat, false, ""), testModels, "default-model")
-		if got.SwitchingSince.IsZero() || f.setCount() != 0 {
-			t.Errorf("reconcile touched a live job: %+v", got)
-		}
+		assertReconcileLocalJobBlocksReconcile(t, newActiveFixture())
 	})
 }
 

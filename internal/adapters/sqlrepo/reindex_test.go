@@ -88,6 +88,43 @@ func TestSaveDocument_StampsTokenizerVersionAndVocabularyFlag(t *testing.T) {
 	}
 }
 
+// assertRebuiltPostingsCoverEveryTerm covers every expected rebuilt term
+// having exactly one posting pointing at the reindexed document, and the
+// title term's TermFreq reflecting the title weighting.
+func assertRebuiltPostingsCoverEveryTerm(t *testing.T, ctx context.Context, repo *sqlrepo.Repository) {
+	t.Helper()
+	postings, err := repo.PostingsForTerms(ctx, []string{"普通", "通话", "标题"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []string{"普通", "通话", "标题"} {
+		if len(postings[term]) != 1 || postings[term][0].DocID != "zh" {
+			t.Errorf("no posting for %q after rebuild: %+v", term, postings[term])
+		}
+	}
+	// Title weight 2: "标题" repeated twice in front of the text.
+	if tf := postings["标题"][0].TermFreq; tf != 2 {
+		t.Errorf("title term freq = %d, want 2 (title weight)", tf)
+	}
+}
+
+// assertRebuiltDocLengthAndCorpusStats covers doc_length and the corpus-wide
+// average both reflecting the rebuilt tokenization, and the document no
+// longer counting as below the current tokenizer version.
+func assertRebuiltDocLengthAndCorpusStats(t *testing.T, ctx context.Context, repo *sqlrepo.Repository, raw *sql.DB) {
+	t.Helper()
+	wantLen := len(domain.Tokenize("标题 标题 他每天都说普通话"))
+	if got := intQuery(t, raw, `SELECT doc_length FROM documents WHERE id = 'zh'`); got != wantLen || got == 0 {
+		t.Errorf("doc_length = %d, want %d", got, wantLen)
+	}
+	if _, avg, _ := repo.CorpusStats(ctx); avg != float64(wantLen) {
+		t.Errorf("average doc length = %v, want %d (BM25 stats follow doc_length)", avg, wantLen)
+	}
+	if n, _ := repo.CountDocumentsBelowTokenizerVersion(ctx, domain.TokenizerVersion); n != 0 {
+		t.Errorf("outdated after rebuild = %d", n)
+	}
+}
+
 func TestReindexDocument_RebuildsPostingsDocLengthAndVersion(t *testing.T) {
 	repo, raw, _ := newRepoWithRawDB(t)
 	ctx := context.Background()
@@ -110,29 +147,8 @@ func TestReindexDocument_RebuildsPostingsDocLengthAndVersion(t *testing.T) {
 		t.Errorf("returned document = %+v", doc)
 	}
 
-	postings, err := repo.PostingsForTerms(ctx, []string{"普通", "通话", "标题"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, term := range []string{"普通", "通话", "标题"} {
-		if len(postings[term]) != 1 || postings[term][0].DocID != "zh" {
-			t.Errorf("no posting for %q after rebuild: %+v", term, postings[term])
-		}
-	}
-	// Title weight 2: "标题" repeated twice in front of the text.
-	if tf := postings["标题"][0].TermFreq; tf != 2 {
-		t.Errorf("title term freq = %d, want 2 (title weight)", tf)
-	}
-	wantLen := len(domain.Tokenize("标题 标题 他每天都说普通话"))
-	if got := intQuery(t, raw, `SELECT doc_length FROM documents WHERE id = 'zh'`); got != wantLen || got == 0 {
-		t.Errorf("doc_length = %d, want %d", got, wantLen)
-	}
-	if _, avg, _ := repo.CorpusStats(ctx); avg != float64(wantLen) {
-		t.Errorf("average doc length = %v, want %d (BM25 stats follow doc_length)", avg, wantLen)
-	}
-	if n, _ := repo.CountDocumentsBelowTokenizerVersion(ctx, domain.TokenizerVersion); n != 0 {
-		t.Errorf("outdated after rebuild = %d", n)
-	}
+	assertRebuiltPostingsCoverEveryTerm(t, ctx, repo)
+	assertRebuiltDocLengthAndCorpusStats(t, ctx, repo, raw)
 }
 
 func TestReindexDocument_IsIdempotentAndHandlesMissingDocuments(t *testing.T) {

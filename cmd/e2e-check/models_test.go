@@ -56,85 +56,113 @@ func (f *fakeAdmin) statusBody() map[string]any {
 	return body
 }
 
+func (f *fakeAdmin) handleVisionMode(w http.ResponseWriter, r *http.Request) {
+	if !f.gpuMode {
+		http.NotFound(w, r)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"in_progress": false})
+}
+
+func (f *fakeAdmin) handleChatModelsList(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(f.rows)
+}
+
+// pollActiveModel advances a running switch by one poll, settling it (moving
+// activeID to target) once the simulated in-progress countdown reaches zero.
+func (f *fakeAdmin) pollActiveModel() {
+	if f.inProgress > 0 {
+		f.inProgress--
+		if f.inProgress == 0 {
+			f.activeID = f.target
+		}
+	}
+}
+
+// putActiveModel handles a PUT to the active-model endpoint: it rejects an
+// unknown model id, no-ops on the model already active, honors a configured
+// failure, and otherwise starts a simulated switch.
+func (f *fakeAdmin) putActiveModel(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ModelID string `json:"model_id"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	f.puts = append(f.puts, req.ModelID)
+	if _, ok := f.upstreamOf(req.ModelID); !ok {
+		http.Error(w, "unknown", http.StatusBadRequest)
+		return
+	}
+	if req.ModelID == f.activeID {
+		_ = json.NewEncoder(w).Encode(f.statusBody())
+		return
+	}
+	if f.failIDs[req.ModelID] {
+		f.lastError = "load failed"
+		http.Error(w, "switch failed", http.StatusBadGateway)
+		return
+	}
+	f.lastError = ""
+	f.target, f.inProgress = req.ModelID, 2
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(f.statusBody())
+}
+
+// handleActiveModel is the GET/PUT active-model status endpoint. Extracted
+// out of handler(), along with pollActiveModel/putActiveModel, to keep
+// handler()'s own cognitive complexity under control.
+func (f *fakeAdmin) handleActiveModel(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.activeCode != 0 {
+		http.Error(w, "x", f.activeCode)
+		return
+	}
+	if r.Method == http.MethodGet {
+		f.pollActiveModel()
+		_ = json.NewEncoder(w).Encode(f.statusBody())
+		return
+	}
+	f.putActiveModel(w, r)
+}
+
+// handleChat answers POST /chat with 202 + a job, and handleChatJob answers
+// GET /chat/jobs/{id} with the finished reply -- the same protocol chatRaw
+// follows against the real server. f.chatCode != 0 is a synchronous refusal
+// (e.g. 503), which chatRaw passes through untouched.
+func (f *fakeAdmin) handleChat(w http.ResponseWriter, r *http.Request) {
+	if f.chatCode != 0 {
+		http.Error(w, "x", f.chatCode)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+	_, _ = w.Write([]byte(`{"job_id":"job1","status":"running"}`))
+}
+
+func (f *fakeAdmin) handleChatJob(w http.ResponseWriter, r *http.Request) {
+	_, _ = w.Write([]byte(`{"job_id":"job1","status":"done","answer":"PONG"}`))
+}
+
+func (f *fakeAdmin) handleChatModelRowGuard(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPatch {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		f.mu.Lock()
+		f.patchBodies = append(f.patchBodies, body)
+		f.mu.Unlock()
+	}
+	http.Error(w, "guarded", http.StatusConflict)
+}
+
 func (f *fakeAdmin) handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/vision/api/mode", func(w http.ResponseWriter, r *http.Request) {
-		if !f.gpuMode {
-			http.NotFound(w, r)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"in_progress": false})
-	})
-	mux.HandleFunc(pathAdminChatModels, func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		_ = json.NewEncoder(w).Encode(f.rows)
-	})
-	mux.HandleFunc(pathAdminActiveModel, func(w http.ResponseWriter, r *http.Request) {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		if f.activeCode != 0 {
-			http.Error(w, "x", f.activeCode)
-			return
-		}
-		if r.Method == http.MethodGet {
-			if f.inProgress > 0 {
-				f.inProgress--
-				if f.inProgress == 0 {
-					f.activeID = f.target
-				}
-			}
-			_ = json.NewEncoder(w).Encode(f.statusBody())
-			return
-		}
-		var req struct {
-			ModelID string `json:"model_id"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&req)
-		f.puts = append(f.puts, req.ModelID)
-		if _, ok := f.upstreamOf(req.ModelID); !ok {
-			http.Error(w, "unknown", http.StatusBadRequest)
-			return
-		}
-		if req.ModelID == f.activeID {
-			_ = json.NewEncoder(w).Encode(f.statusBody())
-			return
-		}
-		if f.failIDs[req.ModelID] {
-			f.lastError = "load failed"
-			http.Error(w, "switch failed", http.StatusBadGateway)
-			return
-		}
-		f.lastError = ""
-		f.target, f.inProgress = req.ModelID, 2
-		w.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(w).Encode(f.statusBody())
-	})
-	// POST /chat answers 202 + a job, and GET /chat/jobs/{id} the finished
-	// reply -- the same protocol chatRaw follows against the real server.
-	// f.chatCode != 0 is a synchronous refusal (e.g. 503), which chatRaw
-	// passes through untouched.
-	mux.HandleFunc("/chat", func(w http.ResponseWriter, r *http.Request) {
-		if f.chatCode != 0 {
-			http.Error(w, "x", f.chatCode)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"job_id":"job1","status":"running"}`))
-	})
-	mux.HandleFunc("/chat/jobs/job1", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"job_id":"job1","status":"done","answer":"PONG"}`))
-	})
-	mux.HandleFunc(pathAdminChatModels+"/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPatch {
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			f.mu.Lock()
-			f.patchBodies = append(f.patchBodies, body)
-			f.mu.Unlock()
-		}
-		http.Error(w, "guarded", http.StatusConflict)
-	})
+	mux.HandleFunc("/vision/api/mode", f.handleVisionMode)
+	mux.HandleFunc(pathAdminChatModels, f.handleChatModelsList)
+	mux.HandleFunc(pathAdminActiveModel, f.handleActiveModel)
+	mux.HandleFunc("/chat", f.handleChat)
+	mux.HandleFunc("/chat/jobs/job1", f.handleChatJob)
+	mux.HandleFunc(pathAdminChatModels+"/", f.handleChatModelRowGuard)
 	return mux
 }
 
@@ -204,51 +232,71 @@ func TestDiscoverModelsWaitsOutARunningSwitch(t *testing.T) {
 }
 
 func TestDiscoverModelsFallbacks(t *testing.T) {
-	t.Run("all-models=false makes no request", func(t *testing.T) {
-		c := &client{base: "http://127.0.0.1:1", http: &http.Client{}}
-		plan, err := c.discoverModels(false)
-		if err != nil || plan.Switching || !strings.Contains(plan.summary(), "single run") {
-			t.Fatalf("plan = %+v, err = %v", plan, err)
-		}
-	})
-	t.Run("GPU mode disabled (404)", func(t *testing.T) {
-		f := standardFake()
-		f.gpuMode = false
-		plan, err := newFake(t, f).discoverModels(true)
-		if err != nil || plan.Switching || !strings.Contains(plan.Note, "GPU mode is not enabled") {
-			t.Fatalf("plan = %+v, err = %v", plan, err)
-		}
-	})
+	t.Run("all-models=false makes no request", checkDiscoverModelsAllModelsFalse)
+	t.Run("GPU mode disabled (404)", checkDiscoverModelsGPUModeDisabled)
 	for _, code := range []int{http.StatusNotFound, http.StatusServiceUnavailable} {
-		f := standardFake()
-		f.activeCode = code
-		plan, err := newFake(t, f).discoverModels(true)
-		if err != nil || plan.Switching || !strings.Contains(plan.Note, "not available") {
-			t.Fatalf("code %d: plan = %+v, err = %v", code, plan, err)
-		}
+		checkDiscoverModelsUnavailableStatus(t, code)
 	}
-	t.Run("unexpected status is an error plus a single-run plan", func(t *testing.T) {
-		f := standardFake()
-		f.activeCode = http.StatusInternalServerError
-		plan, err := newFake(t, f).discoverModels(true)
-		if err == nil || plan.Switching {
-			t.Fatalf("plan = %+v, err = %v", plan, err)
-		}
-	})
-	t.Run("no models at all", func(t *testing.T) {
-		f := standardFake()
-		f.defaultName, f.rows = "", nil
-		plan, err := newFake(t, f).discoverModels(true)
-		if err != nil || plan.Switching || !strings.Contains(plan.Note, "no chat models") {
-			t.Fatalf("plan = %+v, err = %v", plan, err)
-		}
-	})
-	t.Run("unreachable host", func(t *testing.T) {
-		c := &client{base: "http://127.0.0.1:1", http: &http.Client{Timeout: time.Second}}
-		if plan, err := c.discoverModels(true); err == nil || plan.Switching {
-			t.Fatalf("plan = %+v, err = %v", plan, err)
-		}
-	})
+	t.Run("unexpected status is an error plus a single-run plan", checkDiscoverModelsUnexpectedStatus)
+	t.Run("no models at all", checkDiscoverModelsNoModels)
+	t.Run("unreachable host", checkDiscoverModelsUnreachableHost)
+}
+
+func checkDiscoverModelsAllModelsFalse(t *testing.T) {
+	c := &client{base: "http://127.0.0.1:1", http: &http.Client{}}
+	plan, err := c.discoverModels(false)
+	if err != nil || plan.Switching || !strings.Contains(plan.summary(), "single run") {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
+}
+
+func checkDiscoverModelsGPUModeDisabled(t *testing.T) {
+	f := standardFake()
+	f.gpuMode = false
+	plan, err := newFake(t, f).discoverModels(true)
+	if err != nil || plan.Switching || !strings.Contains(plan.Note, "GPU mode is not enabled") {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
+}
+
+// checkDiscoverModelsUnavailableStatus runs discoverModels against a fake
+// that answers active-model status with the given HTTP code, expecting a
+// graceful "not available" single-run plan. Extracted, along with its
+// sibling checkDiscoverModels* helpers, to keep TestDiscoverModelsFallbacks
+// under the cognitive-complexity limit.
+func checkDiscoverModelsUnavailableStatus(t *testing.T, code int) {
+	t.Helper()
+	f := standardFake()
+	f.activeCode = code
+	plan, err := newFake(t, f).discoverModels(true)
+	if err != nil || plan.Switching || !strings.Contains(plan.Note, "not available") {
+		t.Fatalf("code %d: plan = %+v, err = %v", code, plan, err)
+	}
+}
+
+func checkDiscoverModelsUnexpectedStatus(t *testing.T) {
+	f := standardFake()
+	f.activeCode = http.StatusInternalServerError
+	plan, err := newFake(t, f).discoverModels(true)
+	if err == nil || plan.Switching {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
+}
+
+func checkDiscoverModelsNoModels(t *testing.T) {
+	f := standardFake()
+	f.defaultName, f.rows = "", nil
+	plan, err := newFake(t, f).discoverModels(true)
+	if err != nil || plan.Switching || !strings.Contains(plan.Note, "no chat models") {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
+}
+
+func checkDiscoverModelsUnreachableHost(t *testing.T) {
+	c := &client{base: "http://127.0.0.1:1", http: &http.Client{Timeout: time.Second}}
+	if plan, err := c.discoverModels(true); err == nil || plan.Switching {
+		t.Fatalf("plan = %+v, err = %v", plan, err)
+	}
 }
 
 func TestLabelChecks(t *testing.T) {
@@ -521,107 +569,133 @@ func TestCheckPublicChatNoModelSettings(t *testing.T) {
 
 // settingsFake is an admin API stand-in for the chat-model CRUD/validation checks: it validates like the
 // real server (the same 400 messages) and stores rows in memory.
+// validateChatModelSettings applies settingsFake's validation rules (the
+// same bounds the real admin server enforces) to a chat-model request body,
+// returning the 400 message for the first rule violated, or "" if none.
+// Extracted out of settingsFake to keep its own cognitive complexity under
+// control.
+func validateChatModelSettings(b map[string]any) string {
+	num := func(k string) (float64, bool) { v, ok := b[k].(float64); return v, ok }
+	if v, ok := num("max_context_tokens"); ok && v < 0 {
+		return "max_context_tokens must not be negative"
+	}
+	if v, ok := num("completion_timeout_seconds"); ok && v < 0 {
+		return "completion_timeout_seconds must not be negative"
+	}
+	if v, ok := num("completion_timeout_seconds"); ok && v > 1800 {
+		return "completion_timeout_seconds must not exceed 1800"
+	}
+	if v, ok := num("temperature"); ok && (v < 0 || v > 2) {
+		return "temperature must be between 0 and 2"
+	}
+	if v, ok := num("top_p"); ok && (v <= 0 || v > 1) {
+		return "top_p must be greater than 0 and at most 1"
+	}
+	if v, ok := num("top_k"); ok && v < 0 {
+		return "top_k must not be negative"
+	}
+	if v, ok := num("max_output_tokens"); ok && v <= 0 {
+		return "max_output_tokens must be greater than 0"
+	}
+	if s, _ := b["system_prompt_addition"].(string); len(s) > 20000 {
+		return "system_prompt_addition too long"
+	}
+	return ""
+}
+
+// settingsFakeState backs settingsFake's http.Handler: it holds the
+// in-memory chat-model rows and validation toggle each handler method
+// needs, so the endpoint handlers can be named methods instead of closures
+// nested inside settingsFake itself (also extracted to keep settingsFake's
+// own cognitive complexity under control).
+type settingsFakeState struct {
+	mu          sync.Mutex
+	rows        map[string]adminChatModel
+	n           int
+	endpoint    map[string]any
+	leakInvalid bool
+}
+
+func (s *settingsFakeState) handleChatEndpoint(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method == http.MethodGet {
+		_ = json.NewEncoder(w).Encode(s.endpoint)
+		return
+	}
+	var b map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	if msg := validateChatModelSettings(b); msg != "" {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(s.endpoint)
+}
+
+func (s *settingsFakeState) handleChatModels(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method == http.MethodGet {
+		list := []adminChatModel{}
+		for _, m := range s.rows {
+			list = append(list, m)
+		}
+		_ = json.NewEncoder(w).Encode(list)
+		return
+	}
+	var b map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&b)
+	raw, _ := json.Marshal(b)
+	var m adminChatModel
+	_ = json.Unmarshal(raw, &m)
+	for _, o := range s.rows {
+		if o.Model == m.Model {
+			http.Error(w, "duplicate", http.StatusBadRequest)
+			return
+		}
+	}
+	if msg := validateChatModelSettings(b); msg != "" && !s.leakInvalid {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
+	s.n++
+	m.ID = fmt.Sprintf("row%d", s.n)
+	s.rows[m.ID] = m
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(m)
+}
+
+func (s *settingsFakeState) handleChatModelRow(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := strings.TrimPrefix(r.URL.Path, pathAdminChatModels+"/")
+	if _, ok := s.rows[id]; !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		delete(s.rows, id)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	var m adminChatModel
+	_ = json.NewDecoder(r.Body).Decode(&m)
+	m.ID = id
+	s.rows[id] = m
+	_ = json.NewEncoder(w).Encode(m)
+}
+
 func settingsFake(t *testing.T, leakInvalid bool) *client {
 	t.Helper()
-	var mu sync.Mutex
-	rows := map[string]adminChatModel{}
-	n := 0
-	endpoint := map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil, "thinking_supported": false, "thinking_default": false}
-	invalid := func(b map[string]any) string {
-		num := func(k string) (float64, bool) { v, ok := b[k].(float64); return v, ok }
-		if v, ok := num("max_context_tokens"); ok && v < 0 {
-			return "max_context_tokens must not be negative"
-		}
-		if v, ok := num("completion_timeout_seconds"); ok && v < 0 {
-			return "completion_timeout_seconds must not be negative"
-		}
-		if v, ok := num("completion_timeout_seconds"); ok && v > 1800 {
-			return "completion_timeout_seconds must not exceed 1800"
-		}
-		if v, ok := num("temperature"); ok && (v < 0 || v > 2) {
-			return "temperature must be between 0 and 2"
-		}
-		if v, ok := num("top_p"); ok && (v <= 0 || v > 1) {
-			return "top_p must be greater than 0 and at most 1"
-		}
-		if v, ok := num("top_k"); ok && v < 0 {
-			return "top_k must not be negative"
-		}
-		if v, ok := num("max_output_tokens"); ok && v <= 0 {
-			return "max_output_tokens must be greater than 0"
-		}
-		if s, _ := b["system_prompt_addition"].(string); len(s) > 20000 {
-			return "system_prompt_addition too long"
-		}
-		return ""
+	state := &settingsFakeState{
+		rows:        map[string]adminChatModel{},
+		leakInvalid: leakInvalid,
+		endpoint:    map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil, "thinking_supported": false, "thinking_default": false},
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc(pathAdminChatEndpoint, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(endpoint)
-			return
-		}
-		var b map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&b)
-		if msg := invalid(b); msg != "" {
-			http.Error(w, msg, http.StatusBadRequest)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(endpoint)
-	})
-	mux.HandleFunc(pathAdminChatModels, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodGet {
-			list := []adminChatModel{}
-			for _, m := range rows {
-				list = append(list, m)
-			}
-			_ = json.NewEncoder(w).Encode(list)
-			return
-		}
-		var b map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&b)
-		raw, _ := json.Marshal(b)
-		var m adminChatModel
-		_ = json.Unmarshal(raw, &m)
-		for _, o := range rows {
-			if o.Model == m.Model {
-				http.Error(w, "duplicate", http.StatusBadRequest)
-				return
-			}
-		}
-		if msg := invalid(b); msg != "" && !leakInvalid {
-			http.Error(w, msg, http.StatusBadRequest)
-			return
-		}
-		n++
-		m.ID = fmt.Sprintf("row%d", n)
-		rows[m.ID] = m
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(m)
-	})
-	mux.HandleFunc(pathAdminChatModels+"/", func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		id := strings.TrimPrefix(r.URL.Path, pathAdminChatModels+"/")
-		if _, ok := rows[id]; !ok {
-			http.NotFound(w, r)
-			return
-		}
-		if r.Method == http.MethodDelete {
-			delete(rows, id)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		var m adminChatModel
-		_ = json.NewDecoder(r.Body).Decode(&m)
-		m.ID = id
-		rows[id] = m
-		_ = json.NewEncoder(w).Encode(m)
-	})
+	mux.HandleFunc(pathAdminChatEndpoint, state.handleChatEndpoint)
+	mux.HandleFunc(pathAdminChatModels, state.handleChatModels)
+	mux.HandleFunc(pathAdminChatModels+"/", state.handleChatModelRow)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return &client{base: srv.URL, host: "fake", http: srv.Client()}
@@ -658,49 +732,57 @@ func TestRunForModelsRestoresOnASignal(t *testing.T) {
 		original string
 		wantCode int
 	}{{"ok", "", 130}, {"failed restore", "gone", 1}} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := standardFake()
-			c := newFake(t, f)
-			plan, _ := c.discoverModels(true)
-			plan.OriginalID = tc.original
-			codes := make(chan int, 1)
-			old := exitFunc
-			exitFunc = func(code int) { codes <- code }
-			t.Cleanup(func() { exitFunc = old })
-			release := make(chan struct{})
-			finished := make(chan struct{})
-			go func() {
-				defer close(finished)
-				c.runForModels(plan, okLogin, func(label string) tally {
-					if label == "First" {
-						_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
-						select {
-						case code := <-codes:
-							codes <- code
-						case <-time.After(5 * time.Second):
-						}
-						close(release)
-					}
-					return tally{}
-				})
-			}()
-			select {
-			case code := <-codes:
-				if code != tc.wantCode {
-					t.Fatalf("exit code = %d, want %d", code, tc.wantCode)
+		t.Run(tc.name, func(t *testing.T) { checkRunForModelsRestoresOnASignal(t, tc.original, tc.wantCode) })
+	}
+}
+
+// checkRunForModelsRestoresOnASignal drives one TestRunForModelsRestoresOnASignal
+// case: it starts runForModels in the background, sends SIGINT mid-run, and
+// verifies the process exits with wantCode and (when the restore succeeds)
+// that the original model id is restored. Extracted to keep the table test
+// itself under the cognitive-complexity limit.
+func checkRunForModelsRestoresOnASignal(t *testing.T, original string, wantCode int) {
+	t.Helper()
+	f := standardFake()
+	c := newFake(t, f)
+	plan, _ := c.discoverModels(true)
+	plan.OriginalID = original
+	codes := make(chan int, 1)
+	old := exitFunc
+	exitFunc = func(code int) { codes <- code }
+	t.Cleanup(func() { exitFunc = old })
+	release := make(chan struct{})
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		c.runForModels(plan, okLogin, func(label string) tally {
+			if label == "First" {
+				_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+				select {
+				case code := <-codes:
+					codes <- code
+				case <-time.After(5 * time.Second):
 				}
-			case <-time.After(5 * time.Second):
-				t.Fatal("signal did not trigger the restore and exit")
+				close(release)
 			}
-			<-release
-			<-finished
-			if tc.original == "" {
-				f.mu.Lock()
-				defer f.mu.Unlock()
-				if f.activeID != "" {
-					t.Fatalf("active = %q, want the original restored by the signal handler", f.activeID)
-				}
-			}
+			return tally{}
 		})
+	}()
+	select {
+	case code := <-codes:
+		if code != wantCode {
+			t.Fatalf("exit code = %d, want %d", code, wantCode)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("signal did not trigger the restore and exit")
+	}
+	<-release
+	<-finished
+	if original == "" {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.activeID != "" {
+			t.Fatalf("active = %q, want the original restored by the signal handler", f.activeID)
+		}
 	}
 }

@@ -24,21 +24,49 @@ import (
 	"searchengine/internal/domain"
 )
 
-// TestChatThinking_EndToEndWithStubBackend proves, over the real stack
-// (sqlrepo, httpchat, ChatService, restapi with real sessions) against a stub
-// OpenAI backend that returns reasoning text, that the thinking reaches the
-// job's owner in the job result, in either upstream field name -- and never
-// anywhere it must not be: not in the answer, not in a later turn's upstream
-// request, not for another user. (A pinned chat stores it as a display-only
-// extra of the assistant message, see TestChatExtras_PersistAcrossReload.)
-func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
+// chatThinkingEnv is the wired-up stack TestChatThinking_EndToEndWithStubBackend
+// drives: a real repo+chat service+restapi stack with a stub upstream that
+// answers from a fixed reasoning-bearing script, two logged-in users and one
+// owner's pinned chat.
+type chatThinkingEnv struct {
+	t          *testing.T
+	ctx        context.Context
+	repo       *sqlrepo.Repository
+	alice, bob *e2eClient
+	pinnedID   string
+	mu         *sync.Mutex
+	raw        *[]string
+}
+
+func (e chatThinkingEnv) body(i int) string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return (*e.raw)[i]
+}
+
+func (e chatThinkingEnv) bodies() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]string(nil), *e.raw...)
+}
+
+func chatThinkingUser(text string) map[string]string {
+	return map[string]string{"role": "user", "content": text}
+}
+
+// setupChatThinkingEnv builds the real stack (sqlrepo, httpchat, ChatService,
+// restapi with real sessions) against a stub OpenAI backend whose three
+// scripted replies carry reasoning text under both upstream field names
+// (then none), with two logged-in users and one owner's pinned chat.
+func setupChatThinkingEnv(t *testing.T) chatThinkingEnv {
+	t.Helper()
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
 	repo, err := sqlrepo.New(ctx, "sqlite", fmt.Sprintf("file:chatthinking%d?mode=memory&cache=shared", n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 
 	// The stub answers each request from replies in order, recording raw bodies.
 	var mu sync.Mutex
@@ -60,7 +88,7 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprint(w, replies[i])
 	}))
-	defer stub.Close()
+	t.Cleanup(stub.Close)
 
 	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
 		BaseURL: stub.URL, Model: "m", Enabled: true, CompletionTimeoutSeconds: 30, UpdatedAt: time.Now().UTC(),
@@ -87,9 +115,9 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 
 	h := restapi.New(restapi.Config{Chat: svc, Users: repo, Chats: repo})
 	searchAPI := httptest.NewServer(h.RoutesSearch())
-	defer searchAPI.Close()
+	t.Cleanup(searchAPI.Close)
 	adminAPI := httptest.NewServer(h.RoutesAdmin())
-	defer adminAPI.Close()
+	t.Cleanup(adminAPI.Close)
 	login := func(user string) *e2eClient {
 		jar, _ := cookiejar.New(nil)
 		c := &http.Client{Jar: jar, Transport: &http.Transport{DisableKeepAlives: true}}
@@ -101,12 +129,22 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 		resp.Body.Close()
 		return &e2eClient{t: t, base: searchAPI.URL, http: c}
 	}
-	alice, bob := login("alice"), login("bob")
-	user := func(text string) map[string]string { return map[string]string{"role": "user", "content": text} }
 
-	// Turn 1: reasoning_content.
-	id1 := alice.start(map[string]any{"messages": []map[string]string{user("question one")}, "chat_id": pinned.ID})
-	job1 := alice.pollUntil(id1, "done")
+	return chatThinkingEnv{
+		t: t, ctx: ctx, repo: repo, alice: login("alice"), bob: login("bob"),
+		pinnedID: pinned.ID, mu: &mu, raw: &rawBodies,
+	}
+}
+
+// runChatThinkingTurn1 drives a turn with reasoning_content, checks the job
+// result's thinking block, confirms another user cannot read it, and confirms
+// the pinned chat stores it only as the assistant message's display-only
+// extra, never inside the answer, and never on the user's own message.
+func runChatThinkingTurn1(e chatThinkingEnv) {
+	t := e.t
+	t.Helper()
+	id1 := e.alice.start(map[string]any{"messages": []map[string]string{chatThinkingUser("question one")}, "chat_id": e.pinnedID})
+	job1 := e.alice.pollUntil(id1, "done")
 	if job1["answer"] != "first answer" {
 		t.Fatalf("answer = %v", job1["answer"])
 	}
@@ -118,12 +156,10 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 		t.Errorf("thinking block = %v", b)
 	}
 
-	// (a) Another user cannot read it; (c) the pinned chat stores it only as the
-	// assistant message's display-only thinking block, never inside the answer.
-	if code, _, raw := bob.call(http.MethodGet, "/chat/jobs/"+id1, nil); code != 404 || strings.Contains(string(raw), "THOUGHT") {
+	if code, _, raw := e.bob.call(http.MethodGet, "/chat/jobs/"+id1, nil); code != 404 || strings.Contains(string(raw), "THOUGHT") {
 		t.Errorf("bob poll: %d %s", code, raw)
 	}
-	chat, err := repo.GetChat(ctx, "ua", pinned.ID)
+	chat, err := e.repo.GetChat(e.ctx, "ua", e.pinnedID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,45 +172,74 @@ func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
 	if chat.History[0].HasExtras() {
 		t.Errorf("user message carries extras: %+v", chat.History[0])
 	}
+}
 
-	// Turn 2 (the page resends role/content only, as toWireHistory does -- but
-	// even a client that echoes the thinking back inside a message must not get
-	// it to the model): reasoning, the newer field name.
-	id2 := alice.start(map[string]any{
+// runChatThinkingTurn2 sends the wire-shaped history for a second turn, with
+// the client echoing turn 1's thinking back inside the assistant message
+// (as a crafted client, or a stale page, might) and confirms neither upstream
+// request field name leaks it to the model.
+func runChatThinkingTurn2(e chatThinkingEnv) {
+	t := e.t
+	t.Helper()
+	id2 := e.alice.start(map[string]any{
 		"messages": []map[string]any{
 			{"role": "user", "content": "question one"},
 			{"role": "assistant", "content": "first answer", "thinking": []map[string]any{{"round": 1, "text": "THOUGHT-ONE: weigh the options"}}, "reasoning_content": "THOUGHT-ONE: weigh the options"},
 			{"role": "user", "content": "question two"},
 		},
-		"chat_id": pinned.ID,
+		"chat_id": e.pinnedID,
 	})
-	job2 := alice.pollUntil(id2, "done")
-	blocks, _ = job2["thinking"].([]any)
+	job2 := e.alice.pollUntil(id2, "done")
+	blocks, _ := job2["thinking"].([]any)
 	if job2["answer"] != "second answer" || len(blocks) != 1 || blocks[0].(map[string]any)["text"] != "THOUGHT-TWO: newer vLLM field" {
 		t.Fatalf("turn 2 = %v", job2)
 	}
-	mu.Lock()
-	second := rawBodies[1]
-	mu.Unlock()
+	second := e.body(1)
 	if !strings.Contains(second, "first answer") || !strings.Contains(second, "question two") {
 		t.Fatalf("second upstream request lost the history: %s", second)
 	}
 	if strings.Contains(second, "THOUGHT") || strings.Contains(second, "reasoning") || strings.Contains(second, "thinking") {
 		t.Errorf("second upstream request contains thinking: %s", second)
 	}
+}
 
-	// Turn 3: no reasoning from upstream -> no "thinking" key; and no request
-	// so far ever carried any thinking text.
-	id3 := alice.start(map[string]any{"messages": []map[string]string{user("question three")}})
-	job3 := alice.pollUntil(id3, "done")
+// runChatThinkingTurn3 drives a turn whose stub reply carries no reasoning at
+// all, confirms the job result has no "thinking" key, and confirms no request
+// across all three turns ever carried any thinking text.
+func runChatThinkingTurn3(e chatThinkingEnv) {
+	t := e.t
+	t.Helper()
+	id3 := e.alice.start(map[string]any{"messages": []map[string]string{chatThinkingUser("question three")}})
+	job3 := e.alice.pollUntil(id3, "done")
 	if _, has := job3["thinking"]; has || job3["answer"] != "third answer" {
 		t.Errorf("turn 3 = %v", job3)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	for i, body := range rawBodies {
+	for i, body := range e.bodies() {
 		if strings.Contains(body, "THOUGHT") {
 			t.Errorf("upstream request %d carries thinking: %s", i, body)
 		}
 	}
+}
+
+// TestChatThinking_EndToEndWithStubBackend proves, over the real stack
+// (sqlrepo, httpchat, ChatService, restapi with real sessions) against a stub
+// OpenAI backend that returns reasoning text, that the thinking reaches the
+// job's owner in the job result, in either upstream field name -- and never
+// anywhere it must not be: not in the answer, not in a later turn's upstream
+// request, not for another user. (A pinned chat stores it as a display-only
+// extra of the assistant message, see TestChatExtras_PersistAcrossReload.)
+func TestChatThinking_EndToEndWithStubBackend(t *testing.T) {
+	env := setupChatThinkingEnv(t)
+
+	// Turn 1: reasoning_content.
+	runChatThinkingTurn1(env)
+
+	// Turn 2 (the page resends role/content only, as toWireHistory does -- but
+	// even a client that echoes the thinking back inside a message must not get
+	// it to the model): reasoning, the newer field name.
+	runChatThinkingTurn2(env)
+
+	// Turn 3: no reasoning from upstream -> no "thinking" key; and no request
+	// so far ever carried any thinking text.
+	runChatThinkingTurn3(env)
 }

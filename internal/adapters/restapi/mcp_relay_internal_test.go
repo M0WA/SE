@@ -515,17 +515,7 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	wantTools := map[string]bool{"run_shell": false, "read_file": false, "write_file": false}
-	for _, tool := range tools.Tools {
-		if _, ok := wantTools[tool.Name]; ok {
-			wantTools[tool.Name] = true
-		}
-	}
-	for name, seen := range wantTools {
-		if !seen {
-			t.Errorf("expected tool %q advertised, got %+v", name, tools.Tools)
-		}
-	}
+	assertRelayToolsAdvertised(t, tools.Tools, "run_shell", "read_file", "write_file")
 
 	callsArgs := map[string]map[string]any{
 		"run_shell":  {"command": "ls"},
@@ -533,30 +523,7 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 		"write_file": {"path": "/tmp/x", "content": "hi"},
 	}
 	for toolName, wantOutput := range outputs {
-		// Only the very first call races the simulated host-agent's goroutine actually reaching
-		// its blocking GET .../next-job (real network + handler scheduling latency, not just this
-		// goroutine's own dispatch) -- EnqueueJob fails fast with "no agent connected" if it loses
-		// that race, exactly as it would in production for an agent that hasn't polled yet. Retry
-		// briefly instead of guessing a fixed sleep: deterministic and fast on an idle machine,
-		// tolerant of a loaded CI runner, and still a real failure if no agent ever shows up.
-		var result *gosdkmcp.CallToolResult
-		var err error
-		var text string
-		deadline := time.Now().Add(2 * time.Second)
-		for {
-			result, err = mcpClient0CallTool(session, toolName, callsArgs[toolName])
-			if err != nil {
-				break
-			}
-			text = flattenMCPContent(result.Content)
-			if !result.IsError || !strings.Contains(text, "no agent is currently connected") || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		if err != nil {
-			t.Fatalf("CallTool(%s): %v", toolName, err)
-		}
+		result, text := callRelayToolRetryingNoAgent(t, session, toolName, callsArgs[toolName])
 		if result.IsError || text != wantOutput {
 			t.Errorf("%s: unexpected tool result: isError=%v text=%q", toolName, result.IsError, text)
 		}
@@ -565,6 +532,53 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 	if err := <-hostDone; err != nil {
 		t.Fatalf("simulated host-agent error: %v", err)
 	}
+}
+
+// assertRelayToolsAdvertised checks that every name in want appears among
+// the tools the relay's ListTools call returned.
+func assertRelayToolsAdvertised(t *testing.T, got []*gosdkmcp.Tool, want ...string) {
+	t.Helper()
+	seen := make(map[string]bool, len(want))
+	for _, tool := range got {
+		seen[tool.Name] = true
+	}
+	for _, name := range want {
+		if !seen[name] {
+			t.Errorf("expected tool %q advertised, got %+v", name, got)
+		}
+	}
+}
+
+// callRelayToolRetryingNoAgent calls a relay tool, retrying briefly on "no
+// agent is currently connected". Only the very first call races the
+// simulated host-agent's goroutine actually reaching its blocking GET
+// .../next-job (real network + handler scheduling latency, not just this
+// goroutine's own dispatch) -- EnqueueJob fails fast with "no agent
+// connected" if it loses that race, exactly as it would in production for an
+// agent that hasn't polled yet. Retrying briefly is deterministic and fast on
+// an idle machine, tolerant of a loaded CI runner, and still a real failure
+// if no agent ever shows up.
+func callRelayToolRetryingNoAgent(t *testing.T, session *gosdkmcp.ClientSession, toolName string, args map[string]any) (*gosdkmcp.CallToolResult, string) {
+	t.Helper()
+	var result *gosdkmcp.CallToolResult
+	var err error
+	var text string
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		result, err = mcpClient0CallTool(session, toolName, args)
+		if err != nil {
+			break
+		}
+		text = flattenMCPContent(result.Content)
+		if !result.IsError || !strings.Contains(text, "no agent is currently connected") || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("CallTool(%s): %v", toolName, err)
+	}
+	return result, text
 }
 
 // TestMCPClientProvider_Open_AgainstRelayHandler_FullRoundTrip is

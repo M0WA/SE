@@ -1486,6 +1486,23 @@ func TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig(t *t
 	repo := newTestRepo(t)
 	ctx := context.Background()
 
+	job, doneUpload, failedUpload, queuedUpload, derived, config := seedClearContentFixture(t, repo, ctx)
+
+	if err := repo.ClearContent(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	assertClearContentOutcome(t, repo, ctx, job, doneUpload, failedUpload, queuedUpload, derived, config)
+}
+
+// seedClearContentFixture populates a document (with an alias), a finished
+// crawl job, three upload jobs in each of the states ClearContent must treat
+// differently (done/failed/queued), and both the derived status settings and
+// the config settings ClearContent must leave untouched -- extracted so the
+// main test reads as setup/act/assert rather than one long function.
+func seedClearContentFixture(t *testing.T, repo *sqlrepo.Repository, ctx context.Context) (job domain.CrawlJob, doneUpload, failedUpload, queuedUpload domain.DocumentJob, derived, config []string) {
+	t.Helper()
+
 	doc := domain.Document{ID: "doc-a", URL: "https://a.example/", Title: "A", Text: "content", Links: []string{"https://a.example/b"}}
 	if err := repo.SaveDocument(ctx, doc, map[string][]float32{domain.EmbeddingProviderHash: {1}}, 100, 2); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1493,7 +1510,8 @@ func TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig(t *t
 	if err := repo.RecordDocumentAlias(ctx, "https://alias.example/", "doc-a", domain.DocumentAliasReasonCanonicalTag); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	job, err := repo.Create(ctx, domain.CrawlJobRequest{SeedURLs: []string{"https://a.example/"}, MaxPages: 5})
+	var err error
+	job, err = repo.Create(ctx, domain.CrawlJobRequest{SeedURLs: []string{"https://a.example/"}, MaxPages: 5})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1503,25 +1521,25 @@ func TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig(t *t
 	if err := repo.MarkDone(ctx, job.ID); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	doneUpload, err := repo.CreateDocumentJob(ctx, "done.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	doneUpload, err = repo.CreateDocumentJob(ctx, "done.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if err := repo.MarkDocumentJobDone(ctx, doneUpload.ID, "doc-a", 3); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	failedUpload, err := repo.CreateDocumentJob(ctx, "bad.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	failedUpload, err = repo.CreateDocumentJob(ctx, "bad.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if err := repo.MarkDocumentJobFailed(ctx, failedUpload.ID, errors.New("boom")); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	queuedUpload, err := repo.CreateDocumentJob(ctx, "queued.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
+	queuedUpload, err = repo.CreateDocumentJob(ctx, "queued.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	derived := []string{
+	derived = []string{
 		ports.SettingsKeyPageRankStatus, ports.SettingsKeyEmbeddingRecomputeStatus,
 		ports.SettingsKeyContentDedupStatus, ports.SettingsKeySearchReindexStatus,
 		ports.SettingsKeySearchReindexCancel,
@@ -1531,16 +1549,20 @@ func TestClearContent_DeletesContentAndItsDerivedStateButKeepsJobsAndConfig(t *t
 			t.Fatalf("unexpected error: %v", err)
 		}
 	}
-	config := []string{ports.SettingsKeyOperational, ports.SettingsKeyTuning, ports.SettingsKeyOverrides, ports.SettingsKeyEmbeddingEndpointsMigrated}
+	config = []string{ports.SettingsKeyOperational, ports.SettingsKeyTuning, ports.SettingsKeyOverrides, ports.SettingsKeyEmbeddingEndpointsMigrated}
 	for _, k := range config {
 		if err := repo.SaveSetting(ctx, k, `{"UserAgent":"kept"}`); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	}
+	return job, doneUpload, failedUpload, queuedUpload, derived, config
+}
 
-	if err := repo.ClearContent(ctx); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+// assertClearContentOutcome checks every table/setting ClearContent must
+// have emptied or left alone, given the fixture seedClearContentFixture
+// built -- extracted so the main test's own body stays setup/act/assert.
+func assertClearContentOutcome(t *testing.T, repo *sqlrepo.Repository, ctx context.Context, job domain.CrawlJob, doneUpload, failedUpload, queuedUpload domain.DocumentJob, derived, config []string) {
+	t.Helper()
 
 	counts, err := repo.TableRowCounts(ctx)
 	if err != nil {

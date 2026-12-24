@@ -2323,6 +2323,43 @@
     }
   }
 
+  // handleChatPostNetworkFailure reacts to one postChatOnce() network/timeout error: gives up
+  // (ending the job) once retries are exhausted or the job was stopped/replaced meanwhile, else
+  // backs off and reports that the caller should retry. Extracted out of postChatTurn to keep that
+  // function's own cognitive complexity down.
+  async function handleChatPostNetworkFailure(tab, job, err, attempt) {
+    if (job.stopped || tab.job !== job) return 'stop';
+    if (attempt >= chatJobConfig.postRetries) {
+      // Nothing was created, or the retries could not tell -- a network-level failure has no
+      // server text, so a generic message is all there is; log the real error for debugging.
+      console.error('chat request failed:', err);
+      endChatJob(tab, job, 'Chat failed: could not reach the server.');
+      return 'stop';
+    }
+    job.failures++;
+    renderJobStatus(tab);
+    await chatJobSleep(job, Math.min(chatJobConfig.postRetryBaseMs * Math.pow(2, attempt), chatJobConfig.backoffMaxMs));
+    if (job.stopped || tab.job !== job) return 'stop';
+    return 'retry';
+  }
+
+  // handleChatBusyResult reacts to a 409 chat_busy response: this chat already has a running turn
+  // (another tab/device, or one resumed after a reload), so this attempt was not accepted -- its
+  // message goes back to the input and the page just waits for the turn that is running. Extracted
+  // out of postChatTurn to keep that function's own cognitive complexity down.
+  function handleChatBusyResult(tab, job, content, result) {
+    const h = tab.history;
+    if (h.length === job.base && h[h.length - 1]?.role === 'user' && h[h.length - 1].content === content) {
+      h.pop();
+      job.base = h.length;
+      if (tab.id === activeTabId) {
+        renderActiveTab();
+        if (!chatInput.value) chatInput.value = content;
+      }
+    }
+    return result.data.job_id;
+  }
+
   // postChatTurn POSTs the turn, retrying network failures (same request_id) with backoff. Returns
   // the accepted job id, or null after having reported why there is none.
   async function postChatTurn(tab, job, body, content) {
@@ -2332,18 +2369,7 @@
       try {
         result = await postChatOnce(payload);
       } catch (err) {
-        if (job.stopped || tab.job !== job) return null;
-        if (attempt >= chatJobConfig.postRetries) {
-          // Nothing was created, or the retries could not tell -- a network-level failure has no
-          // server text, so a generic message is all there is; log the real error for debugging.
-          console.error('chat request failed:', err);
-          endChatJob(tab, job, 'Chat failed: could not reach the server.');
-          return null;
-        }
-        job.failures++;
-        renderJobStatus(tab);
-        await chatJobSleep(job, Math.min(chatJobConfig.postRetryBaseMs * Math.pow(2, attempt), chatJobConfig.backoffMaxMs));
-        if (job.stopped || tab.job !== job) return null;
+        if ((await handleChatPostNetworkFailure(tab, job, err, attempt)) === 'stop') return null;
         continue;
       }
       job.failures = 0;
@@ -2352,19 +2378,7 @@
         return null;
       }
       if (result.status === 409 && result.data?.error === 'chat_busy' && typeof result.data.job_id === 'string') {
-        // This chat already has a running turn (another tab/device, or one resumed after a reload):
-        // this attempt was not accepted, so its message goes back to the input and the page just
-        // waits for the turn that is running.
-        const h = tab.history;
-        if (h.length === job.base && h[h.length - 1]?.role === 'user' && h[h.length - 1].content === content) {
-          h.pop();
-          job.base = h.length;
-          if (tab.id === activeTabId) {
-            renderActiveTab();
-            if (!chatInput.value) chatInput.value = content;
-          }
-        }
-        return result.data.job_id;
+        return handleChatBusyResult(tab, job, content, result);
       }
       if (!result.ok) {
         endChatJob(tab, job, chatFailureMessage(result.status, result.text));

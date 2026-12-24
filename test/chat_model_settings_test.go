@@ -70,19 +70,39 @@ func messageContents(body map[string]any) []string {
 	return out
 }
 
-// TestChatTurn_PerModelSettingsReachBackend wires the real production stack
-// (sqlrepo on SQLite, httpchat.Client, application.ChatService) against a
-// stub OpenAI-style backend and proves that a turn against the active model
-// sends that model's sampling parameters only when set, applies its prompt
-// addition, and trims history to that model's own context budget.
-func TestChatTurn_PerModelSettingsReachBackend(t *testing.T) {
+// chatModelSettingsEnv is the stack TestChatTurn_PerModelSettingsReachBackend
+// exercises: a real ChatService over sqlrepo against a stub backend, with an
+// endpoint and two chat-model rows ("tuned": sampling + addition + a small
+// context budget, "bare": nothing set) already created.
+type chatModelSettingsEnv struct {
+	t       *testing.T
+	ctx     context.Context
+	repo    *sqlrepo.Repository
+	backend *stubChatBackend
+	svc     *application.ChatService
+	history []domain.ChatMessage
+}
+
+func (e chatModelSettingsEnv) activate(id string) {
+	e.t.Helper()
+	if err := e.repo.SetActiveChatModel(e.ctx, domain.ActiveChatModel{ModelID: id}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// setupChatModelSettingsEnv wires the real production stack (sqlrepo on
+// SQLite, httpchat.Client, application.ChatService) against a stub
+// OpenAI-style backend, with an endpoint and a "tuned"/"bare" chat-model row
+// pair already seeded.
+func setupChatModelSettingsEnv(t *testing.T) chatModelSettingsEnv {
+	t.Helper()
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
 	repo, err := sqlrepo.New(ctx, "sqlite", fmt.Sprintf("file:modelsettings%d?mode=memory&cache=shared", n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 
 	backend := newStubChatBackend(t)
 	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{WebSearchEnabled: true,
@@ -109,99 +129,135 @@ func TestChatTurn_PerModelSettingsReachBackend(t *testing.T) {
 	svc := application.NewChatService(repo, httpchat.New(), nil, nil, nil, nil, repo, application.VisionConfig{})
 	svc.SetActiveChatModelStore(repo)
 
-	history := []domain.ChatMessage{
-		{Role: domain.ChatRoleUser, Content: strings.Repeat("a", 200)},
-		{Role: domain.ChatRoleAssistant, Content: strings.Repeat("b", 200)},
-		{Role: domain.ChatRoleUser, Content: "latest question"},
+	return chatModelSettingsEnv{
+		t: t, ctx: ctx, repo: repo, backend: backend, svc: svc,
+		history: []domain.ChatMessage{
+			{Role: domain.ChatRoleUser, Content: strings.Repeat("a", 200)},
+			{Role: domain.ChatRoleAssistant, Content: strings.Repeat("b", 200)},
+			{Role: domain.ChatRoleUser, Content: "latest question"},
+		},
 	}
-	activate := func(id string) {
-		t.Helper()
-		if err := repo.SetActiveChatModel(ctx, domain.ActiveChatModel{ModelID: id}); err != nil {
-			t.Fatal(err)
+}
+
+// testChatModelSettingsTuned proves a row with sampling, a prompt addition
+// and a small context budget sends every explicit (even zero) sampling value,
+// merges the two system prompts into one message, and trims history to the
+// row's own budget while keeping the newest message.
+func testChatModelSettingsTuned(e chatModelSettingsEnv) {
+	t := e.t
+	t.Helper()
+	e.activate("tuned")
+	res, err := e.svc.Chat(e.ctx, e.history, application.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := e.backend.last(t)
+	if body["model"] != "tuned-upstream" {
+		t.Errorf("model = %v", body["model"])
+	}
+	// Explicit zero values are sent, not dropped.
+	for key, want := range map[string]float64{"temperature": 0, "top_p": 0.9, "top_k": 0, "max_tokens": 256} {
+		got, ok := body[key]
+		if !ok || got != want {
+			t.Errorf("%s = %v (present=%v), want %v", key, got, ok, want)
 		}
 	}
+	contents := messageContents(body)
+	// The backend gets one system message: the leading prompts are merged (some chat
+	// templates reject a second system message), the global prompt first.
+	if len(contents) < 2 || contents[0] != "global prompt\n\nmodel specific rules" {
+		t.Errorf("want one system message with the global prompt then the model addition, got %q", contents)
+	}
+	if !res.ContextTrimmed || res.TokenUsage.MaxContextTokens != 60 {
+		t.Errorf("want trimming to the row's budget 60, got trimmed=%v usage=%+v", res.ContextTrimmed, res.TokenUsage)
+	}
+	for _, c := range contents {
+		if strings.HasPrefix(c, "aaaa") {
+			t.Errorf("oldest message should have been trimmed away: %d messages sent", len(contents))
+		}
+	}
+	if last := contents[len(contents)-1]; last != "latest question" {
+		t.Errorf("newest message must survive trimming, got %q", last)
+	}
+}
+
+// testChatModelSettingsBare proves a row with nothing set sends no sampling
+// keys at all and never trims (a budget of 0 is "no limit", not "inherit the
+// endpoint's").
+func testChatModelSettingsBare(e chatModelSettingsEnv) {
+	t := e.t
+	t.Helper()
+	e.activate("bare")
+	res, err := e.svc.Chat(e.ctx, e.history, application.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := e.backend.last(t)
+	if body["model"] != "bare-upstream" {
+		t.Errorf("model = %v", body["model"])
+	}
+	for _, key := range []string{"temperature", "top_p", "top_k", "max_tokens"} {
+		if v, ok := body[key]; ok {
+			t.Errorf("%s must be omitted when unset, got %v", key, v)
+		}
+	}
+	contents := messageContents(body)
+	if len(contents) != 4 || contents[0] != "global prompt" {
+		t.Errorf("want global prompt + 3 untrimmed messages, got %d: %q", len(contents), contents)
+	}
+	if res.ContextTrimmed || res.TokenUsage.MaxContextTokens != 0 {
+		t.Errorf("a budget of 0 must not trim nor inherit the endpoint's: %+v", res)
+	}
+}
+
+// testChatModelSettingsDefaultEntry proves the Default entry (no model row
+// active) falls back to the endpoint's own model/sampling/budget.
+func testChatModelSettingsDefaultEntry(e chatModelSettingsEnv) {
+	t := e.t
+	t.Helper()
+	e.activate("")
+	res, err := e.svc.Chat(e.ctx, e.history, application.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := e.backend.last(t)
+	if body["model"] != "default-upstream" || body["temperature"] != 0.3 {
+		t.Errorf("want default-upstream at temperature 0.3, got %v / %v", body["model"], body["temperature"])
+	}
+	for _, key := range []string{"top_p", "top_k", "max_tokens"} {
+		if _, ok := body[key]; ok {
+			t.Errorf("%s must be omitted for the Default entry, got %v", key, body[key])
+		}
+	}
+	if contents := messageContents(body); len(contents) != 4 {
+		t.Errorf("the Default budget (100000) must not trim, got %d messages", len(contents))
+	}
+	if res.TokenUsage.MaxContextTokens != 100000 {
+		t.Errorf("usage = %+v", res.TokenUsage)
+	}
+}
+
+// TestChatTurn_PerModelSettingsReachBackend wires the real production stack
+// (sqlrepo on SQLite, httpchat.Client, application.ChatService) against a
+// stub OpenAI-style backend and proves that a turn against the active model
+// sends that model's sampling parameters only when set, applies its prompt
+// addition, and trims history to that model's own context budget.
+func TestChatTurn_PerModelSettingsReachBackend(t *testing.T) {
+	env := setupChatModelSettingsEnv(t)
 
 	t.Run("row with sampling, addition and a small budget", func(t *testing.T) {
-		activate("tuned")
-		res, err := svc.Chat(ctx, history, application.ChatOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := backend.last(t)
-		if body["model"] != "tuned-upstream" {
-			t.Errorf("model = %v", body["model"])
-		}
-		// Explicit zero values are sent, not dropped.
-		for key, want := range map[string]float64{"temperature": 0, "top_p": 0.9, "top_k": 0, "max_tokens": 256} {
-			got, ok := body[key]
-			if !ok || got != want {
-				t.Errorf("%s = %v (present=%v), want %v", key, got, ok, want)
-			}
-		}
-		contents := messageContents(body)
-		// The backend gets one system message: the leading prompts are merged (some chat
-		// templates reject a second system message), the global prompt first.
-		if len(contents) < 2 || contents[0] != "global prompt\n\nmodel specific rules" {
-			t.Errorf("want one system message with the global prompt then the model addition, got %q", contents)
-		}
-		if !res.ContextTrimmed || res.TokenUsage.MaxContextTokens != 60 {
-			t.Errorf("want trimming to the row's budget 60, got trimmed=%v usage=%+v", res.ContextTrimmed, res.TokenUsage)
-		}
-		for _, c := range contents {
-			if strings.HasPrefix(c, "aaaa") {
-				t.Errorf("oldest message should have been trimmed away: %d messages sent", len(contents))
-			}
-		}
-		if last := contents[len(contents)-1]; last != "latest question" {
-			t.Errorf("newest message must survive trimming, got %q", last)
-		}
+		env.t = t
+		testChatModelSettingsTuned(env)
 	})
 
 	t.Run("row with nothing set sends no sampling keys and no trimming", func(t *testing.T) {
-		activate("bare")
-		res, err := svc.Chat(ctx, history, application.ChatOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := backend.last(t)
-		if body["model"] != "bare-upstream" {
-			t.Errorf("model = %v", body["model"])
-		}
-		for _, key := range []string{"temperature", "top_p", "top_k", "max_tokens"} {
-			if v, ok := body[key]; ok {
-				t.Errorf("%s must be omitted when unset, got %v", key, v)
-			}
-		}
-		contents := messageContents(body)
-		if len(contents) != 4 || contents[0] != "global prompt" {
-			t.Errorf("want global prompt + 3 untrimmed messages, got %d: %q", len(contents), contents)
-		}
-		if res.ContextTrimmed || res.TokenUsage.MaxContextTokens != 0 {
-			t.Errorf("a budget of 0 must not trim nor inherit the endpoint's: %+v", res)
-		}
+		env.t = t
+		testChatModelSettingsBare(env)
 	})
 
 	t.Run("Default entry uses the endpoint's own values", func(t *testing.T) {
-		activate("")
-		res, err := svc.Chat(ctx, history, application.ChatOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		body := backend.last(t)
-		if body["model"] != "default-upstream" || body["temperature"] != 0.3 {
-			t.Errorf("want default-upstream at temperature 0.3, got %v / %v", body["model"], body["temperature"])
-		}
-		for _, key := range []string{"top_p", "top_k", "max_tokens"} {
-			if _, ok := body[key]; ok {
-				t.Errorf("%s must be omitted for the Default entry, got %v", key, body[key])
-			}
-		}
-		if contents := messageContents(body); len(contents) != 4 {
-			t.Errorf("the Default budget (100000) must not trim, got %d messages", len(contents))
-		}
-		if res.TokenUsage.MaxContextTokens != 100000 {
-			t.Errorf("usage = %+v", res.TokenUsage)
-		}
+		env.t = t
+		testChatModelSettingsDefaultEntry(env)
 	})
 }
 

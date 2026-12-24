@@ -67,27 +67,33 @@ func dialectSQL(pgSQL, dialect string) string {
 	return pgParam.ReplaceAllString(pgSQL, "?")
 }
 
+// wantMatchesStmt reports whether one recorded statement satisfies a single
+// wantStmt expectation: same Kind/NArgs, and either every Contains fragment
+// present or (when Contains is unset) the squashed SQL matches exactly.
+func wantMatchesStmt(g recordedStmt, w wantStmt, dialect string) bool {
+	sqlText := squashSpace(g.SQL)
+	if g.Kind != w.Kind || g.NArgs != w.NArgs {
+		return false
+	}
+	if len(w.Contains) > 0 {
+		for _, frag := range w.Contains {
+			if !strings.Contains(sqlText, dialectSQL(frag, dialect)) {
+				return false
+			}
+		}
+		return true
+	}
+	return sqlText == dialectSQL(w.SQL, dialect)
+}
+
 func assertSent(t *testing.T, dialect string, got []recordedStmt, want []wantStmt) {
 	t.Helper()
 	for _, w := range want {
 		found := false
 		for _, g := range got {
-			sqlText := squashSpace(g.SQL)
-			if g.Kind != w.Kind || g.NArgs != w.NArgs {
-				continue
-			}
-			if len(w.Contains) > 0 {
-				all := true
-				for _, frag := range w.Contains {
-					all = all && strings.Contains(sqlText, dialectSQL(frag, dialect))
-				}
-				if all {
-					found = true
-				}
-				continue
-			}
-			if sqlText == dialectSQL(w.SQL, dialect) {
+			if wantMatchesStmt(g, w, dialect) {
 				found = true
+				break
 			}
 		}
 		if !found {

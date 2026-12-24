@@ -141,19 +141,24 @@ func TestAdminChatModels_SettingsValidation(t *testing.T) {
 			for k, v := range c.body {
 				body[k] = v
 			}
-			rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, body)
-			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
-				t.Errorf("create: got %d %q, want 400 %q", rec.Code, rec.Body.String(), c.want)
-			}
+			assertChatModelValidationRejected(t, h, cookie, http.MethodPost, chatModelsPath, body, c.want, "create")
 			body["model"] = "row-up"
-			rec = adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/row", body)
-			if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), c.want) {
-				t.Errorf("update: got %d %q, want 400 %q", rec.Code, rec.Body.String(), c.want)
-			}
+			assertChatModelValidationRejected(t, h, cookie, http.MethodPatch, chatModelsPath+"/row", body, c.want, "update")
 			if len(store.models) != 1 || store.models[0].SystemPromptAddition != "" {
 				t.Errorf("invalid requests must not change the store: %+v", store.models)
 			}
 		})
+	}
+}
+
+// assertChatModelValidationRejected sends one create/update request and
+// checks it was rejected with 400 and the expected validation message; label
+// ("create"/"update") identifies which call failed in the test output.
+func assertChatModelValidationRejected(t *testing.T, h *restapi.Handler, cookie *http.Cookie, method, path string, body map[string]interface{}, want, label string) {
+	t.Helper()
+	rec := adminChatModelsDo(h, cookie, method, path, body)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
+		t.Errorf("%s: got %d %q, want 400 %q", label, rec.Code, rec.Body.String(), want)
 	}
 }
 

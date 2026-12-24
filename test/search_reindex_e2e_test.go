@@ -90,11 +90,58 @@ var reindexE2EDocs = []reindexE2EDoc{
 	{"en", "English page", "Let us go home and eat fresh apples tonight."},
 }
 
-// TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable drives the whole
-// feature through real components: an index built by the legacy tokenizer
-// (simulated), the admin "Rebuild search index" endpoints, and the public
-// search API.
-func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
+// reindexE2EEnv is the stack TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable
+// drives: a repo whose documents are indexed by the current tokenizer then
+// rewound to what the legacy one left, exposed over the real admin+search
+// HTTP APIs as a logged-in admin.
+type reindexE2EEnv struct {
+	t           *testing.T
+	ctx         context.Context
+	repo        *sqlrepo.Repository
+	corpusStats *domain.CorpusStatsCache
+	vocabulary  *domain.VocabularyCache
+	searchAPI   *httptest.Server
+	adminAPI    *httptest.Server
+	client      *http.Client
+}
+
+func (e reindexE2EEnv) search(q string) []domain.SearchResult {
+	e.t.Helper()
+	resp, err := e.client.Get(e.searchAPI.URL + "/search?q=" + url.QueryEscape(q))
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		e.t.Fatalf("search %q: status %d", q, resp.StatusCode)
+	}
+	var out struct {
+		Results []domain.SearchResult `json:"results"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return out.Results
+}
+
+func (e reindexE2EEnv) status() map[string]any {
+	e.t.Helper()
+	resp, err := e.client.Get(e.adminAPI.URL + "/admin/api/search-index")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		e.t.Fatal(err)
+	}
+	return out
+}
+
+// setupReindexE2EEnv indexes every reindexE2EDocs entry through the current
+// tokenizer, then rewinds each one to what the legacy tokenizer would have
+// left (legacy postings, legacy doc_length, a stale zero hash vector), and
+// wires the real admin+search HTTP APIs behind a logged-in admin session.
+func setupReindexE2EEnv(t *testing.T) reindexE2EEnv {
+	t.Helper()
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
 	dsn := fmt.Sprintf("file:reindexe2e%d?mode=memory&cache=shared", n)
@@ -102,12 +149,12 @@ func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer raw.Close()
+	t.Cleanup(func() { raw.Close() })
 	repo, err := sqlrepo.New(ctx, "sqlite", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 
 	embedder := hashembed.New(32)
 	embedders := map[string]ports.EmbeddingProvider{domain.EmbeddingProviderHash: embedder}
@@ -140,9 +187,9 @@ func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
 		OpSettings: opSettings, Users: repo,
 	})
 	searchAPI := httptest.NewServer(handler.RoutesSearch())
-	defer searchAPI.Close()
+	t.Cleanup(searchAPI.Close)
 	adminAPI := httptest.NewServer(handler.RoutesAdmin())
-	defer adminAPI.Close()
+	t.Cleanup(adminAPI.Close)
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
 	body, _ := json.Marshal(map[string]string{"username": "admin", "password": "pw"})
@@ -152,75 +199,62 @@ func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	type searchResp struct {
-		Results []domain.SearchResult `json:"results"`
+	return reindexE2EEnv{
+		t: t, ctx: ctx, repo: repo, corpusStats: corpusStats, vocabulary: vocabulary,
+		searchAPI: searchAPI, adminAPI: adminAPI, client: client,
 	}
-	search := func(q string) []domain.SearchResult {
-		t.Helper()
-		resp, err := client.Get(searchAPI.URL + "/search?q=" + url.QueryEscape(q))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("search %q: status %d", q, resp.StatusCode)
-		}
-		var out searchResp
-		_ = json.NewDecoder(resp.Body).Decode(&out)
-		return out.Results
-	}
-	status := func() map[string]any {
-		t.Helper()
-		resp, err := client.Get(adminAPI.URL + "/admin/api/search-index")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		var out map[string]any
-		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-			t.Fatal(err)
-		}
-		return out
-	}
+}
 
-	// Before: the index is flagged outdated and non-Latin text has no
-	// keyword (BM25) hits -- a result can still surface through the
-	// semantic side, but never with a keyword score.
-	st := status()
+// checkReindexE2EBeforeRebuild proves the index starts flagged outdated and
+// non-Latin text has no keyword (BM25) hits yet -- a result can still surface
+// through the semantic side, but never with a keyword score.
+func checkReindexE2EBeforeRebuild(e reindexE2EEnv) {
+	e.t.Helper()
+	st := e.status()
 	if st["outdated"] != true || st["outdated_documents"] != float64(len(reindexE2EDocs)) {
-		t.Fatalf("status before rebuild = %v", st)
+		e.t.Fatalf("status before rebuild = %v", st)
 	}
 	for _, q := range []string{"普通话", "대한민국"} {
-		for _, r := range search(q) {
+		for _, r := range e.search(q) {
 			if r.BM25Score != 0 {
-				t.Errorf("%q has a keyword match before the rebuild: %+v", q, r)
+				e.t.Errorf("%q has a keyword match before the rebuild: %+v", q, r)
 			}
 		}
 	}
+}
 
-	// Rebuild through the admin API.
-	resp, err = client.Post(adminAPI.URL+"/admin/api/search-index/rebuild", "application/json", nil)
+// runReindexE2ERebuild triggers the admin rebuild endpoint, waits for it to
+// finish, confirms the resulting status, and re-syncs the in-memory caches
+// the way production's own timers would.
+func runReindexE2ERebuild(e reindexE2EEnv) {
+	e.t.Helper()
+	resp, err := e.client.Post(e.adminAPI.URL+"/admin/api/search-index/rebuild", "application/json", nil)
 	if err != nil || resp.StatusCode != http.StatusAccepted {
-		t.Fatalf("rebuild: %v %v", resp, err)
+		e.t.Fatalf("rebuild: %v %v", resp, err)
 	}
 	resp.Body.Close()
 	deadline := time.Now().Add(15 * time.Second)
-	for status()["in_progress"] == true {
+	for e.status()["in_progress"] == true {
 		if time.Now().After(deadline) {
-			t.Fatal("rebuild did not finish")
+			e.t.Fatal("rebuild did not finish")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	st = status()
+	st := e.status()
 	if st["outdated"] != false || st["documents"] != float64(len(reindexE2EDocs)) || st["failed"] != float64(0) ||
 		st["hash_embeddings"] != float64(len(reindexE2EDocs)) || st["completed_version"] != float64(domain.TokenizerVersion) {
-		t.Fatalf("status after rebuild = %v", st)
+		e.t.Fatalf("status after rebuild = %v", st)
 	}
 	// The caches catch up on their own timers in production; sync here.
-	bootstrap.SyncCorpusStats(ctx, repo, corpusStats)
-	bootstrap.SyncVocabulary(ctx, repo, vocabulary)
+	bootstrap.SyncCorpusStats(e.ctx, e.repo, e.corpusStats)
+	bootstrap.SyncVocabulary(e.ctx, e.repo, e.vocabulary)
+}
 
-	// Every script is found, and the right document is first.
+// checkReindexE2EEveryScriptFound proves every script is found by its own
+// query, with the right document first, a keyword score and a highlighted
+// snippet, and that CJK snippets stay valid UTF-8 (a byte-window bug class).
+func checkReindexE2EEveryScriptFound(e reindexE2EEnv) {
+	e.t.Helper()
 	cases := []struct{ query, wantURL string }{
 		{"普通话", "https://example.com/zh"},
 		{"梨", "https://example.com/zh"}, // a lone CJK character that stands alone in the text
@@ -243,70 +277,91 @@ func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
 		{"＋普通话", "https://example.com/zh"}, // fullwidth operator
 	}
 	for _, c := range cases {
-		results := search(c.query)
+		results := e.search(c.query)
 		if c.wantURL == "" {
 			for _, r := range results {
 				if r.BM25Score != 0 {
-					t.Errorf("%q: unexpected keyword match %+v", c.query, r)
+					e.t.Errorf("%q: unexpected keyword match %+v", c.query, r)
 				}
 			}
 			continue
 		}
 		if len(results) == 0 || results[0].URL != c.wantURL {
-			t.Errorf("%q: first result = %+v, want %s", c.query, results, c.wantURL)
+			e.t.Errorf("%q: first result = %+v, want %s", c.query, results, c.wantURL)
 			continue
 		}
 		if results[0].BM25Score <= 0 {
-			t.Errorf("%q: first result has no keyword score: %+v", c.query, results[0])
+			e.t.Errorf("%q: first result has no keyword score: %+v", c.query, results[0])
 		}
 		if !strings.Contains(results[0].Snippet, "<mark>") {
-			t.Errorf("%q: snippet has no highlight: %q", c.query, results[0].Snippet)
+			e.t.Errorf("%q: snippet has no highlight: %q", c.query, results[0].Snippet)
 		}
 	}
 
 	// Snippets built from CJK text must be valid UTF-8 (byte-window bug).
-	for _, r := range search("普通话") {
+	for _, r := range e.search("普通话") {
 		if !utf8.ValidString(r.Snippet) || strings.ContainsRune(r.Snippet, '\uFFFD') {
-			t.Errorf("snippet contains replacement characters: %q", r.Snippet)
+			e.t.Errorf("snippet contains replacement characters: %q", r.Snippet)
 		}
 	}
+}
 
-	// German behaves as before: umlauts and the sharp s stay distinct
-	// letters, stopwords stay out, accents are not folded.
-	postings, err := repo.PostingsForTerms(ctx, []string{"größe", "straße", "über", "uber", "brücke", "die", "und"})
+// checkReindexE2EGermanTokenization proves German behaves as before:
+// umlauts and the sharp s stay distinct letters, stopwords stay out, and
+// accents are not folded.
+func checkReindexE2EGermanTokenization(e reindexE2EEnv) {
+	e.t.Helper()
+	postings, err := e.repo.PostingsForTerms(e.ctx, []string{"größe", "straße", "über", "uber", "brücke", "die", "und"})
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
 	for _, term := range []string{"größe", "straße", "brücke"} {
 		if len(postings[term]) != 1 {
-			t.Errorf("term %q: %d postings, want 1", term, len(postings[term]))
+			e.t.Errorf("term %q: %d postings, want 1", term, len(postings[term]))
 		}
 	}
 	for _, term := range []string{"uber", "die", "und"} {
 		if len(postings[term]) != 0 {
-			t.Errorf("term %q must have no postings, got %+v", term, postings[term])
+			e.t.Errorf("term %q must have no postings, got %+v", term, postings[term])
 		}
 	}
 	if len(postings["über"]) != 1 {
-		t.Errorf("term \"über\": %d postings, want 1 (accents stay distinct: \"uber\" is a different word)", len(postings["über"]))
+		e.t.Errorf("term \"über\": %d postings, want 1 (accents stay distinct: \"uber\" is a different word)", len(postings["über"]))
 	}
+}
 
-	// The hash vectors were refreshed: the Chinese document no longer
-	// embeds to the stale zero vector.
-	vecs, err := repo.EmbeddingsForDocs(ctx, []string{"zh"}, domain.EmbeddingProviderHash)
+// checkReindexE2EEmbeddingsRefreshed proves the hash vectors were refreshed:
+// the Chinese document no longer embeds to the stale zero vector.
+func checkReindexE2EEmbeddingsRefreshed(e reindexE2EEnv) {
+	e.t.Helper()
+	vecs, err := e.repo.EmbeddingsForDocs(e.ctx, []string{"zh"}, domain.EmbeddingProviderHash)
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
 	var norm float64
 	for _, v := range vecs["zh"].Vector {
 		norm += float64(v) * float64(v)
 	}
 	if norm == 0 {
-		t.Error("hash embedding of the Chinese document is still the stale zero vector")
+		e.t.Error("hash embedding of the Chinese document is still the stale zero vector")
 	}
+}
+
+// TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable drives the whole
+// feature through real components: an index built by the legacy tokenizer
+// (simulated), the admin "Rebuild search index" endpoints, and the public
+// search API.
+func TestEndToEnd_RebuildSearchIndexMakesEveryScriptSearchable(t *testing.T) {
+	env := setupReindexE2EEnv(t)
+
+	checkReindexE2EBeforeRebuild(env)
+	runReindexE2ERebuild(env)
+	checkReindexE2EEveryScriptFound(env)
+	checkReindexE2EGermanTokenization(env)
+	checkReindexE2EEmbeddingsRefreshed(env)
 
 	// An unsearchable query still gets the honest 400 text.
-	resp, err = client.Get(searchAPI.URL + "/search?q=" + url.QueryEscape("a"))
+	resp, err := env.client.Get(env.searchAPI.URL + "/search?q=" + url.QueryEscape("a"))
 	if err != nil {
 		t.Fatal(err)
 	}

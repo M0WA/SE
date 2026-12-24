@@ -141,21 +141,40 @@ func (c *e2eClient) start(body map[string]any) string {
 	return r.JobID
 }
 
-// TestChatJobs_EndToEndWithStubBackend wires the real stack (sqlrepo on
-// SQLite, httpchat, ChatService, restapi over real HTTP with real login
-// sessions) against a slow stub OpenAI backend and proves the whole job flow:
-// immediate 202, the turn finishing server-side while nobody polls, the
-// pinned chat saved by the server, per-chat thinking/sampling reaching the
-// wire (sampling clamped to the model's ceiling), user scoping, cancel
-// aborting the upstream request, and /chat/options not leaking the model.
-func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
+// chatJobsEnv is the wired-up stack TestChatJobs_EndToEndWithStubBackend
+// drives: a real repo+chat service+restapi stack with a gated stub upstream,
+// two logged-in users, and each one's pinned chat.
+type chatJobsEnv struct {
+	t                 *testing.T
+	repo              *sqlrepo.Repository
+	backend           *gatedChatBackend
+	alice, bob        *e2eClient
+	pinned, bobPinned domain.PersistedChat
+}
+
+func (e chatJobsEnv) history(owner, id string) []domain.ChatMessage {
+	e.t.Helper()
+	c, err := e.repo.GetChat(context.Background(), owner, id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return c.History
+}
+
+// setupChatJobsEnv builds the real stack (sqlrepo on SQLite, httpchat,
+// ChatService, restapi over real HTTP with real login sessions) against a
+// slow gated stub OpenAI backend, with a model row active (so the wire
+// request names a different "secret" upstream model than the raw endpoint)
+// and two users each owning a pinned chat.
+func setupChatJobsEnv(t *testing.T) chatJobsEnv {
+	t.Helper()
 	ctx := context.Background()
 	n := atomic.AddInt64(&dsnCounter, 1)
 	repo, err := sqlrepo.New(ctx, "sqlite", fmt.Sprintf("file:chatjobs%d?mode=memory&cache=shared", n))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer repo.Close()
+	t.Cleanup(func() { repo.Close() })
 
 	backend := newGatedChatBackend(t)
 	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
@@ -199,9 +218,9 @@ func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
 
 	h := restapi.New(restapi.Config{Chat: svc, Users: repo, Chats: repo})
 	searchAPI := httptest.NewServer(h.RoutesSearch())
-	defer searchAPI.Close()
+	t.Cleanup(searchAPI.Close)
 	adminAPI := httptest.NewServer(h.RoutesAdmin())
-	defer adminAPI.Close()
+	t.Cleanup(adminAPI.Close)
 
 	login := func(user string) *e2eClient {
 		jar, _ := cookiejar.New(nil)
@@ -214,148 +233,199 @@ func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
 		resp.Body.Close()
 		return &e2eClient{t: t, base: searchAPI.URL, http: c}
 	}
-	alice, bob := login("alice"), login("bob")
 
-	history := func(owner, id string) []domain.ChatMessage {
-		t.Helper()
-		c, err := repo.GetChat(ctx, owner, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return c.History
+	return chatJobsEnv{
+		t: t, repo: repo, backend: backend,
+		alice: login("alice"), bob: login("bob"),
+		pinned: pinned, bobPinned: bobPinned,
 	}
+}
+
+// testChatJobsImmediateAndSave covers the happy path: 202 returned at once,
+// request-supplied thinking/sampling (clamped to the model's ceiling) reaching
+// the wire, the running job visible to its owner and invisible to another
+// user, a second concurrent job on the same pinned chat refused, and the
+// server itself saving the finished turn even though nobody polls meanwhile.
+func testChatJobsImmediateAndSave(e chatJobsEnv) {
+	t := e.t
+	t.Helper()
+	start := time.Now()
+	id := e.alice.start(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "first question"}},
+		"chat_id":  e.pinned.ID, "thinking": true,
+		"sampling": map[string]any{"temperature": 0.2, "max_tokens": 5000},
+	})
+	body := e.backend.waitStarted(t)
+	if time.Since(start) > 5*time.Second {
+		t.Error("POST must not wait for the upstream")
+	}
+	// Request-supplied thinking and sampling reached the wire; max_tokens
+	// is clamped to the model's ceiling (100).
+	kw, _ := body["chat_template_kwargs"].(map[string]any)
+	if kw["enable_thinking"] != true || body["temperature"] != 0.2 || body["max_tokens"] != float64(100) {
+		t.Errorf("wire body: chat_template_kwargs=%v temperature=%v max_tokens=%v", body["chat_template_kwargs"], body["temperature"], body["max_tokens"])
+	}
+	if body["model"] != "secret-upstream-id" {
+		t.Errorf("model = %v", body["model"])
+	}
+	// While running: user message already saved by the server, job listed.
+	if h := e.history("ua", e.pinned.ID); len(h) != 1 || h[0].Content != "first question" {
+		t.Errorf("history while running = %+v", h)
+	}
+	code, _, raw := e.alice.call(http.MethodGet, "/chat/jobs?chat_id="+e.pinned.ID, nil)
+	if code != 200 || !strings.Contains(string(raw), id) || !strings.Contains(string(raw), `"running"`) {
+		t.Errorf("list: %d %s", code, raw)
+	}
+	// Foreign user: 404 on poll and on cancel, empty list.
+	if code, _, _ := e.bob.call(http.MethodGet, "/chat/jobs/"+id, nil); code != 404 {
+		t.Errorf("bob poll = %d", code)
+	}
+	if code, _, _ := e.bob.call(http.MethodDelete, "/chat/jobs/"+id, nil); code != 404 {
+		t.Errorf("bob cancel = %d", code)
+	}
+	if _, _, raw := e.bob.call(http.MethodGet, "/chat/jobs", nil); strings.TrimSpace(string(raw)) != "[]" {
+		t.Errorf("bob list = %s", raw)
+	}
+	// A second tab for the same pinned chat is refused while running.
+	if code, _, raw := e.alice.call(http.MethodPost, "/chat", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "x"}}, "chat_id": e.pinned.ID,
+	}); code != 409 || !strings.Contains(string(raw), "chat_busy") {
+		t.Errorf("second POST = %d %s", code, raw)
+	}
+	// Nobody polls for a while (client "dropped"), then the upstream answers.
+	time.Sleep(300 * time.Millisecond)
+	close(e.backend.release)
+	job := e.alice.pollUntil(id, "done")
+	if job["answer"] != "slow answer" {
+		t.Errorf("answer = %v", job["answer"])
+	}
+	h := e.history("ua", e.pinned.ID)
+	if len(h) != 2 || h[1].Role != domain.ChatRoleAssistant || h[1].Content != "slow answer" {
+		t.Errorf("history after = %+v", h)
+	}
+}
+
+// testChatJobsCancel proves DELETE aborts the in-flight upstream request and
+// keeps only the user's own message in history.
+func testChatJobsCancel(e chatJobsEnv) {
+	t := e.t
+	t.Helper()
+	e.backend.release = make(chan struct{}) // gate again
+	id := e.alice.start(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "cancel me"}}, "chat_id": e.pinned.ID,
+	})
+	body := e.backend.waitStarted(t)
+	kw, _ := body["chat_template_kwargs"].(map[string]any)
+	if kw["enable_thinking"] != true {
+		t.Errorf("model default thinking=true must be sent (thinking defaults on whenever supported), got %v", body["chat_template_kwargs"])
+	}
+	if body["temperature"] != 0.7 {
+		t.Errorf("model default temperature = %v", body["temperature"])
+	}
+	code, _, raw := e.alice.call(http.MethodDelete, "/chat/jobs/"+id, nil)
+	if code != 200 || !strings.Contains(string(raw), "cancelled") {
+		t.Fatalf("DELETE: %d %s", code, raw)
+	}
+	select {
+	case <-e.backend.abandoned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("upstream request was not aborted after DELETE")
+	}
+	e.alice.pollUntil(id, "cancelled")
+	time.Sleep(100 * time.Millisecond)
+	h := e.history("ua", e.pinned.ID)
+	if len(h) != 1 || h[0].Content != "cancel me" {
+		t.Errorf("history after cancel = %+v", h)
+	}
+}
+
+// testChatJobsForeignChat proves a chat_id owned by another user is never
+// written to, even once the job is started and then cancelled.
+func testChatJobsForeignChat(e chatJobsEnv) {
+	t := e.t
+	t.Helper()
+	e.backend.release = make(chan struct{})
+	id := e.alice.start(map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "intrusion"}}, "chat_id": e.bobPinned.ID,
+	})
+	e.backend.waitStarted(t)
+	e.alice.call(http.MethodDelete, "/chat/jobs/"+id, nil)
+	<-e.backend.abandoned
+	if h := e.history("ub", e.bobPinned.ID); len(h) != 0 {
+		t.Errorf("bob's chat was modified: %+v", h)
+	}
+}
+
+// testChatJobsOptionsNoLeak proves /chat/options reports thinking support and
+// the model's sampling ceiling without ever naming the active model or its
+// endpoint.
+func testChatJobsOptionsNoLeak(e chatJobsEnv) {
+	t := e.t
+	t.Helper()
+	code, _, raw := e.alice.call(http.MethodGet, "/chat/options", nil)
+	if code != 200 {
+		t.Fatalf("%d %s", code, raw)
+	}
+	for _, leak := range []string{"secret", "Secret", e.backend.srv.URL, "default-upstream"} {
+		if strings.Contains(string(raw), leak) {
+			t.Errorf("options leak %q: %s", leak, raw)
+		}
+	}
+	var o struct {
+		Thinking struct{ Supported, Default bool } `json:"thinking"`
+		Sampling struct {
+			MaxTokensCeiling int `json:"max_tokens_ceiling"`
+		} `json:"sampling"`
+	}
+	_ = json.Unmarshal(raw, &o)
+	if !o.Thinking.Supported || !o.Thinking.Default || o.Sampling.MaxTokensCeiling != 100 {
+		t.Errorf("options = %s", raw)
+	}
+}
+
+// testChatJobsUnauthenticated proves every chat-job endpoint refuses an
+// anonymous caller.
+func testChatJobsUnauthenticated(e chatJobsEnv) {
+	t := e.t
+	t.Helper()
+	anon := &e2eClient{t: t, base: e.alice.base, http: &http.Client{}}
+	for _, p := range []struct{ m, path string }{
+		{http.MethodPost, "/chat"}, {http.MethodGet, "/chat/options"},
+		{http.MethodGet, "/chat/jobs"}, {http.MethodGet, "/chat/jobs/abc"}, {http.MethodDelete, "/chat/jobs/abc"},
+	} {
+		if code, _, _ := anon.call(p.m, p.path, nil); code != 401 && code != 403 && code != 302 {
+			t.Errorf("%s %s anonymous = %d", p.m, p.path, code)
+		}
+	}
+}
+
+// TestChatJobs_EndToEndWithStubBackend wires the real stack (sqlrepo on
+// SQLite, httpchat, ChatService, restapi over real HTTP with real login
+// sessions) against a slow stub OpenAI backend and proves the whole job flow:
+// immediate 202, the turn finishing server-side while nobody polls, the
+// pinned chat saved by the server, per-chat thinking/sampling reaching the
+// wire (sampling clamped to the model's ceiling), user scoping, cancel
+// aborting the upstream request, and /chat/options not leaking the model.
+func TestChatJobs_EndToEndWithStubBackend(t *testing.T) {
+	env := setupChatJobsEnv(t)
 
 	t.Run("202 at once, turn finishes while nobody polls, server saves pinned chat", func(t *testing.T) {
-		start := time.Now()
-		id := alice.start(map[string]any{
-			"messages": []map[string]string{{"role": "user", "content": "first question"}},
-			"chat_id":  pinned.ID, "thinking": true,
-			"sampling": map[string]any{"temperature": 0.2, "max_tokens": 5000},
-		})
-		body := backend.waitStarted(t)
-		if time.Since(start) > 5*time.Second {
-			t.Error("POST must not wait for the upstream")
-		}
-		// Request-supplied thinking and sampling reached the wire; max_tokens
-		// is clamped to the model's ceiling (100).
-		kw, _ := body["chat_template_kwargs"].(map[string]any)
-		if kw["enable_thinking"] != true || body["temperature"] != 0.2 || body["max_tokens"] != float64(100) {
-			t.Errorf("wire body: chat_template_kwargs=%v temperature=%v max_tokens=%v", body["chat_template_kwargs"], body["temperature"], body["max_tokens"])
-		}
-		if body["model"] != "secret-upstream-id" {
-			t.Errorf("model = %v", body["model"])
-		}
-		// While running: user message already saved by the server, job listed.
-		if h := history("ua", pinned.ID); len(h) != 1 || h[0].Content != "first question" {
-			t.Errorf("history while running = %+v", h)
-		}
-		code, _, raw := alice.call(http.MethodGet, "/chat/jobs?chat_id="+pinned.ID, nil)
-		if code != 200 || !strings.Contains(string(raw), id) || !strings.Contains(string(raw), `"running"`) {
-			t.Errorf("list: %d %s", code, raw)
-		}
-		// Foreign user: 404 on poll and on cancel, empty list.
-		if code, _, _ := bob.call(http.MethodGet, "/chat/jobs/"+id, nil); code != 404 {
-			t.Errorf("bob poll = %d", code)
-		}
-		if code, _, _ := bob.call(http.MethodDelete, "/chat/jobs/"+id, nil); code != 404 {
-			t.Errorf("bob cancel = %d", code)
-		}
-		if _, _, raw := bob.call(http.MethodGet, "/chat/jobs", nil); strings.TrimSpace(string(raw)) != "[]" {
-			t.Errorf("bob list = %s", raw)
-		}
-		// A second tab for the same pinned chat is refused while running.
-		if code, _, raw := alice.call(http.MethodPost, "/chat", map[string]any{
-			"messages": []map[string]string{{"role": "user", "content": "x"}}, "chat_id": pinned.ID,
-		}); code != 409 || !strings.Contains(string(raw), "chat_busy") {
-			t.Errorf("second POST = %d %s", code, raw)
-		}
-		// Nobody polls for a while (client "dropped"), then the upstream answers.
-		time.Sleep(300 * time.Millisecond)
-		close(backend.release)
-		job := alice.pollUntil(id, "done")
-		if job["answer"] != "slow answer" {
-			t.Errorf("answer = %v", job["answer"])
-		}
-		h := history("ua", pinned.ID)
-		if len(h) != 2 || h[1].Role != domain.ChatRoleAssistant || h[1].Content != "slow answer" {
-			t.Errorf("history after = %+v", h)
-		}
+		testChatJobsImmediateAndSave(env)
 	})
 
 	t.Run("DELETE aborts the upstream request and keeps only the user message", func(t *testing.T) {
-		backend.release = make(chan struct{}) // gate again
-		id := alice.start(map[string]any{
-			"messages": []map[string]string{{"role": "user", "content": "cancel me"}}, "chat_id": pinned.ID,
-		})
-		body := backend.waitStarted(t)
-		kw, _ := body["chat_template_kwargs"].(map[string]any)
-		if kw["enable_thinking"] != true {
-			t.Errorf("model default thinking=true must be sent (thinking defaults on whenever supported), got %v", body["chat_template_kwargs"])
-		}
-		if body["temperature"] != 0.7 {
-			t.Errorf("model default temperature = %v", body["temperature"])
-		}
-		code, _, raw := alice.call(http.MethodDelete, "/chat/jobs/"+id, nil)
-		if code != 200 || !strings.Contains(string(raw), "cancelled") {
-			t.Fatalf("DELETE: %d %s", code, raw)
-		}
-		select {
-		case <-backend.abandoned:
-		case <-time.After(10 * time.Second):
-			t.Fatal("upstream request was not aborted after DELETE")
-		}
-		alice.pollUntil(id, "cancelled")
-		time.Sleep(100 * time.Millisecond)
-		h := history("ua", pinned.ID)
-		if len(h) != 1 || h[0].Content != "cancel me" {
-			t.Errorf("history after cancel = %+v", h)
-		}
+		testChatJobsCancel(env)
 	})
 
 	t.Run("a foreign chat_id is never written to", func(t *testing.T) {
-		backend.release = make(chan struct{})
-		id := alice.start(map[string]any{
-			"messages": []map[string]string{{"role": "user", "content": "intrusion"}}, "chat_id": bobPinned.ID,
-		})
-		backend.waitStarted(t)
-		alice.call(http.MethodDelete, "/chat/jobs/"+id, nil)
-		<-backend.abandoned
-		if h := history("ub", bobPinned.ID); len(h) != 0 {
-			t.Errorf("bob's chat was modified: %+v", h)
-		}
+		testChatJobsForeignChat(env)
 	})
 
 	t.Run("/chat/options never names the model", func(t *testing.T) {
-		code, _, raw := alice.call(http.MethodGet, "/chat/options", nil)
-		if code != 200 {
-			t.Fatalf("%d %s", code, raw)
-		}
-		for _, leak := range []string{"secret", "Secret", backend.srv.URL, "default-upstream"} {
-			if strings.Contains(string(raw), leak) {
-				t.Errorf("options leak %q: %s", leak, raw)
-			}
-		}
-		var o struct {
-			Thinking struct{ Supported, Default bool } `json:"thinking"`
-			Sampling struct {
-				MaxTokensCeiling int `json:"max_tokens_ceiling"`
-			} `json:"sampling"`
-		}
-		_ = json.Unmarshal(raw, &o)
-		if !o.Thinking.Supported || !o.Thinking.Default || o.Sampling.MaxTokensCeiling != 100 {
-			t.Errorf("options = %s", raw)
-		}
+		testChatJobsOptionsNoLeak(env)
 	})
 
 	t.Run("unauthenticated requests are refused", func(t *testing.T) {
-		anon := &e2eClient{t: t, base: searchAPI.URL, http: &http.Client{}}
-		for _, p := range []struct{ m, path string }{
-			{http.MethodPost, "/chat"}, {http.MethodGet, "/chat/options"},
-			{http.MethodGet, "/chat/jobs"}, {http.MethodGet, "/chat/jobs/abc"}, {http.MethodDelete, "/chat/jobs/abc"},
-		} {
-			if code, _, _ := anon.call(p.m, p.path, nil); code != 401 && code != 403 && code != 302 {
-				t.Errorf("%s %s anonymous = %d", p.m, p.path, code)
-			}
-		}
+		testChatJobsUnauthenticated(env)
 	})
 }

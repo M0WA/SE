@@ -193,6 +193,25 @@ func TestReasoningRecorder_ErrorPassesThroughUncounted(t *testing.T) {
 	}
 }
 
+// assertNoExtrasReachedPrompt checks that no message in any completion call
+// still carries persisted extras (thinking/tool-result records) or their
+// marker text in its content.
+func assertNoExtrasReachedPrompt(t *testing.T, calls [][]domain.ChatMessage) {
+	t.Helper()
+	for i, call := range calls {
+		for _, m := range call {
+			if m.HasExtras() {
+				t.Errorf("call %d: message still carries extras: %+v", i, m)
+			}
+			for _, marker := range []string{"THINK-MARKER", "OUT-MARKER", "ARGS-MARKER", "ERR-MARKER", "EXTRA-MARKER"} {
+				if strings.Contains(m.Content, marker) {
+					t.Errorf("call %d: %q reached the prompt", i, marker)
+				}
+			}
+		}
+	}
+}
+
 // A pinned chat stores each assistant message's display-only thinking blocks
 // and tool results; they must never reach the model: not in any completion
 // call (first call, tool follow-up, forced final), not in the token estimate
@@ -214,18 +233,7 @@ func TestChatService_PersistedExtrasNeverReachThePromptOrBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, call := range completer.allCalls {
-		for _, m := range call {
-			if m.HasExtras() {
-				t.Errorf("call %d: message still carries extras: %+v", i, m)
-			}
-			for _, marker := range []string{"THINK-MARKER", "OUT-MARKER", "ARGS-MARKER", "ERR-MARKER", "EXTRA-MARKER"} {
-				if strings.Contains(m.Content, marker) {
-					t.Errorf("call %d: %q reached the prompt", i, marker)
-				}
-			}
-		}
-	}
+	assertNoExtrasReachedPrompt(t, completer.allCalls)
 	if len(completer.allCalls) != 2 {
 		t.Fatalf("calls = %d", len(completer.allCalls))
 	}

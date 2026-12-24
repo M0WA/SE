@@ -335,48 +335,67 @@ func (c *client) checkChatJobForeignUser404(testUser, testUserPassword string) f
 		if err := other.checkLogin(testUser, testUserPassword)(); err != nil {
 			return fmt.Errorf("logging the isolation-check test user in: %w", err)
 		}
-		if s, _, err := other.getJSONRaw(pathChatJobs + "/" + acc.JobID); err != nil {
+		if err := checkForeignChatJobPollAndCancelDenied(c, other, acc.JobID); err != nil {
 			return err
-		} else if s != http.StatusNotFound {
-			return fmt.Errorf("expected 404 polling another account's chat job, got %d", s)
 		}
-		if s, _, err := other.doJSONRaw(http.MethodDelete, pathChatJobs+"/"+acc.JobID, nil); err != nil {
-			return err
-		} else if s != http.StatusNotFound {
-			return fmt.Errorf("expected 404 cancelling another account's chat job, got %d", s)
-		}
-		if _, st, _, err := c.getChatJob(acc.JobID); err != nil {
-			return err
-		} else if st.Status == "cancelled" {
-			return fmt.Errorf("another account's DELETE cancelled this job")
-		}
-
-		listed := func(cl *client) (bool, error) {
-			var list []struct {
-				JobID string `json:"job_id"`
-			}
-			if _, err := cl.getJSON(pathChatJobs, &list); err != nil {
-				return false, err
-			}
-			for _, j := range list {
-				if j.JobID == acc.JobID {
-					return true, nil
-				}
-			}
-			return false, nil
-		}
-		if ok, err := listed(c); err != nil {
-			return err
-		} else if !ok {
-			return fmt.Errorf("GET %s does not list the caller's own running job", pathChatJobs)
-		}
-		if ok, err := listed(other); err != nil {
-			return err
-		} else if ok {
-			return fmt.Errorf("GET %s lists another account's job", pathChatJobs)
-		}
-		return nil
+		return checkForeignChatJobNotListed(c, other, acc.JobID)
 	}
+}
+
+// checkForeignChatJobPollAndCancelDenied proves another account's GET and
+// DELETE on a job id both 404, and that the attempted DELETE never actually
+// cancelled the job. Extracted from checkChatJobForeignUser404 to keep its
+// cognitive complexity down.
+func checkForeignChatJobPollAndCancelDenied(owner, other *client, jobID string) error {
+	if s, _, err := other.getJSONRaw(pathChatJobs + "/" + jobID); err != nil {
+		return err
+	} else if s != http.StatusNotFound {
+		return fmt.Errorf("expected 404 polling another account's chat job, got %d", s)
+	}
+	if s, _, err := other.doJSONRaw(http.MethodDelete, pathChatJobs+"/"+jobID, nil); err != nil {
+		return err
+	} else if s != http.StatusNotFound {
+		return fmt.Errorf("expected 404 cancelling another account's chat job, got %d", s)
+	}
+	if _, st, _, err := owner.getChatJob(jobID); err != nil {
+		return err
+	} else if st.Status == "cancelled" {
+		return fmt.Errorf("another account's DELETE cancelled this job")
+	}
+	return nil
+}
+
+// chatJobListed reports whether jobID appears in cl's own GET /chat/jobs list.
+func chatJobListed(cl *client, jobID string) (bool, error) {
+	var list []struct {
+		JobID string `json:"job_id"`
+	}
+	if _, err := cl.getJSON(pathChatJobs, &list); err != nil {
+		return false, err
+	}
+	for _, j := range list {
+		if j.JobID == jobID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// checkForeignChatJobNotListed proves the owner's job list includes the job
+// while another account's own list does not. Extracted from
+// checkChatJobForeignUser404 to keep its cognitive complexity down.
+func checkForeignChatJobNotListed(owner, other *client, jobID string) error {
+	if ok, err := chatJobListed(owner, jobID); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("GET %s does not list the caller's own running job", pathChatJobs)
+	}
+	if ok, err := chatJobListed(other, jobID); err != nil {
+		return err
+	} else if ok {
+		return fmt.Errorf("GET %s lists another account's job", pathChatJobs)
+	}
+	return nil
 }
 
 // checkChatJobCancel proves Stop: DELETE answers 200 cancelled at once, the

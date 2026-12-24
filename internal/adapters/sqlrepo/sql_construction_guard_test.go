@@ -103,6 +103,48 @@ func handRolledPlaceholderUses(name string, f *ast.File) []string {
 	return out
 }
 
+// sprintfAssignedVars collects every variable name assigned a fmt.Sprintf
+// result anywhere in a function body -- extracted from sprintfSQLUses so
+// that function's own loop only has to call it once per declaration.
+func sprintfAssignedVars(body *ast.BlockStmt) map[string]bool {
+	fromSprintf := map[string]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		if as, ok := n.(*ast.AssignStmt); ok {
+			for i, rhs := range as.Rhs {
+				if id, ok := as.Lhs[min(i, len(as.Lhs)-1)].(*ast.Ident); ok && isSprintf(rhs) {
+					fromSprintf[id.Name] = true
+				}
+			}
+		}
+		return true
+	})
+	return fromSprintf
+}
+
+// sprintfQueryCallSites reports, within one function body, every query-method
+// call whose SQL argument is a fmt.Sprintf call or a variable assigned from
+// one -- extracted from sprintfSQLUses so it only walks the body once per
+// declaration, after sprintfAssignedVars has already found fromSprintf.
+func sprintfQueryCallSites(name, fnName string, body *ast.BlockStmt, fromSprintf map[string]bool) []string {
+	var out []string
+	ast.Inspect(body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok || len(call.Args) < 2 {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || !queryMethods[sel.Sel.Name] {
+			return true
+		}
+		q := call.Args[1]
+		if id, ok := q.(*ast.Ident); (ok && fromSprintf[id.Name]) || isSprintf(q) {
+			out = append(out, name+": "+fnName)
+		}
+		return true
+	})
+	return out
+}
+
 // sprintfSQLUses reports each function in f (not in allow) that passes a
 // fmt.Sprintf-built string to a query method.
 func sprintfSQLUses(name string, f *ast.File, allow map[string]bool) []string {
@@ -112,33 +154,8 @@ func sprintfSQLUses(name string, f *ast.File, allow map[string]bool) []string {
 		if !ok || fn.Body == nil || allow[fn.Name.Name] {
 			continue
 		}
-		// Variables assigned a fmt.Sprintf result in this function.
-		fromSprintf := map[string]bool{}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			if as, ok := n.(*ast.AssignStmt); ok {
-				for i, rhs := range as.Rhs {
-					if id, ok := as.Lhs[min(i, len(as.Lhs)-1)].(*ast.Ident); ok && isSprintf(rhs) {
-						fromSprintf[id.Name] = true
-					}
-				}
-			}
-			return true
-		})
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			call, ok := n.(*ast.CallExpr)
-			if !ok || len(call.Args) < 2 {
-				return true
-			}
-			sel, ok := call.Fun.(*ast.SelectorExpr)
-			if !ok || !queryMethods[sel.Sel.Name] {
-				return true
-			}
-			q := call.Args[1]
-			if id, ok := q.(*ast.Ident); (ok && fromSprintf[id.Name]) || isSprintf(q) {
-				out = append(out, name+": "+fn.Name.Name)
-			}
-			return true
-		})
+		fromSprintf := sprintfAssignedVars(fn.Body)
+		out = append(out, sprintfQueryCallSites(name, fn.Name.Name, fn.Body, fromSprintf)...)
 	}
 	return out
 }

@@ -109,16 +109,24 @@ func TestTranscribe_FileFetchErrorIsToolError(t *testing.T) {
 	}
 }
 
-func TestTranscribe_Success(t *testing.T) {
-	audio := []byte("RIFF....WAVEfmt fake audio bytes")
-	filesSrv := audioFilesServer(t, "audio/wav", `attachment; filename="memo.wav"`, audio)
+// transcribeCapture holds what recordingTranscribeServer observed about one
+// request, so the test can assert on it after the handler runs.
+type transcribeCapture struct {
+	path, auth, filename, fileType string
+	file                           []byte
+	fields                         map[string]string
+}
 
-	var gotPath, gotAuth, gotFilename, gotFileType string
-	var gotFile []byte
-	gotFields := map[string]string{}
-	trSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPath = r.URL.Path
-		gotAuth = r.Header.Get("Authorization")
+// recordingTranscribeServer serves a fake /audio/transcriptions endpoint that
+// parses the multipart upload into capture and replies with a fixed
+// transcript, mirroring the real audio API's response shape. Extracted out of
+// TestTranscribe_Success to keep that test's own cognitive complexity down.
+func recordingTranscribeServer(t *testing.T, capture *transcribeCapture) *httptest.Server {
+	t.Helper()
+	capture.fields = map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capture.path = r.URL.Path
+		capture.auth = r.Header.Get("Authorization")
 		mediaType, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || mediaType != "multipart/form-data" {
 			t.Errorf("expected a multipart/form-data request, got %q (%v)", r.Header.Get("Content-Type"), err)
@@ -137,16 +145,25 @@ func TestTranscribe_Success(t *testing.T) {
 			}
 			data, _ := io.ReadAll(part)
 			if part.FormName() == "file" {
-				gotFilename = part.FileName()
-				gotFileType = part.Header.Get("Content-Type")
-				gotFile = data
+				capture.filename = part.FileName()
+				capture.fileType = part.Header.Get("Content-Type")
+				capture.file = data
 			} else {
-				gotFields[part.FormName()] = string(data)
+				capture.fields[part.FormName()] = string(data)
 			}
 		}
 		_, _ = w.Write([]byte(`{"text":"Hallo Welt.","usage":{"type":"duration","seconds":1}}`))
 	}))
-	defer trSrv.Close()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestTranscribe_Success(t *testing.T) {
+	audio := []byte("RIFF....WAVEfmt fake audio bytes")
+	filesSrv := audioFilesServer(t, "audio/wav", `attachment; filename="memo.wav"`, audio)
+
+	var capture transcribeCapture
+	trSrv := recordingTranscribeServer(t, &capture)
 
 	tool := &transcribeTool{
 		files: testFilesClient(filesSrv.URL, "tok-123"), enabled: true,
@@ -159,20 +176,20 @@ func TestTranscribe_Success(t *testing.T) {
 	if textContent(t, result) != "Hallo Welt." {
 		t.Errorf("expected the transcript text returned verbatim, got %q", textContent(t, result))
 	}
-	if gotPath != "/audio/transcriptions" {
-		t.Errorf("expected the transcriptions path, got %q", gotPath)
+	if capture.path != "/audio/transcriptions" {
+		t.Errorf("expected the transcriptions path, got %q", capture.path)
 	}
-	if gotAuth != "Bearer sk-audio" {
-		t.Errorf("expected the configured API key sent, got %q", gotAuth)
+	if capture.auth != "Bearer sk-audio" {
+		t.Errorf("expected the configured API key sent, got %q", capture.auth)
 	}
-	if gotFields["model"] != "openai/whisper-large-v3" || gotFields["response_format"] != "json" || gotFields["language"] != "de" {
-		t.Errorf("unexpected form fields: %+v", gotFields)
+	if capture.fields["model"] != "openai/whisper-large-v3" || capture.fields["response_format"] != "json" || capture.fields["language"] != "de" {
+		t.Errorf("unexpected form fields: %+v", capture.fields)
 	}
-	if gotFilename != "memo.wav" || gotFileType != "audio/wav" {
-		t.Errorf("expected the attached file's name and type on the file part, got %q %q", gotFilename, gotFileType)
+	if capture.filename != "memo.wav" || capture.fileType != "audio/wav" {
+		t.Errorf("expected the attached file's name and type on the file part, got %q %q", capture.filename, capture.fileType)
 	}
-	if string(gotFile) != string(audio) {
-		t.Errorf("expected the audio bytes forwarded unchanged, got %d bytes", len(gotFile))
+	if string(capture.file) != string(audio) {
+		t.Errorf("expected the audio bytes forwarded unchanged, got %d bytes", len(capture.file))
 	}
 }
 
