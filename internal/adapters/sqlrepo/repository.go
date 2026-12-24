@@ -373,7 +373,14 @@ func (r *Repository) migrateMCPServerColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "mcp_servers", existing, "web_gated", "web_gated BOOLEAN NOT NULL DEFAULT false"); err != nil {
 		return err
 	}
-	return r.addColumnIfMissing(ctx, "mcp_servers", existing, "network_gated", "network_gated BOOLEAN NOT NULL DEFAULT false")
+	if err := r.addColumnIfMissing(ctx, "mcp_servers", existing, "network_gated", "network_gated BOOLEAN NOT NULL DEFAULT false"); err != nil {
+		return err
+	}
+	// kind lets an admin-configured row be a "relay" too, same as
+	// user_mcp_servers' own kind column (see domain.MCPServer.Kind) --
+	// 'direct' for a pre-existing row matches EffectiveKind's own
+	// blank-means-direct default.
+	return r.addColumnIfMissing(ctx, "mcp_servers", existing, "kind", "kind TEXT NOT NULL DEFAULT 'direct'")
 }
 
 // migrateUserMCPServerColumns adds require_approval and kind to a
@@ -3784,7 +3791,7 @@ func scanGPUModeSettings(row scanner) (domain.GPUModeSettings, error) {
 	return v, nil
 }
 
-const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, web_gated, require_approval, network_gated"
+const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, web_gated, require_approval, network_gated, kind"
 
 // ListMCPServers lists every configured server, ordered by name for a
 // stable, human-friendly admin table order (mirrors the old chat_hooks
@@ -3814,8 +3821,8 @@ func (r *Repository) CreateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated); err != nil {
+	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated, s.EffectiveKind()); err != nil {
 		return fmt.Errorf("creating mcp server: %w", err)
 	}
 	return nil
@@ -3829,8 +3836,8 @@ func (r *Repository) UpdateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, web_gated = ?, require_approval = ?, network_gated = ? WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated, s.ID)
+	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, web_gated = ?, require_approval = ?, network_gated = ?, kind = ? WHERE id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated, s.EffectiveKind(), s.ID)
 	if err != nil {
 		return fmt.Errorf("updating mcp server (%s): %w", s.ID, err)
 	}
@@ -3850,11 +3857,26 @@ func (r *Repository) DeleteMCPServer(ctx context.Context, id string) error {
 func scanMCPServer(row scanner) (domain.MCPServer, error) {
 	var s domain.MCPServer
 	var args string
-	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.WebGated, &s.RequireApproval, &s.NetworkGated); err != nil {
+	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.WebGated, &s.RequireApproval, &s.NetworkGated, &s.Kind); err != nil {
 		return domain.MCPServer{}, err
 	}
 	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
 		return domain.MCPServer{}, fmt.Errorf("decoding args: %w", err)
+	}
+	return s, nil
+}
+
+// GetMCPServerByID looks up one admin-configured server by ID alone -- see
+// ports.MCPServerStore.GetMCPServerByID's own doc comment for why (the
+// mcp-relay HTTP endpoints have no admin session to scope by).
+func (r *Repository) GetMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	query := `SELECT ` + mcpServerColumns + ` FROM mcp_servers WHERE id = ?`
+	s, err := scanMCPServer(r.db.QueryRowContext(ctx, query, id))
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return domain.MCPServer{}, ports.ErrMCPServerNotFound
+		}
+		return domain.MCPServer{}, fmt.Errorf("querying mcp server (%s): %w", id, err)
 	}
 	return s, nil
 }

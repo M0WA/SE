@@ -61,6 +61,14 @@ func (f *fakeMCPServerStore) UpdateMCPServer(ctx context.Context, s domain.MCPSe
 	return nil
 }
 func (f *fakeMCPServerStore) DeleteMCPServer(ctx context.Context, id string) error { return nil }
+func (f *fakeMCPServerStore) GetMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error) {
+	for _, s := range f.servers {
+		if s.ID == id {
+			return s, nil
+		}
+	}
+	return domain.MCPServer{}, ports.ErrMCPServerNotFound
+}
 
 // fakeUserMCPServerStore is a minimal ports.UserMCPServerStore fake -- same
 // reasoning as fakeMCPServerStore's own doc comment above, keyed by userID.

@@ -12,11 +12,12 @@ const (
 	accountMCPServerNotFound     = "mcp server not found"
 )
 
-// normalizedUserMCPServerKind defaults a blank request Kind to
-// domain.MCPServerKindDirect -- validateUserMCPServerRequest has already
-// rejected anything else, so a caller past that check may rely on the
-// result being exactly one of the two known values.
-func normalizedUserMCPServerKind(req mcpServerRequest) string {
+// normalizedMCPServerKind defaults a blank request Kind to
+// domain.MCPServerKindDirect -- shared by both handleAccountMCPServers and
+// handleAdminMCPServers; validateUserMCPServerRequest/validateMCPServerRequest
+// have already rejected anything else, so a caller past either check may
+// rely on the result being exactly one of the two known values.
+func normalizedMCPServerKind(req mcpServerRequest) string {
 	if req.Kind == "" {
 		return domain.MCPServerKindDirect
 	}
@@ -113,7 +114,7 @@ func (h *Handler) handleAccountMCPServers(w http.ResponseWriter, r *http.Request
 		if !validateUserMCPServerRequest(w, req) {
 			return
 		}
-		kind := normalizedUserMCPServerKind(req)
+		kind := normalizedMCPServerKind(req)
 		if kind == domain.MCPServerKindRelay && req.APIKey == "" {
 			http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
 			return

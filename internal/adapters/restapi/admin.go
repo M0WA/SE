@@ -1150,9 +1150,10 @@ type mcpServerRequest struct {
 	// false (default) preserves every pre-existing server's behavior
 	// exactly.
 	RequireApproval bool `json:"require_approval"`
-	// Kind is self-service-only (see account_mcp_servers.go's own
-	// validateUserMCPServerRequest) -- always ignored here, an admin-
-	// configured row's Kind is always "".
+	// Kind is "" or "direct" (default, every row before this field existed)
+	// or "relay" -- see validateMCPServerRequest/validateUserMCPServerRequest
+	// and domain.MCPServer.Kind's own doc comment. Meaningful on both an
+	// admin-configured and a self-service row.
 	Kind string `json:"kind,omitempty"`
 	// ClearAPIKey mirrors embeddingEndpointRequest.ClearAPIKey exactly --
 	// see that field's doc comment.
@@ -1203,24 +1204,45 @@ func normalizeMCPServerName(req mcpServerRequest) mcpServerRequest {
 // validateMCPServerRequest requires a non-empty Name and a Transport of
 // "stdio" (needs Command) or "http" (needs BaseURL) -- mirroring
 // mcpclient.connect's own switch, so an accepted row is always actionable.
+// Kind splits that in two, same as validateUserMCPServerRequest: a "direct"
+// (default, blank Kind) row follows the stdio/http rule above; a "relay"
+// row must be "http" with no client-set BaseURL (computed server-side once
+// created, see relayBaseURLFor) -- an admin-configured relay row works
+// exactly like a self-service one, just reachable by every user's chat
+// instead of only its creator's.
 func validateMCPServerRequest(w http.ResponseWriter, req mcpServerRequest) bool {
 	if req.Name == "" {
 		http.Error(w, msgNameMustNotBeEmpty, http.StatusBadRequest)
 		return false
 	}
-	switch req.Transport {
-	case "stdio":
-		if req.Command == "" {
-			http.Error(w, "command must not be empty for a stdio transport", http.StatusBadRequest)
+	switch req.Kind {
+	case "", domain.MCPServerKindDirect:
+		switch req.Transport {
+		case "stdio":
+			if req.Command == "" {
+				http.Error(w, "command must not be empty for a stdio transport", http.StatusBadRequest)
+				return false
+			}
+		case "http":
+			if req.BaseURL == "" {
+				http.Error(w, "base_url must not be empty for an http transport", http.StatusBadRequest)
+				return false
+			}
+		default:
+			http.Error(w, `transport must be "stdio" or "http"`, http.StatusBadRequest)
 			return false
 		}
-	case "http":
-		if req.BaseURL == "" {
-			http.Error(w, "base_url must not be empty for an http transport", http.StatusBadRequest)
+	case domain.MCPServerKindRelay:
+		if req.Transport != "http" {
+			http.Error(w, `transport must be "http" for a "relay" server`, http.StatusBadRequest)
+			return false
+		}
+		if req.BaseURL != "" {
+			http.Error(w, `base_url must not be set for a "relay" server -- it is computed automatically`, http.StatusBadRequest)
 			return false
 		}
 	default:
-		http.Error(w, `transport must be "stdio" or "http"`, http.StatusBadRequest)
+		http.Error(w, `kind must be "direct" or "relay"`, http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -1250,19 +1272,42 @@ func (h *Handler) handleAdminMCPServers(w http.ResponseWriter, r *http.Request) 
 		if !validateMCPServerRequest(w, req) {
 			return
 		}
+		kind := normalizedMCPServerKind(req)
+		if kind == domain.MCPServerKindRelay && req.APIKey == "" {
+			http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+			return
+		}
 		existing, err := h.mcpServers.ListMCPServers(r.Context())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		existingIDs := existingIDSet(existing, func(s domain.MCPServer) string { return s.ID })
+		// A "relay" row's ID is a random opaque token, never the name-derived
+		// slug every other row uses -- same reasoning as
+		// handleAccountMCPServers' own POST branch: it also becomes a path
+		// segment reachable with no admin session at all (the mcp-relay HTTP
+		// endpoints), so it must not collide across either catalog.
+		id := domain.NewMCPServerID(req.Name, existingIDs)
+		if kind == domain.MCPServerKindRelay {
+			id = randomToken()
+		}
 		s := domain.MCPServer{
-			ID: domain.NewMCPServerID(req.Name, existingIDs), Name: req.Name,
+			ID: id, Name: req.Name,
 			Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
 			APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
 			Prompt: req.Prompt, WebGated: req.WebGated,
 			NetworkGated:    req.NetworkGated,
-			RequireApproval: req.RequireApproval,
+			RequireApproval: req.RequireApproval, Kind: kind,
+		}
+		if kind == domain.MCPServerKindRelay {
+			// Command/Args are meaningless for a relay row (validateMCPServerRequest already
+			// required Transport "http"); cleared server-side regardless of what the request sent.
+			s.Command = ""
+			s.Args = nil
+			// BaseURL is computed, never taken from the client -- see relayBaseURLFor and
+			// validateMCPServerRequest.
+			s.BaseURL = relayBaseURLFor(r, s.ID)
 		}
 		if err := h.mcpServers.CreateMCPServer(r.Context(), s); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -1317,11 +1362,11 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	var existingAPIKey string
+	var existing domain.MCPServer
 	found := false
 	for _, s := range servers {
 		if s.ID == id {
-			existingAPIKey = s.APIKey
+			existing = s
 			found = true
 			break
 		}
@@ -1330,13 +1375,27 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 		http.Error(w, msgMCPServerNotFound, http.StatusNotFound)
 		return
 	}
-	apiKey := h.resolveUpdatedAPIKey(existingAPIKey, req.APIKey, req.ClearAPIKey)
+	apiKey := h.resolveUpdatedAPIKey(existing.APIKey, req.APIKey, req.ClearAPIKey)
+	// Kind/BaseURL are never editable once set, same treatment as ID --
+	// req.Kind/req.BaseURL are validated (so a client can't smuggle a
+	// mismatched pair past validateMCPServerRequest) but never actually
+	// applied here; a relay row keeps its own server-computed BaseURL and
+	// Command/Args stay cleared regardless of what the request sent.
+	kind := existing.EffectiveKind()
+	transport, command, args, baseURL := req.Transport, req.Command, req.Args, req.BaseURL
+	if kind == domain.MCPServerKindRelay {
+		transport, command, args, baseURL = "http", "", nil, existing.BaseURL
+	}
 	s := domain.MCPServer{
-		ID: id, Name: req.Name, Transport: req.Transport, Command: req.Command, Args: req.Args,
-		BaseURL: req.BaseURL, APIKey: apiKey, Enabled: req.Enabled,
+		ID: id, Name: req.Name, Transport: transport, Command: command, Args: args,
+		BaseURL: baseURL, APIKey: apiKey, Enabled: req.Enabled,
 		Prompt: req.Prompt, WebGated: req.WebGated,
 		NetworkGated:    req.NetworkGated,
-		RequireApproval: req.RequireApproval,
+		RequireApproval: req.RequireApproval, Kind: kind,
+	}
+	if kind == domain.MCPServerKindRelay && s.APIKey == "" {
+		http.Error(w, msgRelayAPIKeyRequired, http.StatusBadRequest)
+		return
 	}
 	err = h.mcpServers.UpdateMCPServer(r.Context(), s)
 	respondOrNotFound(w, err, ports.ErrMCPServerNotFound, msgMCPServerNotFound, toMCPServerResponse(s))

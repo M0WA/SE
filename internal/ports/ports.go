@@ -838,6 +838,13 @@ type MCPServerStore interface {
 	UpdateMCPServer(ctx context.Context, s domain.MCPServer) error
 	// DeleteMCPServer returns ErrMCPServerNotFound if no server with id exists.
 	DeleteMCPServer(ctx context.Context, id string) error
+	// GetMCPServerByID looks up one admin-configured server by ID alone --
+	// UserMCPServerStore.GetUserMCPServerByID's sibling, used the same way
+	// by the mcp-relay HTTP endpoints (internal/adapters/restapi/
+	// mcp_relay.go) to find an admin-created Kind=relay row, which (like a
+	// self-service one) has no owning user to scope by at that boundary.
+	// Returns ErrMCPServerNotFound if no row with id exists.
+	GetMCPServerByID(ctx context.Context, id string) (domain.MCPServer, error)
 }
 
 // ErrUserMCPServerNotFound is returned by UserMCPServerStore's Update and
