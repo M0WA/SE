@@ -2496,37 +2496,44 @@ func (c *client) buildMCPConnectivityChecks() (connectivity, functionality []che
 		})
 		functionality = append(functionality, check{
 			name: fmt.Sprintf("mcp functionality: %s", s.Name),
-			run: func() error {
-				if !s.Enabled {
-					return skip("disabled")
-				}
-				// cmd/mcp-vision's own tools (vision_similarity/vision_caption)
-				// always require a real, previously attached image's file_id --
-				// unlike mcp-files' list_files, there's no
-				// zero-context call of its own this generic check (no attached
-				// file, no specific agent/prompt) could ever reasonably trigger.
-				// So this attaches a real generated image itself (via
-				// checkVisionServerFunctionality, its own throwaway-chat
-				// wrapper around checkVisionTool) rather than skipping --
-				// deliberately duplicate coverage of vision_similarity, not a
-				// gap: only a real attached picture exercises this tool
-				// properly at all.
-				if s.Name == "vision" {
-					return c.checkVisionServerFunctionality()
-				}
-				// Same for cmd/mcp-audio's transcribe: it needs a real attached
-				// audio file, so it gets its own throwaway chat as well.
-				if s.Name == "audio" {
-					return c.checkAudioServerFunctionality()
-				}
-				if len(tools) == 0 {
-					return skip("connectivity check didn't discover any tools to call")
-				}
-				return c.checkToolFunctions(s.Name, s.WebGated, tools)
-			},
+			run:  func() error { return c.runMCPFunctionalityCheck(s, &tools) },
 		})
 	}
 	return connectivity, functionality
+}
+
+// runMCPFunctionalityCheck is one server's functionality check body --
+// extracted out of buildMCPConnectivityChecks to keep that function's own
+// cognitive complexity down. tools is a pointer since the connectivity
+// check (which runs first) fills in the slice it points to only after
+// buildMCPConnectivityChecks itself has already returned.
+func (c *client) runMCPFunctionalityCheck(s mcpServerResponse, tools *[]mcpServerToolInfo) error {
+	if !s.Enabled {
+		return skip("disabled")
+	}
+	// cmd/mcp-vision's own tools (vision_similarity/vision_caption)
+	// always require a real, previously attached image's file_id --
+	// unlike mcp-files' list_files, there's no
+	// zero-context call of its own this generic check (no attached
+	// file, no specific agent/prompt) could ever reasonably trigger.
+	// So this attaches a real generated image itself (via
+	// checkVisionServerFunctionality, its own throwaway-chat
+	// wrapper around checkVisionTool) rather than skipping --
+	// deliberately duplicate coverage of vision_similarity, not a
+	// gap: only a real attached picture exercises this tool
+	// properly at all.
+	if s.Name == "vision" {
+		return c.checkVisionServerFunctionality()
+	}
+	// Same for cmd/mcp-audio's transcribe: it needs a real attached
+	// audio file, so it gets its own throwaway chat as well.
+	if s.Name == "audio" {
+		return c.checkAudioServerFunctionality()
+	}
+	if len(*tools) == 0 {
+		return skip("connectivity check didn't discover any tools to call")
+	}
+	return c.checkToolFunctions(s.Name, s.WebGated, *tools)
 }
 
 // mutatingToolNameSubstrings flags a tool name as likely to have a real,
