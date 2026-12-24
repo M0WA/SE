@@ -27,16 +27,14 @@ func crawlLoop(
 	parseHTML func(html, pageURL string) (title, text string, links []string, canonicalURL string),
 	settings *domain.OperationalSettings,
 	opts ports.CrawlOptions,
-	// isIndexed batch-checks which of urls are already indexed (exact URL
-	// match), for opts.PrioritizeUnindexed -- nil when off. A URL absent
-	// from the result counts as not indexed.
-	isIndexed func(urls []string) map[string]bool,
-	// isPathIndexed batch-checks which of urls have an indexed document
-	// under the same path (any query string) -- nil when off. A URL
-	// known to isIndexed is also known to isPathIndexed; the gap between
-	// the two is "same path, new query string," PrioritizeUnindexed's
+	// isIndexed/isPathIndexed batch-check which of urls are already indexed,
+	// for opts.PrioritizeUnindexed -- nil when off. isIndexed is an exact URL
+	// match (a URL absent from its result counts as not indexed); isPathIndexed
+	// is whether a URL has an indexed document under the same path (any query
+	// string). A URL known to isIndexed is also known to isPathIndexed; the
+	// gap between the two is "same path, new query string," PrioritizeUnindexed's
 	// middle priority tier.
-	isPathIndexed func(urls []string) map[string]bool,
+	isIndexed, isPathIndexed func(urls []string) map[string]bool,
 	// isDomainIndexed batch-checks whether a host already has an indexed
 	// document, for opts.FollowIndexedDomains -- nil when off.
 	isDomainIndexed func(hosts []string) map[string]bool,

@@ -1628,6 +1628,49 @@ func (r *Repository) resolveLinkTargetsChunk(ctx context.Context, tx *boundTx, u
 // resolvable now that more of the corpus has been crawled since. Called by
 // RunPageRankJob right before every LinkGraph recompute (best-effort --
 // see its own call site). Returns how many rows were newly resolved.
+// pendingLink is one links row still awaiting resolution (to_id == ”).
+type pendingLink struct{ fromID, toURL string }
+
+// fetchPendingLinks reads up to pendingLinkResolveBatchSize unresolved
+// links rows, extracted out of ResolvePendingLinks to keep its own
+// cognitive complexity down.
+func (r *Repository) fetchPendingLinks(ctx context.Context, tx *boundTx) ([]pendingLink, error) {
+	selectSQL := `SELECT from_id, to_url FROM links WHERE to_id = ? LIMIT ?`
+	rows, err := tx.QueryContext(ctx, selectSQL, "", pendingLinkResolveBatchSize)
+	if err != nil {
+		return nil, fmt.Errorf("selecting pending links: %w", err)
+	}
+	defer rows.Close()
+	var pending []pendingLink
+	for rows.Next() {
+		var p pendingLink
+		if err := rows.Scan(&p.fromID, &p.toURL); err != nil {
+			return nil, fmt.Errorf("scanning pending link row: %w", err)
+		}
+		pending = append(pending, p)
+	}
+	return pending, rows.Err()
+}
+
+// applyResolvedLinks writes resolved's to_id onto every pending row it
+// covers, skipping a toURL still unresolvable (left as ” for a later
+// call) -- extracted out of ResolvePendingLinks alongside fetchPendingLinks.
+func (r *Repository) applyResolvedLinks(ctx context.Context, tx *boundTx, pending []pendingLink, resolved map[string]string) (int, error) {
+	updateSQL := `UPDATE links SET to_id = ? WHERE from_id = ? AND to_url = ?`
+	updated := 0
+	for _, p := range pending {
+		toID, ok := resolved[p.toURL]
+		if !ok {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, updateSQL, toID, p.fromID, p.toURL); err != nil {
+			return updated, fmt.Errorf("updating resolved link (%s -> %s): %w", p.fromID, p.toURL, err)
+		}
+		updated++
+	}
+	return updated, nil
+}
+
 func (r *Repository) ResolvePendingLinks(ctx context.Context) (int, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1639,23 +1682,8 @@ func (r *Repository) ResolvePendingLinks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	selectSQL := `SELECT from_id, to_url FROM links WHERE to_id = ? LIMIT ?`
-	rows, err := tx.QueryContext(ctx, selectSQL, "", pendingLinkResolveBatchSize)
+	pending, err := r.fetchPendingLinks(ctx, tx)
 	if err != nil {
-		return 0, fmt.Errorf("selecting pending links: %w", err)
-	}
-	type pendingLink struct{ fromID, toURL string }
-	var pending []pendingLink
-	for rows.Next() {
-		var p pendingLink
-		if err := rows.Scan(&p.fromID, &p.toURL); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("scanning pending link row: %w", err)
-		}
-		pending = append(pending, p)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 	if len(pending) == 0 {
@@ -1675,17 +1703,9 @@ func (r *Repository) ResolvePendingLinks(ctx context.Context) (int, error) {
 		return 0, err
 	}
 
-	updateSQL := `UPDATE links SET to_id = ? WHERE from_id = ? AND to_url = ?`
-	updated := 0
-	for _, p := range pending {
-		toID, ok := resolved[p.toURL]
-		if !ok {
-			continue // still not resolvable -- left as '' for a later call
-		}
-		if _, err := tx.ExecContext(ctx, updateSQL, toID, p.fromID, p.toURL); err != nil {
-			return 0, fmt.Errorf("updating resolved link (%s -> %s): %w", p.fromID, p.toURL, err)
-		}
-		updated++
+	updated, err := r.applyResolvedLinks(ctx, tx, pending, resolved)
+	if err != nil {
+		return updated, err
 	}
 	return updated, tx.Commit()
 }
@@ -2291,6 +2311,41 @@ func (r *Repository) AllDocumentFingerprints(ctx context.Context) ([]domain.Docu
 // compression), records a fresh alias for its URL, then deletes it and
 // every referencing child row (like DeleteDocument -- CASCADE isn't
 // reliable here). loserIDs naming canonicalID, or already gone, are skipped.
+// mergeOneLoserDocument folds one loser document into canonicalID: records
+// its alias, repoints any aliases that already pointed at it, and deletes
+// its own rows everywhere -- extracted out of MergeDocuments to keep that
+// loop's own cognitive complexity down. A no-op (no error) when loserID
+// was already merged/removed by a concurrent run.
+func (r *Repository) mergeOneLoserDocument(ctx context.Context, tx *boundTx, canonicalID, loserID, reason, now string) error {
+	var loserURL string
+	switch err := tx.QueryRowContext(ctx, `SELECT url FROM documents WHERE id = ?`, loserID).Scan(&loserURL); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return fmt.Errorf("looking up loser document %s: %w", loserID, err)
+	}
+
+	repointSQL := `UPDATE document_aliases SET canonical_id = ? WHERE canonical_id = ?`
+	if _, err := tx.ExecContext(ctx, repointSQL, canonicalID, loserID); err != nil {
+		return fmt.Errorf("repointing existing aliases of %s: %w", loserID, err)
+	}
+	if _, err := tx.ExecContext(ctx, r.dialect.UpsertDocumentAliasSQL(), loserURL, canonicalID, reason, now, hostOf(loserURL)); err != nil {
+		return fmt.Errorf("recording alias for %s: %w", loserID, err)
+	}
+	for _, table := range []string{"postings", "document_versions", "document_embeddings"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE doc_id = ?`, loserID); err != nil {
+			return fmt.Errorf("deleting %s for %s: %w", table, loserID, err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, loserID); err != nil {
+		return fmt.Errorf("deleting links for %s: %w", loserID, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, loserID); err != nil {
+		return fmt.Errorf("deleting document %s: %w", loserID, err)
+	}
+	return nil
+}
+
 func (r *Repository) MergeDocuments(ctx context.Context, canonicalID string, loserIDs []string, reason string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -2299,38 +2354,12 @@ func (r *Repository) MergeDocuments(ctx context.Context, canonicalID string, los
 	defer tx.Rollback()
 
 	now := time.Now().UTC().Format(crawledAtLayout)
-	selectSQL := `SELECT url FROM documents WHERE id = ?`
-	repointSQL := `UPDATE document_aliases SET canonical_id = ? WHERE canonical_id = ?`
-
 	for _, loserID := range loserIDs {
 		if loserID == canonicalID {
 			continue
 		}
-		var loserURL string
-		switch err := tx.QueryRowContext(ctx, selectSQL, loserID).Scan(&loserURL); {
-		case errors.Is(err, sql.ErrNoRows):
-			continue // already merged/removed by a concurrent run
-		case err != nil:
-			return fmt.Errorf("looking up loser document %s: %w", loserID, err)
-		}
-
-		if _, err := tx.ExecContext(ctx, repointSQL, canonicalID, loserID); err != nil {
-			return fmt.Errorf("repointing existing aliases of %s: %w", loserID, err)
-		}
-		if _, err := tx.ExecContext(ctx, r.dialect.UpsertDocumentAliasSQL(), loserURL, canonicalID, reason, now, hostOf(loserURL)); err != nil {
-			return fmt.Errorf("recording alias for %s: %w", loserID, err)
-		}
-		for _, table := range []string{"postings", "document_versions", "document_embeddings"} {
-			stmt := `DELETE FROM ` + table + ` WHERE doc_id = ?`
-			if _, err := tx.ExecContext(ctx, stmt, loserID); err != nil {
-				return fmt.Errorf("deleting %s for %s: %w", table, loserID, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, loserID); err != nil {
-			return fmt.Errorf("deleting links for %s: %w", loserID, err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM documents WHERE id = ?`, loserID); err != nil {
-			return fmt.Errorf("deleting document %s: %w", loserID, err)
+		if err := r.mergeOneLoserDocument(ctx, tx, canonicalID, loserID, reason, now); err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
@@ -2378,6 +2407,67 @@ func (r *Repository) ReleaseContentDedupLock(ctx context.Context) error {
 // from that state alone from a canonical a content-dedup race left
 // dangling (see TryAcquireContentDedupLock's doc comment) -- the latter is
 // prevented going forward by that lock, not by hiding rows here.
+// pagedAliasGroupCanonicalIDs lists one page of distinct canonical_ids from
+// document_aliases, extracted out of ListDocumentAliasGroups.
+func (r *Repository) pagedAliasGroupCanonicalIDs(ctx context.Context, limit, offset int) ([]string, error) {
+	idsSQL := `SELECT DISTINCT canonical_id FROM document_aliases ORDER BY canonical_id LIMIT ? OFFSET ?`
+	rows, err := r.db.QueryContext(ctx, idsSQL, limit, offset)
+	if err != nil {
+		return nil, fmt.Errorf("listing alias group canonical ids: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning canonical id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// aliasesByCanonical groups every alias row for canonicalIDs by its
+// canonical_id, extracted out of ListDocumentAliasGroups.
+func (r *Repository) aliasesByCanonical(ctx context.Context, canonicalIDs []string, args []interface{}) (map[string][]domain.DocumentAlias, error) {
+	aliasSQL := `SELECT canonical_id, alias_url, reason FROM document_aliases WHERE canonical_id IN (` +
+		bindMarks(len(canonicalIDs)) + `) ORDER BY canonical_id, alias_url`
+	rows, err := r.db.QueryContext(ctx, aliasSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("listing aliases for groups: %w", err)
+	}
+	defer rows.Close()
+	byCanonical := make(map[string][]domain.DocumentAlias, len(canonicalIDs))
+	for rows.Next() {
+		var canonicalID, aliasURL, reason string
+		if err := rows.Scan(&canonicalID, &aliasURL, &reason); err != nil {
+			return nil, fmt.Errorf("scanning alias row: %w", err)
+		}
+		byCanonical[canonicalID] = append(byCanonical[canonicalID], domain.DocumentAlias{URL: aliasURL, Reason: reason})
+	}
+	return byCanonical, rows.Err()
+}
+
+// canonicalDocumentURLs looks up documents.url for each of canonicalIDs,
+// extracted out of ListDocumentAliasGroups.
+func (r *Repository) canonicalDocumentURLs(ctx context.Context, canonicalIDs []string, args []interface{}) (map[string]string, error) {
+	urlSQL := `SELECT id, url FROM documents WHERE id IN (` + bindMarks(len(canonicalIDs)) + `)`
+	rows, err := r.db.QueryContext(ctx, urlSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("looking up canonical document URLs: %w", err)
+	}
+	defer rows.Close()
+	urls := make(map[string]string, len(canonicalIDs))
+	for rows.Next() {
+		var id, url string
+		if err := rows.Scan(&id, &url); err != nil {
+			return nil, fmt.Errorf("scanning canonical document row: %w", err)
+		}
+		urls[id] = url
+	}
+	return urls, rows.Err()
+}
+
 func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset int) ([]domain.DocumentAliasGroup, int, error) {
 	var total int
 	countSQL := `SELECT COUNT(DISTINCT canonical_id) FROM document_aliases`
@@ -2388,22 +2478,8 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 		return nil, 0, nil
 	}
 
-	idsSQL := `SELECT DISTINCT canonical_id FROM document_aliases ORDER BY canonical_id LIMIT ? OFFSET ?`
-	idRows, err := r.db.QueryContext(ctx, idsSQL, limit, offset)
+	canonicalIDs, err := r.pagedAliasGroupCanonicalIDs(ctx, limit, offset)
 	if err != nil {
-		return nil, 0, fmt.Errorf("listing alias group canonical ids: %w", err)
-	}
-	var canonicalIDs []string
-	for idRows.Next() {
-		var id string
-		if err := idRows.Scan(&id); err != nil {
-			idRows.Close()
-			return nil, 0, fmt.Errorf("scanning canonical id: %w", err)
-		}
-		canonicalIDs = append(canonicalIDs, id)
-	}
-	idRows.Close()
-	if err := idRows.Err(); err != nil {
 		return nil, 0, err
 	}
 	if len(canonicalIDs) == 0 {
@@ -2414,42 +2490,12 @@ func (r *Repository) ListDocumentAliasGroups(ctx context.Context, limit, offset 
 	for i, id := range canonicalIDs {
 		args[i] = id
 	}
-	aliasSQL := `SELECT canonical_id, alias_url, reason FROM document_aliases WHERE canonical_id IN (` +
-		bindMarks(len(canonicalIDs)) + `) ORDER BY canonical_id, alias_url`
-	aliasRows, err := r.db.QueryContext(ctx, aliasSQL, args...)
+	byCanonical, err := r.aliasesByCanonical(ctx, canonicalIDs, args)
 	if err != nil {
-		return nil, 0, fmt.Errorf("listing aliases for groups: %w", err)
-	}
-	byCanonical := make(map[string][]domain.DocumentAlias, len(canonicalIDs))
-	for aliasRows.Next() {
-		var canonicalID, aliasURL, reason string
-		if err := aliasRows.Scan(&canonicalID, &aliasURL, &reason); err != nil {
-			aliasRows.Close()
-			return nil, 0, fmt.Errorf("scanning alias row: %w", err)
-		}
-		byCanonical[canonicalID] = append(byCanonical[canonicalID], domain.DocumentAlias{URL: aliasURL, Reason: reason})
-	}
-	aliasRows.Close()
-	if err := aliasRows.Err(); err != nil {
 		return nil, 0, err
 	}
-
-	urlSQL := `SELECT id, url FROM documents WHERE id IN (` + bindMarks(len(canonicalIDs)) + `)`
-	urlRows, err := r.db.QueryContext(ctx, urlSQL, args...)
+	canonicalURLs, err := r.canonicalDocumentURLs(ctx, canonicalIDs, args)
 	if err != nil {
-		return nil, 0, fmt.Errorf("looking up canonical document URLs: %w", err)
-	}
-	canonicalURLs := make(map[string]string, len(canonicalIDs))
-	for urlRows.Next() {
-		var id, url string
-		if err := urlRows.Scan(&id, &url); err != nil {
-			urlRows.Close()
-			return nil, 0, fmt.Errorf("scanning canonical document row: %w", err)
-		}
-		canonicalURLs[id] = url
-	}
-	urlRows.Close()
-	if err := urlRows.Err(); err != nil {
 		return nil, 0, err
 	}
 
@@ -2939,28 +2985,30 @@ func (r *Repository) DocumentVersions(ctx context.Context, docID string) ([]doma
 // DocumentsOverview aggregates the corpus for the admin Documents page's
 // summary charts: which domains hold the most pages, and how recently
 // each page's content was last (re-)confirmed by a crawl.
-func (r *Repository) DocumentsOverview(ctx context.Context, topDomains int) (domain.DocumentsOverview, error) {
-	var overview domain.DocumentsOverview
-
+// topDomainSummaries runs DocumentsOverview's top-domains query, extracted
+// to keep that function's own cognitive complexity down.
+func (r *Repository) topDomainSummaries(ctx context.Context, topDomains int) ([]domain.DomainSummary, error) {
 	topQuery := `SELECT host, COUNT(*) AS cnt FROM documents
 	                   GROUP BY host ORDER BY cnt DESC, host ASC LIMIT ?`
 	rows, err := r.db.QueryContext(ctx, topQuery, topDomains)
 	if err != nil {
-		return overview, fmt.Errorf("querying top domains: %w", err)
+		return nil, fmt.Errorf("querying top domains: %w", err)
 	}
+	defer rows.Close()
+	var out []domain.DomainSummary
 	for rows.Next() {
 		var s domain.DomainSummary
 		if err := rows.Scan(&s.Host, &s.DocCount); err != nil {
-			rows.Close()
-			return overview, fmt.Errorf("scanning row: %w", err)
+			return nil, fmt.Errorf("scanning row: %w", err)
 		}
-		overview.TopDomains = append(overview.TopDomains, s)
+		out = append(out, s)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return overview, err
-	}
+	return out, rows.Err()
+}
 
+// documentAgeBuckets counts documents crawled in each of the fixed
+// last-24h/7d/30d/older windows, extracted out of DocumentsOverview.
+func (r *Repository) documentAgeBuckets(ctx context.Context) ([]domain.AgeBucket, error) {
 	now := time.Now().UTC()
 	last24h := now.Add(-24 * time.Hour).Format(crawledAtLayout)
 	last7d := now.Add(-7 * 24 * time.Hour).Format(crawledAtLayout)
@@ -2975,40 +3023,44 @@ func (r *Repository) DocumentsOverview(ctx context.Context, topDomains int) (dom
 		{"last 30d", last30d, last7d},
 		{"older", "", last30d},
 	}
+	var out []domain.AgeBucket
 	for _, b := range buckets {
 		count, err := r.countDocumentsCrawled(ctx, b.since, b.until)
 		if err != nil {
-			return overview, err
+			return nil, err
 		}
-		overview.AgeBuckets = append(overview.AgeBuckets, domain.AgeBucket{Label: b.label, Count: count})
+		out = append(out, domain.AgeBucket{Label: b.label, Count: count})
 	}
+	return out, nil
+}
 
-	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT host) FROM documents`).Scan(&overview.TotalDomains); err != nil {
-		return overview, fmt.Errorf("counting distinct domains: %w", err)
-	}
-
-	versionRows, err := r.db.QueryContext(ctx, `SELECT version, COUNT(*) AS cnt FROM documents GROUP BY version ORDER BY version ASC`)
+// documentVersionCounts runs DocumentsOverview's per-version-number count
+// query, extracted to keep that function's own cognitive complexity down.
+func (r *Repository) documentVersionCounts(ctx context.Context) ([]domain.VersionCount, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT version, COUNT(*) AS cnt FROM documents GROUP BY version ORDER BY version ASC`)
 	if err != nil {
-		return overview, fmt.Errorf("querying version counts: %w", err)
+		return nil, fmt.Errorf("querying version counts: %w", err)
 	}
-	defer versionRows.Close()
-	for versionRows.Next() {
+	defer rows.Close()
+	var out []domain.VersionCount
+	for rows.Next() {
 		var v domain.VersionCount
-		if err := versionRows.Scan(&v.Version, &v.Count); err != nil {
-			return overview, fmt.Errorf("scanning version count row: %w", err)
+		if err := rows.Scan(&v.Version, &v.Count); err != nil {
+			return nil, fmt.Errorf("scanning version count row: %w", err)
 		}
-		overview.VersionCounts = append(overview.VersionCounts, v)
+		out = append(out, v)
 	}
-	if err := versionRows.Err(); err != nil {
-		return overview, err
-	}
+	return out, rows.Err()
+}
 
-	// storedQuery counts, per document, 1 (the current row) plus however
-	// many archived rows it still has in document_versions, then groups
-	// documents by that total -- how many versions are actually retained
-	// right now, capped by MaxDocumentVersions, as opposed to VersionCounts
-	// above (a document's version NUMBER, uncapped, counting every change
-	// it's ever had regardless of what's since been pruned).
+// documentStoredVersionCounts counts, per document, 1 (the current row)
+// plus however many archived rows it still has in document_versions, then
+// groups documents by that total -- how many versions are actually
+// retained right now, capped by MaxDocumentVersions, as opposed to
+// documentVersionCounts above (a document's version NUMBER, uncapped,
+// counting every change it's ever had regardless of what's since been
+// pruned). Extracted out of DocumentsOverview.
+func (r *Repository) documentStoredVersionCounts(ctx context.Context) ([]domain.StoredVersionsCount, error) {
 	storedQuery := `SELECT stored_versions, COUNT(*) AS doc_count FROM (
 	                   SELECT d.id, 1 + COALESCE(dv.cnt, 0) AS stored_versions
 	                   FROM documents d
@@ -3016,19 +3068,39 @@ func (r *Repository) DocumentsOverview(ctx context.Context, topDomains int) (dom
 	                     ON dv.doc_id = d.id
 	                 ) counted
 	                 GROUP BY stored_versions ORDER BY stored_versions ASC`
-	storedRows, err := r.db.QueryContext(ctx, storedQuery)
+	rows, err := r.db.QueryContext(ctx, storedQuery)
 	if err != nil {
-		return overview, fmt.Errorf("querying stored version counts: %w", err)
+		return nil, fmt.Errorf("querying stored version counts: %w", err)
 	}
-	defer storedRows.Close()
-	for storedRows.Next() {
+	defer rows.Close()
+	var out []domain.StoredVersionsCount
+	for rows.Next() {
 		var s domain.StoredVersionsCount
-		if err := storedRows.Scan(&s.StoredVersions, &s.DocCount); err != nil {
-			return overview, fmt.Errorf("scanning stored version count row: %w", err)
+		if err := rows.Scan(&s.StoredVersions, &s.DocCount); err != nil {
+			return nil, fmt.Errorf("scanning stored version count row: %w", err)
 		}
-		overview.StoredVersionCounts = append(overview.StoredVersionCounts, s)
+		out = append(out, s)
 	}
-	if err := storedRows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+func (r *Repository) DocumentsOverview(ctx context.Context, topDomains int) (domain.DocumentsOverview, error) {
+	var overview domain.DocumentsOverview
+
+	var err error
+	if overview.TopDomains, err = r.topDomainSummaries(ctx, topDomains); err != nil {
+		return overview, err
+	}
+	if overview.AgeBuckets, err = r.documentAgeBuckets(ctx); err != nil {
+		return overview, err
+	}
+	if err := r.db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT host) FROM documents`).Scan(&overview.TotalDomains); err != nil {
+		return overview, fmt.Errorf("counting distinct domains: %w", err)
+	}
+	if overview.VersionCounts, err = r.documentVersionCounts(ctx); err != nil {
+		return overview, err
+	}
+	if overview.StoredVersionCounts, err = r.documentStoredVersionCounts(ctx); err != nil {
 		return overview, err
 	}
 

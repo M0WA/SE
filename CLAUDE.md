@@ -536,6 +536,24 @@ queries): confirm each is a false positive and resolve it on the issue as
 above, never with a path exclusion. A new `internal/adapters/sqlrepo` query
 should need no Sonar action at all.
 
+**Cognitive complexity** (`go:S3776`, CRITICAL): SonarCloud fails a function
+over 15. Check before calling a function "done," not just at commit time --
+a function that grew several nested conditionals/loops across a change is a
+sign it should already be split, the same judgment call that already applies
+to a hand-reviewed "this function is doing too much." When a change pushes a
+touched function over the limit (or it's already there and you're editing
+it anyway), extract: pull a self-contained chunk (one query's fetch+scan
+loop, one branch's own handling, one sub-step of a larger pipeline) into its
+own well-named method/function with a doc comment explaining what it does
+and why it was extracted, same pattern as
+`Repository.fetchPendingLinks`/`applyResolvedLinks`/`mergeOneLoserDocument`/
+`topDomainSummaries`/`documentAgeBuckets`/`documentVersionCounts`/
+`documentStoredVersionCounts` and `Handler.finishCrawlJob` in
+`internal/adapters/sqlrepo/repository.go`/`internal/adapters/restapi/crawl_internal.go`.
+Don't extract for its own sake on a function already under the limit --
+this is a response to real, measured complexity, not a blanket "keep every
+function short" style rule.
+
 ## Deployment
 
 `se.mo-sys.de` is the dev/test deployment, not production — deploying there is

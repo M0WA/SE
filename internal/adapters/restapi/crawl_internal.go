@@ -219,6 +219,33 @@ func (h *Handler) ResumeCrawlJob(jobID string, opts ports.CrawlOptions, onDone f
 // context.Background() since final state must be recorded even after
 // cancellation. The cancel func is registered for the job's whole
 // lifetime, including while queued, so CancelCrawlJob works pre-fetch too.
+// finishCrawlJob marks jobID done/cancelled/failed based on crawlErr (nil
+// means success) and fires onCrawlComplete on success -- extracted out of
+// runCrawlJob to keep its own cognitive complexity down.
+func (h *Handler) finishCrawlJob(storeCtx context.Context, jobID string, crawlErr error) {
+	if crawlErr != nil {
+		if errors.Is(crawlErr, context.Canceled) {
+			if err := h.crawlJobs.MarkCancelled(storeCtx, jobID); err != nil {
+				log.Printf("crawl job %s: marking cancelled: %v", jobID, err)
+			}
+			return
+		}
+		if err := h.crawlJobs.MarkFailed(storeCtx, jobID, crawlErr); err != nil {
+			log.Printf("crawl job %s: marking failed: %v", jobID, err)
+		}
+		return
+	}
+	if err := h.crawlJobs.MarkDone(storeCtx, jobID); err != nil {
+		log.Printf("crawl job %s: marking done: %v", jobID, err)
+	}
+	// A crawl just changed the link graph -- give the caller (cmd/crawl,
+	// PageRank recompute) a chance to react. See Config.OnCrawlComplete
+	// for why this is deliberately synchronous.
+	if h.onCrawlComplete != nil {
+		h.onCrawlComplete()
+	}
+}
+
 func (h *Handler) runCrawlJob(jobID string, opts ports.CrawlOptions) {
 	crawlCtx, cancel := context.WithCancel(context.Background())
 	h.registerCancel(jobID, cancel)
@@ -239,32 +266,12 @@ func (h *Handler) runCrawlJob(jobID string, opts ports.CrawlOptions) {
 	if err := h.crawlJobs.MarkRunning(storeCtx, jobID); err != nil {
 		log.Printf("crawl job %s: marking running: %v", jobID, err)
 	}
-	_, err = h.crawler.Crawl(crawlCtx, opts, func(ev domain.CrawlPageEvent) {
+	_, crawlErr := h.crawler.Crawl(crawlCtx, opts, func(ev domain.CrawlPageEvent) {
 		if err := h.crawlJobs.AppendPage(storeCtx, jobID, ev); err != nil {
 			log.Printf("crawl job %s: appending page event: %v", jobID, err)
 		}
 	})
-	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			if markErr := h.crawlJobs.MarkCancelled(storeCtx, jobID); markErr != nil {
-				log.Printf("crawl job %s: marking cancelled: %v", jobID, markErr)
-			}
-			return
-		}
-		if markErr := h.crawlJobs.MarkFailed(storeCtx, jobID, err); markErr != nil {
-			log.Printf("crawl job %s: marking failed: %v", jobID, markErr)
-		}
-		return
-	}
-	if err := h.crawlJobs.MarkDone(storeCtx, jobID); err != nil {
-		log.Printf("crawl job %s: marking done: %v", jobID, err)
-	}
-	// A crawl just changed the link graph -- give the caller (cmd/crawl,
-	// PageRank recompute) a chance to react. See Config.OnCrawlComplete
-	// for why this is deliberately synchronous.
-	if h.onCrawlComplete != nil {
-		h.onCrawlComplete()
-	}
+	h.finishCrawlJob(storeCtx, jobID, crawlErr)
 }
 
 func (h *Handler) registerCancel(jobID string, cancel context.CancelFunc) {
