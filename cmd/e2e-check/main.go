@@ -79,6 +79,7 @@ var errSkip = errors.New("skip")
 // duplication across otherwise-independent checkX functions.
 const (
 	skipNoPinnedChat      = "no pinned chat (checkChatPin must have failed)"
+	checkLabelUserLogin   = "user login"
 	pathLogin             = "/login"
 	pathLogout            = "/logout"
 	pathSession           = "/session"
@@ -242,7 +243,7 @@ func main() {
 	// runs as that user.
 	if hasUser {
 		run([]check{
-			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
+			{checkLabelUserLogin, c.checkLogin(creds.TestUser, creds.TestUserPassword)},
 			{"session role (user)", c.checkSessionRole("user")},
 			{"security: user forbidden from admin endpoint", c.checkUserForbiddenFromAdmin},
 			{"security: user forbidden from the admin active-model endpoint", c.checkUserForbiddenFromActiveModel},
@@ -302,7 +303,7 @@ func main() {
 			return t
 		}
 		if err := userLogin(); err != nil {
-			t.add(runTally(labelChecks(label, []check{{"user login", func() error { return err }}})))
+			t.add(runTally(labelChecks(label, []check{{checkLabelUserLogin, func() error { return err }}})))
 			return t
 		}
 		userModel := []check{
@@ -346,7 +347,7 @@ func main() {
 	run([]check{{"auth: logout clears session", c.checkLogout}})
 	if hasUser {
 		run([]check{
-			{"user login", c.checkLogin(creds.TestUser, creds.TestUserPassword)},
+			{checkLabelUserLogin, c.checkLogin(creds.TestUser, creds.TestUserPassword)},
 			{"account: your files (unscoped listing)", c.checkAccountFilesUnscoped},
 			{"persistent chat: delete (cascades files)", c.checkChatDelete},
 			{"persistent chat: delete fork", c.checkChatForkDelete},

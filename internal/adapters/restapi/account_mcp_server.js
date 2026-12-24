@@ -43,7 +43,7 @@
   // if it were somehow missing is worse than refusing outright -- callers show the error.
   function randomAPIKey() {
     if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
-      throw new Error('this browser has no cryptographically secure random number generator');
+      throw new TypeError('this browser has no cryptographically secure random number generator');
     }
     const bytes = crypto.getRandomValues(new Uint8Array(32));
     return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');

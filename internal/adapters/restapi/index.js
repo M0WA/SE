@@ -770,116 +770,135 @@
   // be reused for a still-running turn's live progress (see renderLiveTurnProgress), not just a
   // finished message. Pure DOM-node building: callers decide where the returned nodes get
   // appended. Behavior/DOM structure/classes are unchanged from the inline block this replaced.
+  // buildWriteFileResultBlock renders write_file's {id, filename, size} output as a real
+  // download link (/account/api/files/{id}, same as the Your files page) rather than just raw
+  // JSON, so a produced artifact is immediately clickable -- extracted out of
+  // buildToolResultBlocks to keep that function's own cognitive complexity down.
+  function buildWriteFileResultBlock(tr) {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(tr.output);
+    } catch (e) {
+      parsed = null;
+    }
+    const details = document.createElement('details');
+    details.className = 'chat-hook-result';
+    const summary = document.createElement('summary');
+    summary.textContent = tr.tool_name;
+    details.appendChild(summary);
+    if (parsed?.id && parsed?.filename) {
+      const target = document.createElement('div');
+      target.className = 'chat-hook-target';
+      const link = document.createElement('a');
+      link.href = '/account/api/files/' + encodeURIComponent(parsed.id);
+      link.textContent = 'Download ' + parsed.filename;
+      target.appendChild(link);
+      details.appendChild(target);
+      // Also refresh #chat-files so a model-created file shows up as
+      // its own box below the transcript, not just this inline link.
+      void loadChatFiles();
+    }
+    details.appendChild(buildToolResponseFold(tr, 'Raw output'));
+    return details;
+  }
+
+  // buildFetchResultBlock is a two-level fold: outer <details> closed by default like every
+  // tool result -- expanding shows the fetched link, with raw response/error in a further-nested
+  // fold. Extracted out of buildToolResultBlocks.
+  function buildFetchResultBlock(tr, input) {
+    const details = document.createElement('details');
+    details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+    const summary = document.createElement('summary');
+    summary.textContent = tr.tool_name;
+    details.appendChild(summary);
+
+    const target = document.createElement('div');
+    target.className = 'chat-hook-target';
+    const link = document.createElement('a');
+    link.href = input;
+    link.textContent = input;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    target.appendChild(link);
+    details.appendChild(target);
+
+    details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Response'));
+    return details;
+  }
+
+  // buildSearchResultBlock is the same closed-by-default outer fold as buildFetchResultBlock,
+  // but for a query string (not a link) -- a parsed result list shows once expanded, raw JSON
+  // still in the nested fold. Extracted out of buildToolResultBlocks.
+  function buildSearchResultBlock(tr, input) {
+    const details = document.createElement('details');
+    details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+    const summary = document.createElement('summary');
+    summary.textContent = tr.tool_name;
+    details.appendChild(summary);
+
+    const target = document.createElement('div');
+    target.className = 'chat-hook-target';
+    const code = document.createElement('code');
+    code.textContent = input;
+    target.appendChild(code);
+    details.appendChild(target);
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(tr.output);
+    } catch (e) {
+      parsed = null;
+    }
+    if (parsed && Array.isArray(parsed.results) &&
+        parsed.results.every((r) => r && typeof r.title === 'string' && typeof r.url === 'string')) {
+      const list = document.createElement('ul');
+      list.className = 'chat-hook-results-list';
+      for (const r of parsed.results.slice(0, 5)) {
+        const li = document.createElement('li');
+        const a = document.createElement('a');
+        a.href = r.url;
+        a.textContent = r.title || r.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        li.appendChild(a);
+        list.appendChild(li);
+      }
+      details.appendChild(list);
+    }
+
+    details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Raw output'));
+    return details;
+  }
+
+  // buildGenericResultBlock is the fallback: single-level, closed-by-default rendering, for any
+  // non-fetch/search tool or one without a single string argument. Extracted out of
+  // buildToolResultBlocks.
+  function buildGenericResultBlock(tr) {
+    const details = document.createElement('details');
+    details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
+    const summary = document.createElement('summary');
+    summary.textContent = tr.tool_name;
+    details.appendChild(summary);
+    const pre = document.createElement('pre');
+    pre.textContent = tr.err ? tr.err : tr.output;
+    details.appendChild(pre);
+    return details;
+  }
+
   function buildToolResultBlocks(toolResults) {
     const nodes = [];
     if (!toolResults || toolResults.length === 0) return nodes;
     for (const tr of toolResults) {
       const name = (tr.tool_name || '').toLowerCase();
       const input = firstArgumentValue(tr.arguments);
-
       if (name === 'write_file' && !tr.err) {
-        // write_file returns {id, filename, size} -- render a real download link
-        // (/account/api/files/{id}, same as the Your files page) rather than just raw JSON, so
-        // a produced artifact is immediately clickable.
-        let parsed = null;
-        try {
-          parsed = JSON.parse(tr.output);
-        } catch (e) {
-          parsed = null;
-        }
-        const details = document.createElement('details');
-        details.className = 'chat-hook-result';
-        const summary = document.createElement('summary');
-        summary.textContent = tr.tool_name;
-        details.appendChild(summary);
-        if (parsed?.id && parsed?.filename) {
-          const target = document.createElement('div');
-          target.className = 'chat-hook-target';
-          const link = document.createElement('a');
-          link.href = '/account/api/files/' + encodeURIComponent(parsed.id);
-          link.textContent = 'Download ' + parsed.filename;
-          target.appendChild(link);
-          details.appendChild(target);
-          // Also refresh #chat-files so a model-created file shows up as
-          // its own box below the transcript, not just this inline link.
-          void loadChatFiles();
-        }
-        details.appendChild(buildToolResponseFold(tr, 'Raw output'));
-        nodes.push(details);
+        nodes.push(buildWriteFileResultBlock(tr));
       } else if (name.includes('fetch') && input) {
-        // Two-level fold: outer <details> closed by default like every tool result --
-        // expanding shows the fetched link, with raw response/error in a further-nested fold.
-        const details = document.createElement('details');
-        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-        const summary = document.createElement('summary');
-        summary.textContent = tr.tool_name;
-        details.appendChild(summary);
-
-        const target = document.createElement('div');
-        target.className = 'chat-hook-target';
-        const link = document.createElement('a');
-        link.href = input;
-        link.textContent = input;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        target.appendChild(link);
-        details.appendChild(target);
-
-        details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Response'));
-        nodes.push(details);
+        nodes.push(buildFetchResultBlock(tr, input));
       } else if (name.includes('search') && input) {
-        // Same closed-by-default outer fold, but for a query string (not a link) -- a parsed
-        // result list shows once expanded, raw JSON still in the nested fold.
-        const details = document.createElement('details');
-        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-        const summary = document.createElement('summary');
-        summary.textContent = tr.tool_name;
-        details.appendChild(summary);
-
-        const target = document.createElement('div');
-        target.className = 'chat-hook-target';
-        const code = document.createElement('code');
-        code.textContent = input;
-        target.appendChild(code);
-        details.appendChild(target);
-
-        let parsed = null;
-        try {
-          parsed = JSON.parse(tr.output);
-        } catch (e) {
-          parsed = null;
-        }
-        if (parsed && Array.isArray(parsed.results) &&
-            parsed.results.every((r) => r && typeof r.title === 'string' && typeof r.url === 'string')) {
-          const list = document.createElement('ul');
-          list.className = 'chat-hook-results-list';
-          for (const r of parsed.results.slice(0, 5)) {
-            const li = document.createElement('li');
-            const a = document.createElement('a');
-            a.href = r.url;
-            a.textContent = r.title || r.url;
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            li.appendChild(a);
-            list.appendChild(li);
-          }
-          details.appendChild(list);
-        }
-
-        details.appendChild(buildToolResponseFold(tr, tr.err ? 'Error' : 'Raw output'));
-        nodes.push(details);
+        nodes.push(buildSearchResultBlock(tr, input));
       } else {
-        // Generic fallback: single-level, closed-by-default rendering, for any non-fetch/search
-        // tool or one without a single string argument.
-        const details = document.createElement('details');
-        details.className = 'chat-hook-result' + (tr.err ? ' chat-hook-result-error' : '');
-        const summary = document.createElement('summary');
-        summary.textContent = tr.tool_name;
-        details.appendChild(summary);
-        const pre = document.createElement('pre');
-        pre.textContent = tr.err ? tr.err : tr.output;
-        details.appendChild(pre);
-        nodes.push(details);
+        nodes.push(buildGenericResultBlock(tr));
       }
     }
     return nodes;
@@ -1646,7 +1665,7 @@
     try {
       const resp = await fetch('/chat/options', { cache: 'no-store' });
       chatModelOptions = resp.ok ? normalizeChatOptions(await resp.json()) : null;
-    } catch (err) {
+    } catch {
       chatModelOptions = null;
     }
     applyChatOptions();
@@ -1682,23 +1701,31 @@
   // applyChatOptions reflects chatModelOptions in the UI and reconciles every tab with it: a
   // model without the thinking switch drops each tab's explicit choice, and a max_tokens above the
   // model's ceiling is clamped down (pinned tabs are resynced so the stored copy follows).
+  // normalizeTabForChatOptions drops a tab's thinking choice if the active model no longer
+  // supports it, and clamps its max_tokens override to the model's new ceiling -- extracted out
+  // of applyChatOptions to keep that function's own cognitive complexity down. Returns true when
+  // the tab actually changed (so the caller knows to resync it).
+  function normalizeTabForChatOptions(tab, o) {
+    let changed = false;
+    if (!o.thinking.supported && tab.thinking !== null) {
+      tab.thinking = null;
+      changed = true;
+    }
+    if (o.sampling.ceiling !== null && tab.sampling.max_tokens > o.sampling.ceiling) {
+      tab.sampling = { ...tab.sampling, max_tokens: o.sampling.ceiling };
+      if (tab.id === activeTabId) chatSamplingInputs.max_tokens.value = String(o.sampling.ceiling);
+      changed = true;
+    }
+    return changed;
+  }
+
   function applyChatOptions() {
     const o = chatModelOptions;
     chatThinkingGroup.hidden = !o?.thinking.supported;
     chatSamplingPanel.hidden = !o;
     if (o) {
       for (const tab of tabs) {
-        let changed = false;
-        if (!o.thinking.supported && tab.thinking !== null) {
-          tab.thinking = null;
-          changed = true;
-        }
-        if (o.sampling.ceiling !== null && tab.sampling.max_tokens > o.sampling.ceiling) {
-          tab.sampling = { ...tab.sampling, max_tokens: o.sampling.ceiling };
-          if (tab.id === activeTabId) chatSamplingInputs.max_tokens.value = String(o.sampling.ceiling);
-          changed = true;
-        }
-        if (changed) scheduleSettingsSync(tab);
+        if (normalizeTabForChatOptions(tab, o)) scheduleSettingsSync(tab);
       }
     }
     for (const key of SAMPLING_KEYS) {
@@ -1799,7 +1826,7 @@
     try {
       const parsed = JSON.parse(window.localStorage.getItem(CHAT_JOBS_STORAGE_KEY) || '{}');
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
-    } catch (err) {
+    } catch {
       return {};
     }
   }
@@ -1945,7 +1972,7 @@
         if (job.partial) job.partial.pending_approval = null;
         statusEl.textContent = approved ? 'Approved — resuming…' : 'Denied — resuming…';
         if (job.wake) job.wake();
-      } catch (err) {
+      } catch {
         statusEl.textContent = 'Could not record decision: could not reach the server.';
         approveBtn.disabled = false;
         denyBtn.disabled = false;
@@ -2062,6 +2089,25 @@
   // history.length === base the answer is simply appended; at base+1 with the same assistant text
   // the server already saved it into this pinned chat (and the page reloaded since), so only the
   // UI-only fields are filled in; any other length means the history moved on, so it is left alone.
+  // appendOrPatchFinishedHistory reconciles the server's final message with tab.history: a
+  // normal turn appends it fresh (h.length === job.base); a turn whose live progress already
+  // rendered the same answer (a race between the live-progress render and this finish) patches
+  // that existing entry's extras instead of duplicating it. Extracted out of finishChatJobDone to
+  // keep that function's own cognitive complexity down. Returns {appended, patched}.
+  function appendOrPatchFinishedHistory(h, job, message) {
+    if (h.length === job.base) {
+      h.push(message);
+      return { appended: true, patched: false };
+    }
+    if (!message.empty_answer && h.length === job.base + 1 && h[h.length - 1].role === 'assistant' && h[h.length - 1].content === message.content) {
+      h[h.length - 1].context_trimmed = message.context_trimmed;
+      h[h.length - 1].tool_results = message.tool_results;
+      h[h.length - 1].thinking = message.thinking;
+      return { appended: false, patched: true };
+    }
+    return { appended: false, patched: false };
+  }
+
   function finishChatJobDone(tab, job, data) {
     // The live in-progress element (if any) is about to be superseded by the real final message.
     if (job.liveEl) {
@@ -2079,18 +2125,7 @@
     // switches but toWireHistory/serializeTab never send or export it, and the server never
     // stored it.
     if (data.empty_answer === true || content.trim() === '') message.empty_answer = true;
-    const h = tab.history;
-    let appended = false;
-    let patched = false;
-    if (h.length === job.base) {
-      h.push(message);
-      appended = true;
-    } else if (!message.empty_answer && h.length === job.base + 1 && h[h.length - 1].role === 'assistant' && h[h.length - 1].content === message.content) {
-      h[h.length - 1].context_trimmed = message.context_trimmed;
-      h[h.length - 1].tool_results = message.tool_results;
-      h[h.length - 1].thinking = message.thinking;
-      patched = true;
-    }
+    const { appended, patched } = appendOrPatchFinishedHistory(tab.history, job, message);
     tab.tokenUsage = data.token_usage;
     forgetChatJob(job.id);
     endChatJob(tab, job);
@@ -2154,16 +2189,7 @@
     if (!data || !['running', 'done', 'error', 'cancelled'].includes(data.status)) return notePollFailure(tab, job);
     job.failures = 0;
     job.firstFailureAt = 0;
-    if (data.status === 'running') {
-      renderJobStatus(tab);
-      job.partial = { tool_results: data.tool_results, thinking: data.thinking };
-      // Only set when the backend actually has one pending (see
-      // chatJobRunningBody.pending_approval) -- keeps job.partial's shape identical to before
-      // this field existed whenever there is nothing to approve.
-      if (data.pending_approval) job.partial.pending_approval = data.pending_approval;
-      renderLiveTurnProgress(tab, job);
-      return chatJobConfig.pollMs;
-    }
+    if (data.status === 'running') return applyRunningChatJobPoll(tab, job, data);
     if (data.status === 'done') {
       finishChatJobDone(tab, job, data);
       return null;
@@ -2171,6 +2197,20 @@
     forgetChatJob(job.id);
     endChatJob(tab, job, data.status === 'error' ? chatJobErrorMessage(data) : 'Stopped.');
     return null;
+  }
+
+  // applyRunningChatJobPoll handles a poll's "running" status: renders the job status line and
+  // this round's live progress snapshot. Extracted out of pollChatJobOnce to keep that function's
+  // own cognitive complexity down. Always returns the next poll delay.
+  function applyRunningChatJobPoll(tab, job, data) {
+    renderJobStatus(tab);
+    job.partial = { tool_results: data.tool_results, thinking: data.thinking };
+    // Only set when the backend actually has one pending (see
+    // chatJobRunningBody.pending_approval) -- keeps job.partial's shape identical to before
+    // this field existed whenever there is nothing to approve.
+    if (data.pending_approval) job.partial.pending_approval = data.pending_approval;
+    renderLiveTurnProgress(tab, job);
+    return chatJobConfig.pollMs;
   }
 
   // pollChatJob polls tab.job until it ends -- one sequential loop per job, so a slow response
@@ -2204,7 +2244,7 @@
         return;
       }
       status = (await resp.json()).status;
-    } catch (err) {
+    } catch {
       if (tab.id === activeTabId) chatStatus.textContent = 'Could not stop: could not reach the server.';
       return;
     }
@@ -2347,6 +2387,50 @@
   // tab's job by id, an unpinned tab's job by rebuilding a "(recovered)" tab from the stored
   // snapshot. Entries the server no longer lists, or older than the server keeps jobs, are dropped.
   // Resolves when every resumed job is over.
+  // attachServerRunningJob attaches a still-running server job to the pinned tab it belongs
+  // to (matched by chat_id), if that tab isn't already tracking a job and this job isn't already
+  // attached -- extracted out of resumeChatJobs to keep that function's own cognitive complexity
+  // down. Returns the poll promise, or undefined if there was nothing to attach.
+  function attachServerRunningJob(j, attached) {
+    if (j?.status !== 'running' || !j.chat_id || attached.has(j.job_id)) return undefined;
+    const tab = tabs.find((t) => t.persisted && t.chatId === j.chat_id && !t.job);
+    if (!tab) return undefined;
+    attached.add(j.job_id);
+    const started = Date.parse(j.started_at);
+    return attachChatJob(tab, j.job_id, Number.isNaN(started) ? Date.now() : started, tab.history.length);
+  }
+
+  // attachStoredChatJob attaches one localStorage-remembered job not already covered by
+  // attachServerRunningJob: to its pinned tab by chat_id, or by rebuilding a "(recovered)" tab
+  // from the stored snapshot for an unpinned one. Drops (forgetChatJob) anything stale, server-
+  // unconfirmed, or with no usable snapshot. Extracted out of resumeChatJobs. Returns the poll
+  // promise, or undefined if there was nothing to attach.
+  function attachStoredChatJob(id, entry, attached, serverJobs) {
+    if (attached.has(id)) return undefined;
+    const fresh = entry && typeof entry === 'object' && Date.now() - entry.startedAt <= chatJobConfig.storedJobMaxAgeMs;
+    if (!fresh || (serverJobs && !serverJobs.some((j) => j?.job_id === id))) {
+      forgetChatJob(id);
+      return undefined;
+    }
+    let tab = entry.chatId ? tabs.find((t) => t.persisted && t.chatId === entry.chatId) : null;
+    if (tab?.job) return undefined;
+    if (!tab) {
+      const snapshot = Array.isArray(entry.snapshot) ? entry.snapshot.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') : [];
+      if (entry.chatId || snapshot.length === 0) {
+        forgetChatJob(id);
+        return undefined;
+      }
+      tab = makeTab({
+        title: (typeof entry.title === 'string' && entry.title ? entry.title : 'Chat') + ' (recovered)',
+        history: snapshot.map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [], thinking: [] })),
+      });
+      tabs.push(tab);
+      renderTabs();
+    }
+    attached.add(id);
+    return attachChatJob(tab, id, entry.startedAt, Number.isInteger(entry.base) ? entry.base : tab.history.length);
+  }
+
   let resumingChatJobs = false;
   async function resumeChatJobs() {
     if (resumingChatJobs) return;
@@ -2360,7 +2444,7 @@
           const list = await resp.json();
           if (Array.isArray(list)) serverJobs = list;
         }
-      } catch (err) {
+      } catch {
         // Deliberately swallowed: serverJobs is already null, and the loop below treats that the
         // same as an empty list (serverJobs || []) -- a failed /chat/jobs fetch here just means
         // this resume pass re-attaches nothing this time, not a hard failure worth surfacing.
@@ -2368,37 +2452,12 @@
       }
       const attached = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));
       for (const j of serverJobs || []) {
-        if (j?.status !== 'running' || !j.chat_id || attached.has(j.job_id)) continue;
-        const tab = tabs.find((t) => t.persisted && t.chatId === j.chat_id && !t.job);
-        if (!tab) continue;
-        attached.add(j.job_id);
-        const started = Date.parse(j.started_at);
-        polls.push(attachChatJob(tab, j.job_id, Number.isNaN(started) ? Date.now() : started, tab.history.length));
+        const poll = attachServerRunningJob(j, attached);
+        if (poll) polls.push(poll);
       }
       for (const [id, entry] of Object.entries(readStoredChatJobs())) {
-        if (attached.has(id)) continue;
-        const fresh = entry && typeof entry === 'object' && Date.now() - entry.startedAt <= chatJobConfig.storedJobMaxAgeMs;
-        if (!fresh || (serverJobs && !serverJobs.some((j) => j?.job_id === id))) {
-          forgetChatJob(id);
-          continue;
-        }
-        let tab = entry.chatId ? tabs.find((t) => t.persisted && t.chatId === entry.chatId) : null;
-        if (tab?.job) continue;
-        if (!tab) {
-          const snapshot = Array.isArray(entry.snapshot) ? entry.snapshot.filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string') : [];
-          if (entry.chatId || snapshot.length === 0) {
-            forgetChatJob(id);
-            continue;
-          }
-          tab = makeTab({
-            title: (typeof entry.title === 'string' && entry.title ? entry.title : 'Chat') + ' (recovered)',
-            history: snapshot.map((m) => ({ role: m.role, content: m.content, context_trimmed: false, tool_results: [], thinking: [] })),
-          });
-          tabs.push(tab);
-          renderTabs();
-        }
-        attached.add(id);
-        polls.push(attachChatJob(tab, id, entry.startedAt, Number.isInteger(entry.base) ? entry.base : tab.history.length));
+        const poll = attachStoredChatJob(id, entry, attached, serverJobs);
+        if (poll) polls.push(poll);
       }
     } finally {
       resumingChatJobs = false;

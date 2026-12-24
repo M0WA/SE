@@ -366,6 +366,40 @@ func stageWorkdir(dir, codeFilename string, opts RunOptions) error {
 	return nil
 }
 
+// resolveExecutionImage decides which image the code-execution container
+// runs from: cfg.image by default, or a freshly provisioned one (see
+// provisionImage) when opts.Network and opts.SystemPackages ask for
+// packages installed first -- via a SEPARATE, short-lived container that
+// gets the elevated privileges apt/apk themselves need (see provisionImage's
+// own doc comment), one that NEVER runs opts.Code. The execution container
+// then runs from that image under the sandbox's normal, unconditional
+// lockdown (--cap-drop ALL, --read-only, no elevated caps at all) --
+// installing packages and running untrusted code never happen in the same
+// container. failResult non-nil means the install script itself failed and
+// opts.Code never ran -- Run returns it as-is. cleanup removes the
+// provisioned image, if any; always safe to call (a no-op otherwise), and
+// must run in Run's own scope since it's deferred there. Extracted out of
+// Run to keep that function's own cognitive complexity down.
+func (r *Runner) resolveExecutionImage(ctx context.Context, cfg languageConfig, opts RunOptions) (image string, failResult *Result, cleanup func(), err error) {
+	cleanup = func() {}
+	if !(opts.Network && len(opts.SystemPackages) > 0) {
+		return cfg.image, nil, cleanup, nil
+	}
+	provisioned, fr, perr := r.provisionImage(ctx, cfg, opts.SystemPackages)
+	if perr != nil {
+		return "", nil, cleanup, perr
+	}
+	if fr != nil {
+		return "", fr, cleanup, nil
+	}
+	cleanup = func() {
+		rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		_ = exec.CommandContext(rmCtx, r.dockerPath(), "rmi", "-f", provisioned).Run()
+		cancel()
+	}
+	return provisioned, nil, cleanup, nil
+}
+
 // Run executes opts.Code in a fresh, locked-down container and returns
 // its outcome. See the package doc comment for the confinement this
 // applies unconditionally (the Runner's own Limits, dropped capabilities,
@@ -404,24 +438,16 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 	// execution container below then runs from that image under the sandbox's normal,
 	// unconditional lockdown (--cap-drop ALL, --read-only, no elevated caps at all) -- installing
 	// packages and running untrusted code never happen in the same container.
-	image := cfg.image
-	if opts.Network && len(opts.SystemPackages) > 0 {
-		provisioned, failResult, err := r.provisionImage(runCtx, cfg, opts.SystemPackages)
-		if err != nil {
-			return Result{}, err
-		}
-		if failResult != nil {
-			// The install script itself failed (e.g. an unknown package name) -- ordinary
-			// information for the caller, same as opts.Code itself exiting non-zero; opts.Code
-			// never even runs.
-			return *failResult, nil
-		}
-		defer func() {
-			rmCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			_ = exec.CommandContext(rmCtx, r.dockerPath(), "rmi", "-f", provisioned).Run()
-			cancel()
-		}()
-		image = provisioned
+	image, failResult, cleanupImage, err := r.resolveExecutionImage(runCtx, cfg, opts)
+	defer cleanupImage()
+	if err != nil {
+		return Result{}, err
+	}
+	if failResult != nil {
+		// The install script itself failed (e.g. an unknown package name) -- ordinary
+		// information for the caller, same as opts.Code itself exiting non-zero; opts.Code
+		// never even runs.
+		return *failResult, nil
 	}
 
 	// tmpfsSize is bumped past the plain default (64m) for any Go run, and when installing

@@ -31,6 +31,10 @@ import (
 // the test can observe it instead of dying.
 var exitFunc = os.Exit
 
+// skipModelDiscoveryFailed is discoverModels' shared failure message,
+// whatever step along the way actually failed.
+const skipModelDiscoveryFailed = "model discovery failed"
+
 // tally is a pass/fail/skip count, summed across every group of checks.
 type tally struct{ passed, failed, skipped int }
 
@@ -132,38 +136,38 @@ func (c *client) discoverModels(all bool) (modelPlan, error) {
 
 	status, body, err := c.getJSONRaw(pathVisionMode)
 	if err != nil {
-		return single("model discovery failed"), fmt.Errorf("GET %s: %w", pathVisionMode, err)
+		return single(skipModelDiscoveryFailed), fmt.Errorf("GET %s: %w", pathVisionMode, err)
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		return single("GPU mode is not enabled, so chat models cannot be switched"), nil
 	default:
-		return single("model discovery failed"), fmt.Errorf("GET %s: unexpected status %d: %s", pathVisionMode, status, truncate(body, 200))
+		return single(skipModelDiscoveryFailed), fmt.Errorf("GET %s: unexpected status %d: %s", pathVisionMode, status, truncate(body, 200))
 	}
 
 	st, code, body, err := c.readActiveModel()
 	if err != nil {
-		return single("model discovery failed"), err
+		return single(skipModelDiscoveryFailed), err
 	}
 	switch code {
 	case http.StatusOK:
 	case http.StatusNotFound, http.StatusServiceUnavailable:
 		return single("chat model switching is not available (" + http.StatusText(code) + " from " + pathAdminActiveModel + ")"), nil
 	default:
-		return single("model discovery failed"), fmt.Errorf("GET %s: unexpected status %d: %s", pathAdminActiveModel, code, truncate(body, 200))
+		return single(skipModelDiscoveryFailed), fmt.Errorf("GET %s: unexpected status %d: %s", pathAdminActiveModel, code, truncate(body, 200))
 	}
 	if st.InProgress {
 		// A switch someone else started: let it settle, so OriginalID is
 		// what is really active. Its outcome (last_error) is not ours to judge.
 		if st, err = c.waitNotInProgress(); err != nil {
-			return single("model discovery failed"), err
+			return single(skipModelDiscoveryFailed), err
 		}
 	}
 
 	var rows []adminChatModel
 	if _, err := c.getJSON(pathAdminChatModels, &rows); err != nil {
-		return single("model discovery failed"), err
+		return single(skipModelDiscoveryFailed), err
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Position < rows[j].Position })
 

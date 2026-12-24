@@ -78,6 +78,44 @@ func bindMarks(n int) string {
 	return strings.TrimSuffix(strings.Repeat("?, ", n), ", ")
 }
 
+// skipQuotedRun returns the index just past the quoted string/identifier
+// starting at query[i] (query[i] is the opening quote char) -- a doubled
+// quote char is an escaped quote, handled by closing and immediately
+// re-opening the quoted run. Extracted out of rewritePlaceholders to keep
+// that function's own cognitive complexity down.
+func skipQuotedRun(query string, i int) int {
+	c := query[i]
+	if end := strings.IndexByte(query[i+1:], c); end >= 0 {
+		return i + 1 + end + 1
+	}
+	return len(query)
+}
+
+// skipLineComment returns the index just past a "--" line comment starting
+// at query[i]. Extracted out of rewritePlaceholders.
+func skipLineComment(query string, i int) int {
+	if end := strings.IndexByte(query[i:], '\n'); end >= 0 {
+		return i + end
+	}
+	return len(query)
+}
+
+// skipDollarQuoteIfAny returns the index just past a Postgres dollar-quoted
+// string starting at query[i], and ok=true, when the "$" at i actually
+// opens one -- ok=false means it's "$" inside an identifier (foo$bar$),
+// which never opens a quote, and the caller should treat it as a plain
+// byte instead. Extracted out of rewritePlaceholders.
+func skipDollarQuoteIfAny(query string, i int) (stop int, ok bool) {
+	tag := dollarQuoteTag(query[i:])
+	if tag == "" || (i > 0 && isIdentByte(query[i-1])) {
+		return 0, false
+	}
+	if end := strings.Index(query[i+len(tag):], tag); end >= 0 {
+		return i + len(tag) + end + len(tag), true
+	}
+	return len(query), true
+}
+
 // rewritePlaceholders replaces each bare "?" in query, outside quoted
 // strings/identifiers/comments, with placeholder(1), placeholder(2), ...
 func rewritePlaceholders(query string, placeholder func(int) string) string {
@@ -95,20 +133,11 @@ func rewritePlaceholders(query string, placeholder func(int) string) string {
 			out.WriteString(placeholder(n))
 			i++
 		case c == '\'' || c == '"':
-			// Quoted string / identifier: a doubled quote char is an escaped
-			// quote, which this loop handles by closing and immediately
-			// re-opening the quoted run.
-			stop := len(query)
-			if end := strings.IndexByte(query[i+1:], c); end >= 0 {
-				stop = i + 1 + end + 1
-			}
+			stop := skipQuotedRun(query, i)
 			out.WriteString(query[i:stop])
 			i = stop
 		case c == '-' && i+1 < len(query) && query[i+1] == '-':
-			stop := len(query)
-			if end := strings.IndexByte(query[i:], '\n'); end >= 0 {
-				stop = i + end
-			}
+			stop := skipLineComment(query, i)
 			out.WriteString(query[i:stop])
 			i = stop
 		case c == '/' && i+1 < len(query) && query[i+1] == '*':
@@ -116,12 +145,7 @@ func rewritePlaceholders(query string, placeholder func(int) string) string {
 			out.WriteString(query[i:stop])
 			i = stop
 		case c == '$':
-			// "$" inside an identifier (foo$bar$) never opens a quote.
-			if tag := dollarQuoteTag(query[i:]); tag != "" && (i == 0 || !isIdentByte(query[i-1])) {
-				stop := len(query)
-				if end := strings.Index(query[i+len(tag):], tag); end >= 0 {
-					stop = i + len(tag) + end + len(tag)
-				}
+			if stop, ok := skipDollarQuoteIfAny(query, i); ok {
 				out.WriteString(query[i:stop])
 				i = stop
 				break

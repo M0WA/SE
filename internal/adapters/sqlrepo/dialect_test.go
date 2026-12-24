@@ -132,8 +132,8 @@ func TestAllDialects_UpsertChatEndpointSQLNonEmpty(t *testing.T) {
 func TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
 		q := sqlrepo.NewDialect(driver).UpsertChatEndpointSQL()
-		open, close := strings.Index(q, "("), strings.Index(q, ")")
-		cols := strings.Split(q[open+1:close], ",")
+		open, closeParen := strings.Index(q, "("), strings.Index(q, ")")
+		cols := strings.Split(q[open+1:closeParen], ",")
 		valuesStart := strings.Index(q, "VALUES (")
 		valuesEnd := valuesStart + strings.Index(q[valuesStart:], ")")
 		placeholders := strings.Split(q[valuesStart+len("VALUES ("):valuesEnd], ",")

@@ -171,7 +171,7 @@ func TestReindexDocument_NonVocabularyUploadStaysOutOfPostings(t *testing.T) {
 	if n := intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE doc_id = 'up'`); n != 0 {
 		t.Errorf("an upload kept out of keyword search got %d postings from the rebuild", n)
 	}
-	if n := intQuery(t, raw, `SELECT doc_length FROM documents WHERE id = 'up'`); n == 0 {
+	if intQuery(t, raw, `SELECT doc_length FROM documents WHERE id = 'up'`) == 0 {
 		t.Error("doc_length must still be updated")
 	}
 	if v := intQuery(t, raw, `SELECT tokenizer_version FROM documents WHERE id = 'up'`); v != domain.TokenizerVersion {
@@ -204,10 +204,10 @@ func TestReindexDocument_ReplacesStalePostings(t *testing.T) {
 	if _, _, _, err := repo.ReindexDocument(ctx, "a", 1, domain.TokenizerVersion); err != nil {
 		t.Fatal(err)
 	}
-	if n := intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'altlast'`); n != 0 {
+	if intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'altlast'`) != 0 {
 		t.Error("old-tokenizer postings must be deleted")
 	}
-	if n := intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'echtes'`); n != 1 {
+	if intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'echtes'`) != 1 {
 		t.Error("new postings must be written")
 	}
 }
@@ -357,7 +357,7 @@ func TestReindexDocument_FailedRebuildLeavesDocumentOutdated(t *testing.T) {
 	}
 	// All-or-nothing: the transaction rolled back, so the old postings,
 	// doc_length and version are all still there for a retry.
-	if n := intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'altlast'`); n != 1 {
+	if intQuery(t, raw, `SELECT COUNT(*) FROM postings WHERE term = 'altlast'`) != 1 {
 		t.Error("a failed rebuild must roll back the postings delete")
 	}
 	if n := intQuery(t, raw, `SELECT doc_length FROM documents WHERE id = 'a'`); n != 7 {

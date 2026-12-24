@@ -176,10 +176,11 @@ func (s *chatJobStore) finishLocked(j *chatJob, o chatJobOutcome, now time.Time)
 	return true
 }
 
-// sweepLocked drops expired finished jobs, force-finishes stuck running ones,
-// then enforces the per-owner finished cap and the total cap (oldest finished
-// first). Called on every create/get/list.
-func (s *chatJobStore) sweepLocked(now time.Time) {
+// expireAndFinishStuckLocked force-finishes any running job stuck past
+// chatJobMaxRuntime+chatJobStuckGrace and removes any finished job past
+// chatJobTTL, returning the survivors grouped by owner -- extracted out of
+// sweepLocked to keep that function's own cognitive complexity down.
+func (s *chatJobStore) expireAndFinishStuckLocked(now time.Time) map[string][]*chatJob {
 	finishedByOwner := make(map[string][]*chatJob)
 	for _, j := range s.jobs {
 		if j.status == chatJobRunning {
@@ -194,6 +195,12 @@ func (s *chatJobStore) sweepLocked(now time.Time) {
 		}
 		finishedByOwner[j.owner] = append(finishedByOwner[j.owner], j)
 	}
+	return finishedByOwner
+}
+
+// enforcePerOwnerFinishedCapLocked removes a finished owner's oldest jobs
+// past chatJobsMaxFinishedPerUser -- extracted out of sweepLocked.
+func (s *chatJobStore) enforcePerOwnerFinishedCapLocked(finishedByOwner map[string][]*chatJob) {
 	for _, own := range finishedByOwner {
 		sortOldestFirst(own)
 		for len(own) > chatJobsMaxFinishedPerUser {
@@ -201,6 +208,14 @@ func (s *chatJobStore) sweepLocked(now time.Time) {
 			own = own[1:]
 		}
 	}
+}
+
+// sweepLocked drops expired finished jobs, force-finishes stuck running ones,
+// then enforces the per-owner finished cap and the total cap (oldest finished
+// first). Called on every create/get/list.
+func (s *chatJobStore) sweepLocked(now time.Time) {
+	finishedByOwner := s.expireAndFinishStuckLocked(now)
+	s.enforcePerOwnerFinishedCapLocked(finishedByOwner)
 	if len(s.jobs) <= chatJobsMaxTotal {
 		return
 	}
@@ -235,6 +250,34 @@ func sortOldestFirst(jobs []*chatJob) {
 // same chatID already running), errChatJobUserBusy, errChatJobGlobalBusy.
 // The job's context is detached from any request: it is bound only by
 // chatJobMaxRuntime and the job's own cancel.
+// checkAdmissionLocked reports why a new job for (owner, chatID) can't be
+// admitted right now (nil means it can): the same owner+chatID already has
+// a running job, or either the per-owner or the global running-job cap is
+// already at its limit. Extracted out of create to keep that function's
+// own cognitive complexity down.
+func (s *chatJobStore) checkAdmissionLocked(owner, chatID string) error {
+	runningForOwner, running := 0, 0
+	for _, j := range s.jobs {
+		if j.status != chatJobRunning {
+			continue
+		}
+		running++
+		if j.owner == owner {
+			runningForOwner++
+			if chatID != "" && j.chatID == chatID {
+				return &chatBusyError{jobID: j.id}
+			}
+		}
+	}
+	if runningForOwner >= chatJobsMaxRunningPerUser {
+		return errChatJobUserBusy
+	}
+	if running >= chatJobsMaxRunningGlobal {
+		return errChatJobGlobalBusy
+	}
+	return nil
+}
+
 func (s *chatJobStore) create(owner, chatID, requestID string) (job *chatJob, isNew bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -247,24 +290,8 @@ func (s *chatJobStore) create(owner, chatID, requestID string) (job *chatJob, is
 			}
 		}
 	}
-	runningForOwner, running := 0, 0
-	for _, j := range s.jobs {
-		if j.status != chatJobRunning {
-			continue
-		}
-		running++
-		if j.owner == owner {
-			runningForOwner++
-			if chatID != "" && j.chatID == chatID {
-				return nil, false, &chatBusyError{jobID: j.id}
-			}
-		}
-	}
-	if runningForOwner >= chatJobsMaxRunningPerUser {
-		return nil, false, errChatJobUserBusy
-	}
-	if running >= chatJobsMaxRunningGlobal {
-		return nil, false, errChatJobGlobalBusy
+	if err := s.checkAdmissionLocked(owner, chatID); err != nil {
+		return nil, false, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), chatJobMaxRuntime)
 	j := &chatJob{

@@ -257,10 +257,10 @@ func TestSnippet_HighlightKeepsEverythingElseEscaped(t *testing.T) {
 
 func TestSnippet_MergedHighlightWindowsValidUTF8(t *testing.T) {
 	text := strings.Repeat("字", 50) + "普通话" + strings.Repeat("字", 50)
-	for max := 70; max < 120; max++ {
-		got := domain.Snippet(text, nil, []string{"普通", "通话"}, max)
+	for maxLen := 70; maxLen < 120; maxLen++ {
+		got := domain.Snippet(text, nil, []string{"普通", "通话"}, maxLen)
 		if !utf8.ValidString(got) || !strings.Contains(got, "<mark>普通话</mark>") {
-			t.Fatalf("max=%d: %q", max, got)
+			t.Fatalf("max=%d: %q", maxLen, got)
 		}
 	}
 }

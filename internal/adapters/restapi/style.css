@@ -1558,6 +1558,7 @@ button:focus-visible {
 .chat-sampling-actions .error-text { font-size: 0.82rem; min-height: 0; }
 
 .lede {
+  display: block;
   color: var(--ink-muted);
   font-size: 0.95rem;
   line-height: 1.6;
@@ -2010,6 +2011,7 @@ details.group summary:hover .gh { color: var(--accent); }
    page's out-of-date banner, repeated on Overview). Danger-tinted left rule,
    no icon, so it stays monochrome-friendly in both palettes. */
 .index-notice {
+  display: block;
   border-left: 3px solid var(--danger);
   background: var(--danger-soft);
   padding: 0.6rem 0.9rem;

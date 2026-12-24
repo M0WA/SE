@@ -26,6 +26,12 @@ const (
 	// longChatPrompt makes a turn run for a while, so a check can cancel it
 	// or race a second request against it before it finishes.
 	longChatPrompt = "Count from 1 to 300, one number per line, and add a short comment after every tenth number."
+	// skipChatUnavailable503/skipChatUnavailableGPUMode are the shared
+	// skip reasons a chat-dependent check reports when the instance's chat
+	// backend itself isn't reachable right now -- not a check failure.
+	skipChatUnavailable503      = "chat unavailable (503)"
+	skipChatUnavailableGPUMode  = "chat unavailable (gpu_mode_unavailable)"
+	testChatSettingsPinnedTitle = "e2e-check-chat-settings"
 )
 
 // chatJobPollInterval/chatJobDeadline bound waitChatJob. The server caps a
@@ -207,7 +213,7 @@ func (c *client) startChatJob(body map[string]any) (chatJobAccepted, error) {
 		return chatJobAccepted{}, err
 	}
 	if status == http.StatusServiceUnavailable {
-		return chatJobAccepted{}, skip("chat unavailable (503)")
+		return chatJobAccepted{}, skip(skipChatUnavailable503)
 	}
 	if status != http.StatusAccepted {
 		return chatJobAccepted{}, fmt.Errorf("POST /chat: expected 202, got %d: %s", status, truncate(raw, 200))
@@ -250,7 +256,7 @@ func (c *client) checkChatJobAccepted() error {
 		return err
 	}
 	if status == http.StatusServiceUnavailable {
-		return skip("chat unavailable (503)")
+		return skip(skipChatUnavailable503)
 	}
 	if status != http.StatusAccepted {
 		return fmt.Errorf("POST /chat: expected 202, got %d: %s", status, truncate(raw, 200))
@@ -270,7 +276,7 @@ func (c *client) checkChatJobAccepted() error {
 		return err
 	}
 	if st.gpuUnavailable() {
-		return skip("chat unavailable (gpu_mode_unavailable)")
+		return skip(skipChatUnavailableGPUMode)
 	}
 	if st.Status != "done" {
 		return fmt.Errorf("expected the job to end done, got %q (%s)", st.Status, st.Error)
@@ -477,7 +483,7 @@ func (c *client) checkChatJobSurvivesDisconnect() error {
 		return err
 	}
 	if resp.StatusCode == http.StatusServiceUnavailable {
-		return skip("chat unavailable (503)")
+		return skip(skipChatUnavailable503)
 	}
 	if resp.StatusCode != http.StatusAccepted {
 		return fmt.Errorf("POST /chat: expected 202, got %d: %s", resp.StatusCode, truncate(raw, 200))
@@ -493,7 +499,7 @@ func (c *client) checkChatJobSurvivesDisconnect() error {
 		return err
 	}
 	if st.gpuUnavailable() {
-		return skip("chat unavailable (gpu_mode_unavailable)")
+		return skip(skipChatUnavailableGPUMode)
 	}
 	if st.Status != "done" || st.answer() == "" {
 		return fmt.Errorf("after the client dropped its connection the job should still finish done with an answer, got %q (%s)", st.Status, st.Error)
@@ -564,7 +570,7 @@ func (c *client) checkChatJobPinnedPersistence() error {
 		return err
 	}
 	if st.gpuUnavailable() {
-		return skip("chat unavailable (gpu_mode_unavailable)")
+		return skip(skipChatUnavailableGPUMode)
 	}
 	if st.Status != "done" {
 		return fmt.Errorf("expected the job to end done, got %q (%s)", st.Status, st.Error)
@@ -656,7 +662,7 @@ func (c *client) checkChatExtrasPersistAcrossReload() error {
 		return err
 	}
 	if st.gpuUnavailable() {
-		return skip("chat unavailable (gpu_mode_unavailable)")
+		return skip(skipChatUnavailableGPUMode)
 	}
 	if st.Status != "done" {
 		return fmt.Errorf("expected the job to end done, got %q (%s)", st.Status, st.Error)
@@ -810,7 +816,7 @@ func (c *client) checkChatOptionsContract() error {
 		return err
 	}
 	if status == http.StatusServiceUnavailable {
-		return skip("chat unavailable (503)")
+		return skip(skipChatUnavailable503)
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathChatOptions, status, truncate(raw, 200))
@@ -897,7 +903,7 @@ func (c *client) checkChatOptionsContract() error {
 		return err
 	}
 	if status2 == http.StatusServiceUnavailable {
-		return skip("chat unavailable (503)")
+		return skip(skipChatUnavailable503)
 	}
 	if status2 != http.StatusOK {
 		return fmt.Errorf("a max_tokens above the ceiling (%d) must be clamped, got %d: %s", *ceiling, status2, truncate(body2, 200))
@@ -923,7 +929,7 @@ func (c *client) checkChatThinkingResult() error {
 		return err
 	}
 	if status == http.StatusServiceUnavailable {
-		return skip("chat unavailable (503)")
+		return skip(skipChatUnavailable503)
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathChatOptions, status, truncate(raw, 200))
@@ -1012,7 +1018,7 @@ func (c *client) checkChatJobLivePartial() error {
 		}
 		if st.Status != "running" {
 			if st.gpuUnavailable() {
-				return skip("chat unavailable (gpu_mode_unavailable)")
+				return skip(skipChatUnavailableGPUMode)
 			}
 			break
 		}
@@ -1046,7 +1052,7 @@ func (c *client) checkChatJobLivePartial() error {
 func (c *client) checkAccountChatSettingsRoundTrip() error {
 	var chat pinnedChatResponse
 	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check-chat-settings", "agent_id": "", "history": pingMessages(),
+		"title": testChatSettingsPinnedTitle, "agent_id": "", "history": pingMessages(),
 		"thinking": false, "sampling": map[string]any{"temperature": 0, "top_k": 0, "max_tokens": 128},
 	}, &chat); err != nil {
 		return err
@@ -1071,7 +1077,7 @@ func (c *client) checkAccountChatSettingsRoundTrip() error {
 	}
 
 	if s, b, err := c.doJSONRaw(http.MethodPatch, pathAccountChats+"/"+chat.ID, map[string]any{
-		"title": "e2e-check-chat-settings", "agent_id": "", "history": pingMessages(),
+		"title": testChatSettingsPinnedTitle, "agent_id": "", "history": pingMessages(),
 		"sampling": map[string]any{"temperature": 9},
 	}); err != nil {
 		return err
@@ -1080,7 +1086,7 @@ func (c *client) checkAccountChatSettingsRoundTrip() error {
 	}
 
 	if _, err := c.patchJSON(pathAccountChats+"/"+chat.ID, map[string]any{
-		"title": "e2e-check-chat-settings", "agent_id": "", "history": pingMessages(),
+		"title": testChatSettingsPinnedTitle, "agent_id": "", "history": pingMessages(),
 	}, nil); err != nil {
 		return err
 	}
