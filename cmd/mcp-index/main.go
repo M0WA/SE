@@ -24,8 +24,14 @@ import (
 )
 
 const (
-	// callTimeout bounds one search-server call.
-	callTimeout = 10 * time.Second
+	// callTimeout bounds one search-server call. 30s, not 10s: a hybrid
+	// query's semantic leg embeds the query text via the configured chat
+	// embedding endpoint before BM25/vector search even runs, and that
+	// round trip alone can exceed 10s under real load (observed live:
+	// several real queries timed out here with no server-side error at
+	// all -- h.search.Search was just still running when this client gave
+	// up waiting for response headers).
+	callTimeout = 30 * time.Second
 	// maxResponseBytes caps how much of a response is ever read.
 	maxResponseBytes = 1 << 20
 	defaultTopK      = 5
