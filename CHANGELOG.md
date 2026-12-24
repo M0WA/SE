@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.135 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: mcp-relay 403'd every request -- DNS-rebinding guard rejected the real deployment's own Host header by @M0WA in https://github.com/M0WA/SE/pull/505
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.134...v4.13.135
+
+
 ## v4.13.134 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
