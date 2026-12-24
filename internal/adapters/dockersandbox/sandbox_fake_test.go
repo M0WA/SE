@@ -604,6 +604,57 @@ func TestRun_Fake_InstallOnlyNetwork_VolumeCreateFailureIsError(t *testing.T) {
 	}
 }
 
+// TestRun_Fake_Go_MountsAndReusesTheBuildCacheVolume proves a Go run's code-execution container
+// mounts goBuildCacheVolume at goBuildCacheMount, and that the volume is created at most once
+// across several Go runs on the same Runner (ensureGoBuildCacheVolume's sync.Once) -- the actual
+// fix for a real reported problem (a cold Go stdlib compile could blow the sandbox timeout on
+// every single call; see goBuildCacheVolume's own doc comment).
+func TestRun_Fake_Go_MountsAndReusesTheBuildCacheVolume(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "log.jsonl")
+	r := newFakeDockerRunner(t, Limits{}, nil, logPath)
+
+	for i := 0; i < 2; i++ {
+		res, err := r.Run(context.Background(), RunOptions{Language: Go, Code: "package main\nfunc main(){}\n"})
+		if err != nil {
+			t.Fatalf("run %d: unexpected error: %v", i, err)
+		}
+		if res.ExitCode != 0 {
+			t.Fatalf("run %d: unexpected result: %+v", i, res)
+		}
+	}
+
+	calls := readFakeDockerLog(t, logPath)
+	if n := len(callsContaining(calls, "volume create "+goBuildCacheVolume)); n != 1 {
+		t.Errorf("expected the build-cache volume created exactly once across 2 Go runs, got %d: %v", n, calls)
+	}
+	runCalls := callsContaining(calls, "--tmpfs")
+	if len(runCalls) != 2 {
+		t.Fatalf("expected 2 code-execution containers, got %d: %v", len(runCalls), runCalls)
+	}
+	for _, c := range runCalls {
+		if !strings.Contains(c, goBuildCacheVolume+":"+goBuildCacheMount) {
+			t.Errorf("expected the Go run to mount the build-cache volume, got %q", c)
+		}
+	}
+}
+
+// TestRun_Fake_Go_BuildCacheVolumeCreateFailureIsError mirrors
+// TestRun_Fake_InstallOnlyNetwork_VolumeCreateFailureIsError for the Go build-cache volume: a
+// failure creating it is a genuine infrastructure error, surfaced before any container runs
+// opts.Code.
+func TestRun_Fake_Go_BuildCacheVolumeCreateFailureIsError(t *testing.T) {
+	r := newFakeDockerRunner(t, Limits{}, []fakeDockerRule{
+		{Match: "volume create", ExitCode: 1, Stderr: "disk full"},
+	}, filepath.Join(t.TempDir(), "log.jsonl"))
+	_, err := r.Run(context.Background(), RunOptions{Language: Go, Code: "package main\nfunc main(){}\n"})
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), "creating the Go build-cache volume") || !strings.Contains(err.Error(), "disk full") {
+		t.Errorf("expected the volume-create error wrapped with context, got %v", err)
+	}
+}
+
 func TestRun_Fake_TimesOut(t *testing.T) {
 	r := newFakeDockerRunner(t, Limits{Timeout: 150 * time.Millisecond}, []fakeDockerRule{
 		{Match: "--tmpfs", SleepMS: 3000},
