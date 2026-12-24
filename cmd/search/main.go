@@ -105,14 +105,19 @@ func main() {
 	chatService.SetChatAudioStore(bootstrap.NewDecryptingChatAudioStore(repo, settingsEncryptionKey))
 
 	handler := restapi.New(restapi.Config{
-		Search:               searchSvc,
-		OpSettings:           opSettings,
-		Health:               repo,
-		Sessions:             repo,
-		ChatEndpoints:        repo,
-		Agents:               repo,
-		Users:                repo,
-		UserMCPServers:       repo,
+		Search:         searchSvc,
+		OpSettings:     opSettings,
+		Health:         repo,
+		Sessions:       repo,
+		ChatEndpoints:  repo,
+		Agents:         repo,
+		Users:          repo,
+		UserMCPServers: repo,
+		// Not for the admin CRUD API (search-server never mounts RoutesAdmin) --
+		// needed so /mcp-relay/{id} (served only here, see RoutesSearch) can find
+		// an admin-configured Kind=relay row too, not just a self-service one; see
+		// relayAuthedServer/findRelayServer in mcp_relay.go.
+		MCPServers:           repo,
 		Files:                repo,
 		Chats:                repo,
 		InternalSearchAPIKey: internalSearchAPIKey,
@@ -122,6 +127,11 @@ func main() {
 		InternalVisionAPIKey: internalVisionAPIKey,
 		Chat:                 chatService,
 		GPUModeService:       gpuModeService,
+		// Needed to decrypt a relay row's sealed API key before comparing it
+		// against the host-agent's plaintext bearer token (see
+		// relayAuthedServer) -- without it, any relay row's auth check
+		// always fails once SETTINGS_ENCRYPTION_KEY is actually configured.
+		SettingsEncryptionKey: settingsEncryptionKey,
 	})
 
 	addr := bootstrap.GetEnv("SEARCH_LISTEN_ADDR", "127.0.0.1:8080")
