@@ -47,11 +47,18 @@ import (
 // Default limits, overridable through flags (see parseFlags). Set via the
 // MCPServer row's Args, same as cmd/mcp-files' -base-url.
 const (
-	defaultBaseURL        = "http://127.0.0.1:8080"
-	defaultMaxTasks       = 5
-	defaultMaxParallel    = 3
-	defaultTaskTimeout    = 90 * time.Second
-	defaultBatchTimeout   = 200 * time.Second
+	defaultBaseURL     = "http://127.0.0.1:8080"
+	defaultMaxTasks    = 5
+	defaultMaxParallel = 3
+	// Raised from 90s/200s: a sub-agent's own completion can legitimately run
+	// several minutes now that thinking defaults on whenever the model
+	// supports it (see domain.ChatThinking) -- 90s was cutting real,
+	// in-progress sub-agent turns short (confirmed in production: "sub-agent
+	// failed: timed out after 1m30s"), not just slow/stuck ones. Still
+	// admin-overridable per server via -task-timeout/-batch-timeout in the
+	// MCPServer row's Args, same as every other mcp-agent limit here.
+	defaultTaskTimeout    = 5 * time.Minute
+	defaultBatchTimeout   = 10 * time.Minute
 	defaultMaxAnswerChars = 6000
 )
 

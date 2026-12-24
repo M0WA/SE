@@ -596,7 +596,7 @@ func TestParseFlags_Defaults(t *testing.T) {
 	if cfg != defaultLimits() {
 		t.Errorf("cfg = %+v", cfg)
 	}
-	want := limits{maxTasks: 5, maxParallel: 3, taskTimeout: 90 * time.Second, batchTimeout: 200 * time.Second, maxAnswerChars: 6000}
+	want := limits{maxTasks: 5, maxParallel: 3, taskTimeout: 5 * time.Minute, batchTimeout: 10 * time.Minute, maxAnswerChars: 6000}
 	if cfg != want {
 		t.Errorf("defaults = %+v, want %+v", cfg, want)
 	}
