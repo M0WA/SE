@@ -27,10 +27,14 @@ func crawlLoop(
 	parseHTML func(html, pageURL string) (title, text string, links []string, canonicalURL string),
 	settings *domain.OperationalSettings,
 	opts ports.CrawlOptions,
-	// isIndexed batch-checks which of urls are already indexed, for
-	// opts.PrioritizeUnindexed -- nil when off. A URL absent from the
-	// result counts as not indexed.
-	isIndexed func(urls []string) map[string]bool,
+	// isIndexed/isPathIndexed batch-check which of urls are already indexed,
+	// for opts.PrioritizeUnindexed -- nil when off. isIndexed is an exact URL
+	// match (a URL absent from its result counts as not indexed); isPathIndexed
+	// is whether a URL has an indexed document under the same path (any query
+	// string). A URL known to isIndexed is also known to isPathIndexed; the
+	// gap between the two is "same path, new query string," PrioritizeUnindexed's
+	// middle priority tier.
+	isIndexed, isPathIndexed func(urls []string) map[string]bool,
 	// isDomainIndexed batch-checks whether a host already has an indexed
 	// document, for opts.FollowIndexedDomains -- nil when off.
 	isDomainIndexed func(hosts []string) map[string]bool,
@@ -83,20 +87,34 @@ func crawlLoop(
 	blocklist := newDomainListMatcher(opts.BlockedDomains)
 
 	// prioritize is true only when PrioritizeUnindexed is set and isIndexed
-	// is available. freshQueue/knownQueue split lets fresh URLs dequeue
-	// first, spending the maxPages budget on new content before refreshing
-	// what's indexed. When false, everything lands in freshQueue.
+	// is available. freshQueue/pathKnownQueue/knownQueue split lets a
+	// wholly new path dequeue first, then a new query string on an
+	// already-indexed path, then (last) a URL already indexed exactly as
+	// given -- spending the maxPages budget on genuinely new content before
+	// new params on known content, before refreshing what's indexed
+	// outright. When false, everything lands in freshQueue. isPathIndexed
+	// nil (e.g. the lookup itself failed, see buildIsPathIndexed) collapses
+	// the middle tier into freshQueue rather than losing the distinction
+	// silently wrong -- a URL never showing in pathKnownQueue just means
+	// every not-exactly-known URL is treated as wholly new, same as before
+	// this tier existed.
 	prioritize := opts.PrioritizeUnindexed && isIndexed != nil
-	var freshQueue, knownQueue []string
+	var freshQueue, pathKnownQueue, knownQueue []string
 	classify := func(urls []string) {
-		var known map[string]bool
+		var known, pathKnown map[string]bool
 		if prioritize && len(urls) > 0 {
 			known = isIndexed(urls)
+			if isPathIndexed != nil {
+				pathKnown = isPathIndexed(urls)
+			}
 		}
 		for _, u := range urls {
-			if known[u] {
+			switch {
+			case known[u]:
 				knownQueue = append(knownQueue, u)
-			} else {
+			case pathKnown[u]:
+				pathKnownQueue = append(pathKnownQueue, u)
+			default:
 				freshQueue = append(freshQueue, u)
 			}
 		}
@@ -111,6 +129,9 @@ func crawlLoop(
 	}
 	dequeue := func() (string, bool) {
 		if u, ok := popFront(&freshQueue); ok {
+			return u, true
+		}
+		if u, ok := popFront(&pathKnownQueue); ok {
 			return u, true
 		}
 		return popFront(&knownQueue)
@@ -248,7 +269,10 @@ func crawlLoop(
 			}
 		}
 
-		doc := domain.Document{ID: documentID(selfURL, v.URLAliasWWWEnabled), URL: selfURL, Title: title, Text: text, Links: links}
+		doc := domain.Document{
+			ID: documentID(selfURL, v.URLAliasWWWEnabled), URL: selfURL, Title: title, Text: text, Links: links,
+			PathKey: domain.PathKey(selfURL, v.URLAliasWWWEnabled),
+		}
 		if err := save(ctx, doc); err != nil {
 			return crawled, err
 		}

@@ -181,7 +181,7 @@ func TestTriggerScheduledCrawl_RefusesWhenSeedAlreadyActive(t *testing.T) {
 	bc := newBlockingCrawler()
 	h := restapi.New(restapi.Config{Crawler: bc, CrawlJobs: domain.NewCrawlJobStore()})
 
-	firstID := startCrawl(t, h, ports.CrawlOptions{SeedURLs: []string{"https://cnn.com"}})
+	firstID := startCrawl(t, h, ports.CrawlOptions{SeedURLs: []string{"https://example.com"}})
 	select {
 	case <-bc.started:
 	case <-time.After(2 * time.Second):
@@ -189,7 +189,7 @@ func TestTriggerScheduledCrawl_RefusesWhenSeedAlreadyActive(t *testing.T) {
 	}
 	defer close(bc.release)
 
-	_, err := h.TriggerScheduledCrawl(context.Background(), ports.CrawlOptions{SeedURLs: []string{"https://cnn.com"}}, nil)
+	_, err := h.TriggerScheduledCrawl(context.Background(), ports.CrawlOptions{SeedURLs: []string{"https://example.com"}}, nil)
 	if !errors.Is(err, domain.ErrCrawlAlreadyActiveForSeed) {
 		t.Fatalf("expected ErrCrawlAlreadyActiveForSeed, got %v", err)
 	}
@@ -205,7 +205,7 @@ func TestTriggerScheduledCrawl_AllowsDifferentSeedWhileOneIsActive(t *testing.T)
 	dispatch.push(first)
 	h := restapi.New(restapi.Config{Crawler: dispatch, CrawlJobs: domain.NewCrawlJobStore()})
 
-	startCrawl(t, h, ports.CrawlOptions{SeedURLs: []string{"https://cnn.com"}})
+	startCrawl(t, h, ports.CrawlOptions{SeedURLs: []string{"https://example.com"}})
 	select {
 	case <-first.started:
 	case <-time.After(2 * time.Second):
@@ -228,7 +228,7 @@ func TestTriggerScheduledCrawl_PropagatesActiveCheckError(t *testing.T) {
 	store := &erroringCrawlJobStore{CrawlJobStore: domain.NewCrawlJobStore(), listActiveErr: errors.New("db unavailable")}
 	h := restapi.New(restapi.Config{Crawler: &fakeCrawler{}, CrawlJobs: store})
 
-	_, err := h.TriggerScheduledCrawl(context.Background(), ports.CrawlOptions{SeedURLs: []string{"https://cnn.com"}}, nil)
+	_, err := h.TriggerScheduledCrawl(context.Background(), ports.CrawlOptions{SeedURLs: []string{"https://example.com"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "db unavailable") {
 		t.Fatalf("expected the ListActive error to propagate, got %v", err)
 	}

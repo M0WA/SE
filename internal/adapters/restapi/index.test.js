@@ -473,6 +473,28 @@ test('switchTab to the already-active tab is a no-op (no re-render churn)', () =
   assert.equal(activeTab().id, id);
 });
 
+test('switchTab restores each tab\'s own Web checkbox state, not whatever the previous tab left it at', () => {
+  const { newChatTab, switchTab, tabs } = loadFixture();
+  const chatWebSearch = document.getElementById('chat-web-search');
+  const firstId = tabs[0].id;
+
+  // The first tab turns Web off.
+  chatWebSearch.checked = false;
+  chatWebSearch.dispatchEvent(new window.Event('change'));
+
+  // A new tab starts with Web on (the default) -- switching to it must show that, not the first
+  // tab's off state.
+  const second = newChatTab();
+  assert.equal(chatWebSearch.checked, true);
+
+  // Switching back to the first tab must restore its own off state.
+  switchTab(firstId);
+  assert.equal(chatWebSearch.checked, false);
+
+  switchTab(second.id);
+  assert.equal(chatWebSearch.checked, true);
+});
+
 test('forkActiveTab deep-copies history into a new independent tab, titled "<original> (fork)"', async () => {
   mockChatJobFetch({ result: { answer: 'first answer', tool_results: [{ tool_name: 'web_search', output: 'x' }] } });
   const { sendChatMessage, forkActiveTab, tabs, activeTab } = loadFixture();
@@ -2214,6 +2236,7 @@ test('the "web" checkbox is checked by default, and sends web_search accordingly
   assert.equal(mock.posts[0].web_search, true);
 
   chatWebSearch.checked = false;
+  chatWebSearch.dispatchEvent(new window.Event('change'));
   await sendChatMessage('second question');
   assert.equal(mock.posts[1].web_search, false);
 });

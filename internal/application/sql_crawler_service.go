@@ -39,15 +39,16 @@ func NewSQLCrawlerService(
 }
 
 func (c *sqlCrawlerService) Crawl(ctx context.Context, opts ports.CrawlOptions, onPage func(domain.CrawlPageEvent)) (int, error) {
-	var isIndexed func([]string) map[string]bool
+	var isIndexed, isPathIndexed func([]string) map[string]bool
 	if opts.PrioritizeUnindexed {
 		isIndexed = c.buildIsIndexed(ctx)
+		isPathIndexed = c.buildIsPathIndexed(ctx)
 	}
 	var isDomainIndexed func([]string) map[string]bool
 	if opts.FollowIndexedDomains {
 		isDomainIndexed = c.buildDomainIndexed(ctx)
 	}
-	return crawlLoop(ctx, c.fetcher, c.robots, c.parseHTML, c.settings, opts, isIndexed, isDomainIndexed, func(ctx context.Context, doc domain.Document) error {
+	return crawlLoop(ctx, c.fetcher, c.robots, c.parseHTML, c.settings, opts, isIndexed, isPathIndexed, isDomainIndexed, func(ctx context.Context, doc domain.Document) error {
 		v := c.settings.Get()
 		embeddings := make(map[string][]float32, len(c.embedders))
 		for provider, embedder := range c.embedders {
@@ -115,6 +116,39 @@ func (c *sqlCrawlerService) buildIsIndexed(ctx context.Context) func(urls []stri
 		known := make(map[string]bool, len(urls))
 		for id := range existing {
 			for _, u := range idToURLs[id] {
+				known[u] = true
+			}
+		}
+		return known
+	}
+}
+
+// buildIsPathIndexed is buildIsIndexed's path-only sibling: reports whether
+// a URL's path (any query string) already has an indexed document, so
+// crawlLoop can rank a wholly new path over a new query string on an
+// already-indexed path. Same batched-lookup/failure-handling shape as
+// buildIsIndexed, over ExistingDocumentPaths/PathKey instead of
+// ExistingDocumentIDs/documentID.
+func (c *sqlCrawlerService) buildIsPathIndexed(ctx context.Context) func(urls []string) map[string]bool {
+	stripWWW := c.settings.Get().URLAliasWWWEnabled
+	return func(urls []string) map[string]bool {
+		keyToURLs := make(map[string][]string, len(urls))
+		keys := make([]string, 0, len(urls))
+		for _, u := range urls {
+			key := domain.PathKey(u, stripWWW)
+			if _, seen := keyToURLs[key]; !seen {
+				keys = append(keys, key)
+			}
+			keyToURLs[key] = append(keyToURLs[key], u)
+		}
+		existing, err := c.repo.ExistingDocumentPaths(ctx, keys)
+		if err != nil {
+			log.Printf("crawl: prioritize-unindexed path lookup failed, crawling this batch in discovery order: %v", err)
+			return nil
+		}
+		known := make(map[string]bool, len(urls))
+		for key := range existing {
+			for _, u := range keyToURLs[key] {
 				known[u] = true
 			}
 		}

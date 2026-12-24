@@ -373,6 +373,40 @@ func TestHandleAccountChats_ThinkingAndSamplingRoundTripThroughCreateListPatch(t
 	}
 }
 
+// TestHandleAccountChats_WebSearchDefaultsTrueAndRoundTrips proves web_search
+// behaves like the checkbox it mirrors: absent on create defaults true
+// (unlike thinking, which defaults null), an explicit false round-trips,
+// and PATCH can flip it either way.
+func TestHandleAccountChats_WebSearchDefaultsTrueAndRoundTrips(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
+	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])
+
+	rec := chatsDo(h, cookie, http.MethodPost, "/account/api/chats", map[string]interface{}{"title": "defaulted"})
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"web_search":true`) {
+		t.Errorf("expected web_search true by default, got %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	rec = chatsDo(h, cookie, http.MethodPost, "/account/api/chats", map[string]interface{}{"title": "off", "web_search": false})
+	if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), `"web_search":false`) {
+		t.Errorf("expected an explicit false to survive, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{"title": "defaulted", "web_search": false})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"web_search":false`) {
+		t.Errorf("expected PATCH to flip web_search false, got %d %s", rec.Code, rec.Body.String())
+	}
+	// PATCH omitting web_search is "use the ordinary default" (true), same as create -- not
+	// "leave it alone" the way an omitted thinking/sampling is "clear it."
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{"title": "defaulted"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"web_search":true`) {
+		t.Errorf("expected PATCH omitting web_search to default true, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestHandleAccountChats_SamplingValidation(t *testing.T) {
 	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
 	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])

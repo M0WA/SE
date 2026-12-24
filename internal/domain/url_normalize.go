@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/url"
 	"strings"
 )
@@ -30,4 +32,27 @@ func CanonicalizeURL(rawURL string, stripWWW bool) string {
 		u.Path = ""
 	}
 	return u.String()
+}
+
+// CanonicalizePath is CanonicalizeURL with the query string also dropped --
+// the identity of a URL's path alone, regardless of which (or whether any)
+// query parameters it carries. Used for PathKey, below.
+func CanonicalizePath(rawURL string, stripWWW bool) string {
+	u, err := url.Parse(CanonicalizeURL(rawURL, stripWWW))
+	if err != nil {
+		return rawURL
+	}
+	u.RawQuery = ""
+	return u.String()
+}
+
+// PathKey derives a stable key for a URL's path alone (see
+// CanonicalizePath), independent of query string -- used by
+// PrioritizeUnindexed to tell a wholly new path from a new query string on
+// an already-indexed path. "path-" prefix keeps it visibly distinct from a
+// documentID's "doc-" one in logs/debugging, even though both are 8-byte
+// sha256 hex digests and neither format is parsed back.
+func PathKey(rawURL string, stripWWW bool) string {
+	sum := sha256.Sum256([]byte(CanonicalizePath(rawURL, stripWWW)))
+	return "path-" + hex.EncodeToString(sum[:8])
 }

@@ -42,7 +42,7 @@ Off by default. Check it to also fetch /sitemap.xml from the seed's domain and q
 
 ## Prioritize pages not yet indexed
 
-On by default. New pages are fetched ahead of already-indexed ones, so a limited page budget (Max pages) goes toward new content first. Already-indexed pages still get crawled, just after new ones. Turn it off to refresh existing content before discovering anything new, e.g. after a site-wide content change.
+On by default. New pages are fetched ahead of already-indexed ones, so a limited page budget (Max pages) goes toward new content first, in three tiers: a wholly new path (e.g. `/unindexed_page`) first, then a new query string on an already-indexed path (e.g. `/indexed_page?unindexed_param=1`), then a URL already indexed exactly as given, last. Already-indexed pages still get crawled, just after new ones. Turn it off to refresh existing content before discovering anything new, e.g. after a site-wide content change.
 
 ## User-Agent, cookie, and Basic auth
 

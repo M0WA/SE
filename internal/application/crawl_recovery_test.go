@@ -300,7 +300,7 @@ func TestRecoverInterruptedCrawls_UnboundedMaxPagesIsUntouched(t *testing.T) {
 }
 
 // TestRecoverInterruptedCrawls_ResumedJobCompletionClearsScheduleInProgress
-// proves the fix for a real production bug (confirmed against balbums.st's
+// proves the fix for a real production bug (confirmed against example.com's
 // schedule): a job that belonged to a schedule, and was still
 // queued/running when crawl-server restarted, keeps that schedule's
 // in_progress/job_id flags set until the RESUMED job itself finishes --
@@ -310,10 +310,10 @@ func TestRecoverInterruptedCrawls_UnboundedMaxPagesIsUntouched(t *testing.T) {
 func TestRecoverInterruptedCrawls_ResumedJobCompletionClearsScheduleInProgress(t *testing.T) {
 	jobStore := newFakeCrawlJobStore(domain.CrawlJobSummary{
 		ID: "job-1", Status: domain.CrawlJobRunning,
-		Request: domain.CrawlJobRequest{SeedURLs: []string{"https://balbums.st/"}},
+		Request: domain.CrawlJobRequest{SeedURLs: []string{"https://example.com/"}},
 	})
 	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
-		ID: "sched-1", SeedURLs: []string{"https://balbums.st/"},
+		ID: "sched-1", SeedURLs: []string{"https://example.com/"},
 		JobID: "job-1", InProgress: true, Enabled: true,
 		Recurring: true, IntervalMinutes: 60, RunCount: 3,
 	})

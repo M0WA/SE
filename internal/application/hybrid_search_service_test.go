@@ -372,6 +372,13 @@ func (r *fakeSQLRepo) ExistingDocumentIDs(_ context.Context, ids []string) (map[
 	return result, nil
 }
 
+// ExistingDocumentPaths is a no-op stub -- no test here exercises
+// PrioritizeUnindexed's path tier, only sql_crawler_service_test.go does
+// (via recordingSQLRepo, which overrides this).
+func (r *fakeSQLRepo) ExistingDocumentPaths(context.Context, []string) (map[string]bool, error) {
+	return nil, nil
+}
+
 func (r *fakeSQLRepo) ListDocuments(context.Context, int, string) ([]domain.IndexedDocument, error) {
 	return nil, nil
 }

@@ -220,8 +220,7 @@ has, just the links.
 
 ## Keep cmd/e2e-check up to date
 
-`cmd/e2e-check` (see its own doc comments, and the root `README.md`'s
-"Development" section for how to run it) is a manual, dev-host-only,
+`cmd/e2e-check` (see its own doc comments too) is a manual, dev-host-only,
 never-CI-wired smoke test that logs into a real deployment and drives real
 chat/MCP/agent/search/account/admin traffic end to end. It is real
 verification, not a nice-to-have, and it goes stale exactly like
@@ -237,6 +236,37 @@ silently asserting the old behavior (or simply not covering the new one) as
 incomplete work, same as every other rule in this section. This doesn't
 replace the Go/JS unit test coverage bar below -- it's the live,
 cross-service layer neither of those reaches on their own.
+
+Run by hand after a release: `go run ./cmd/e2e-check -host <host> -creds
+<path>` (see `cmd/e2e-check/credentials.example.json` for the credentials
+file shape; never commit a real one). By default (`-all-models`, on) every
+model-dependent check (chat, web/datetime/sandbox/files tools, agents,
+`mcp-agent`, vision, audio) runs once for each configured chat model: the
+built-in Default entry first, then every enabled admin allow-list row by
+position. An admin activates each one as the instance's active chat model
+via `PUT /admin/api/chat-active-model` (the GPU host reloads its chat
+backend, 30-60s each way, chat answers 503 for real users meanwhile);
+results are reported per model (`[<model name>] <check>`), a model whose
+switch fails counts as one failed check and the run continues, and the
+originally active model is always restored and verified at the end, even
+after a failure. Model-independent checks (auth, admin CRUD, search,
+account) run once. They include the search index checks: the
+`/admin/api/search-index` status contract and 401/403 rules,
+Chinese/Japanese/Korean/Thai/Russian documents uploaded, found by `/search`
+and deleted again, and a real "Rebuild search index" run that is always
+waited for or cancelled so it never stays running. `-all-models=false` runs
+everything once against whichever model is active and never switches; so
+does a deployment without GPU mode (logged, not a failure). `-include-slow`
+adds the slow sandbox checks (per model) and `-include-vision-generate` an
+opt-in real Vision generation round trip. The `mcp-agent` sub-agent checks
+(`ask_agent`/`ask_agents`, task cap, depth limit) need the
+`searchengine-mcp-agent` binary on the host: the checks use the `agent` row
+`searchengine-admin` seeds at start (or any enabled row running mcp-agent)
+and skip when there is none. The `audio` checks (`transcribe` on an
+uploaded WAV, and its Web-off refusal) need the `searchengine-mcp-audio`
+binary and the seeded `audio` row, and skip when the Chat settings page has
+no transcription endpoint enabled. The run creates no MCP server rows of
+its own.
 
 ## Before committing
 
@@ -506,6 +536,24 @@ queries): confirm each is a false positive and resolve it on the issue as
 above, never with a path exclusion. A new `internal/adapters/sqlrepo` query
 should need no Sonar action at all.
 
+**Cognitive complexity** (`go:S3776`, CRITICAL): SonarCloud fails a function
+over 15. Check before calling a function "done," not just at commit time --
+a function that grew several nested conditionals/loops across a change is a
+sign it should already be split, the same judgment call that already applies
+to a hand-reviewed "this function is doing too much." When a change pushes a
+touched function over the limit (or it's already there and you're editing
+it anyway), extract: pull a self-contained chunk (one query's fetch+scan
+loop, one branch's own handling, one sub-step of a larger pipeline) into its
+own well-named method/function with a doc comment explaining what it does
+and why it was extracted, same pattern as
+`Repository.fetchPendingLinks`/`applyResolvedLinks`/`mergeOneLoserDocument`/
+`topDomainSummaries`/`documentAgeBuckets`/`documentVersionCounts`/
+`documentStoredVersionCounts` and `Handler.finishCrawlJob` in
+`internal/adapters/sqlrepo/repository.go`/`internal/adapters/restapi/crawl_internal.go`.
+Don't extract for its own sake on a function already under the limit --
+this is a response to real, measured complexity, not a blanket "keep every
+function short" style rule.
+
 ## Deployment
 
 `se.mo-sys.de` is the dev/test deployment, not production — deploying there is
@@ -561,3 +609,14 @@ still land the change through the normal flow above once verified.
   globals via `<script src="/admin.js">`, same as `buildTable`/`getJSON`. An
   icon-only button carries its real action name via `title` (hover tooltip)
   and `aria-label` (screen reader), never only the glyph.
+- **Never name a real site, user's own URL, or other live user config in a
+  comment, commit message, test, or doc** — a debugging note like "confirmed
+  in production against `<a real site a user actually crawled>`" leaks that
+  user's own configuration into the public repo forever (git history keeps
+  it even if later edited out). Use a reserved placeholder domain instead
+  (`example.com`/`example.net`/`example.org`, RFC 2606) for every seed URL,
+  sample config, or "here's the real bug this fixed" anecdote — the
+  reasoning/evidence is still worth keeping, just never the literal
+  identifying value. If a real one has already leaked in, replace it the
+  same way (plus check git log/blame for other copies) rather than leaving
+  it as "already out there anyway."

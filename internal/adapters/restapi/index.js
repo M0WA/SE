@@ -82,8 +82,11 @@
       persisted: false, chatId: null,
       // thinking: null follows the model's default, a boolean is this chat's explicit choice.
       // sampling holds only the keys this chat overrides (temperature/top_p/top_k/max_tokens);
-      // an unset key follows the model. job is the in-flight /chat turn (see the job section).
-      thinking: null, sampling: {}, job: null,
+      // an unset key follows the model. webSearch is this tab's own Web switch -- unlike
+      // thinking there's no model-dependent default, so it's always a plain boolean, defaulting
+      // true to match chat-web-search's own checked-by-default state in index.html. job is the
+      // in-flight /chat turn (see the job section).
+      thinking: null, webSearch: true, sampling: {}, job: null,
       ...overrides,
     };
   }
@@ -965,7 +968,8 @@
     // Reflect this tab's chosen agent in the picker -- falls back to "Default agent" if none was
     // selected, or it names an agent with no matching option (e.g. imported, or since deleted).
     chatAgentSelect.value = tab.agentId || '';
-    // This tab's own thinking choice, sampling overrides and in-flight turn (if any).
+    // This tab's own Web choice, thinking choice, sampling overrides and in-flight turn (if any).
+    chatWebSearch.checked = tab.webSearch;
     renderThinkingControl();
     renderSamplingInputs();
     if (tab.job) renderJobStatus(tab);
@@ -1055,6 +1059,7 @@
       tokenUsage: source.tokenUsage,
       agentId: source.agentId,
       thinking: source.thinking,
+      webSearch: source.webSearch,
       sampling: { ...source.sampling },
     });
     tabs.push(tab);
@@ -1089,7 +1094,7 @@
   function pinnedChatBody(tab) {
     return {
       title: tab.title, agent_id: tab.agentId || '', history: toPersistedHistory(tab.history),
-      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
     };
   }
 
@@ -1203,7 +1208,7 @@
   function serializeTab(tab) {
     return JSON.stringify({
       title: tab.title, history: tab.history.filter((m) => !m.empty_answer), agent_id: tab.agentId || '',
-      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
     }, null, 2);
   }
 
@@ -1227,7 +1232,11 @@
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
     const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id : '';
     const thinking = typeof parsed.thinking === 'boolean' ? parsed.thinking : null;
-    return { title: title, history: history, agentId: agentId, thinking: thinking, sampling: sanitizeSampling(parsed.sampling) };
+    const webSearch = typeof parsed.web_search === 'boolean' ? parsed.web_search : true;
+    return {
+      title: title, history: history, agentId: agentId, thinking: thinking, webSearch: webSearch,
+      sampling: sanitizeSampling(parsed.sampling),
+    };
   }
 
   // exportActiveTab downloads the active tab as JSON via a throwaway <a download> link -- the
@@ -1249,7 +1258,7 @@
     const parsedTab = deserializeTab(jsonText);
     const tab = makeTab({
       title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId,
-      thinking: parsedTab.thinking, sampling: parsedTab.sampling,
+      thinking: parsedTab.thinking, webSearch: parsedTab.webSearch, sampling: parsedTab.sampling,
     });
     tabs.push(tab);
     activeTabId = tab.id;
@@ -1474,6 +1483,7 @@
           persisted: true,
           chatId: c.id,
           thinking: typeof c.thinking === 'boolean' ? c.thinking : null,
+          webSearch: typeof c.web_search === 'boolean' ? c.web_search : true,
           sampling: sanitizeSampling(c.sampling),
           tokenUsage: c.token_usage || null,
         }));
@@ -1737,12 +1747,17 @@
     tab.thinking = chatThinking.checked;
     scheduleSettingsSync(tab);
   });
+  chatWebSearch.addEventListener('change', () => {
+    const tab = activeTab();
+    tab.webSearch = chatWebSearch.checked;
+    scheduleSettingsSync(tab);
+  });
 
   // buildChatRequestBody is the POST /chat body for tab's current state. thinking goes out only
   // as an explicit choice for a model that has the switch; sampling only with the keys set.
   function buildChatRequestBody(tab, requestId) {
     const body = {
-      messages: toWireHistory(tab.history), web_search: chatWebSearch.checked, agent_id: tab.agentId || '',
+      messages: toWireHistory(tab.history), web_search: tab.webSearch, agent_id: tab.agentId || '',
       // chat_id, only for a pinned tab -- scopes this turn's file-access token to this chat, so the
       // file-operations MCP server only sees this chat's files, and tells the server which saved
       // chat to keep up to date while the turn runs.

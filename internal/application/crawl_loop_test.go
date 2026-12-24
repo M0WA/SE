@@ -68,7 +68,7 @@ func TestCrawlLoop_PassesAuthOptionsToFetcher(t *testing.T) {
 		BasicAuthPass: "secret",
 	}
 
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -92,7 +92,7 @@ func TestCrawlLoop_NoAuthOptionsMeansEmptyFetchOptions(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	got := fetcher.gotOptions[0]
@@ -109,7 +109,7 @@ func TestCrawlLoop_PassesUserAgentToFetcher(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5, UserAgent: "custom-bot/1.0"}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if fetcher.gotOptions[0].UserAgent != "custom-bot/1.0" {
@@ -130,7 +130,7 @@ func TestCrawlLoop_RobotsDisallowedOnlyWhenRespectRobotsSet(t *testing.T) {
 
 	// Default: robots.txt ignored, so the disallowed page still gets crawled.
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}
-	count, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, save, nil, onPage)
+	count, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, nil, save, nil, onPage)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -154,7 +154,7 @@ func TestCrawlLoop_RobotsDisallowedWhenRespectRobotsIsSet(t *testing.T) {
 	onPage := func(ev domain.CrawlPageEvent) { events = append(events, ev) }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5, RespectRobots: true}
-	count, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, save, nil, onPage)
+	count, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, nil, save, nil, onPage)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -175,7 +175,7 @@ func TestCrawlLoop_FetchFailureIncludesErrorDetail(t *testing.T) {
 	onPage := func(ev domain.CrawlPageEvent) { events = append(events, ev) }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, onPage); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, onPage); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(events) != 1 || events[0].Status != domain.CrawlPageFetchFailed {
@@ -202,7 +202,7 @@ func TestCrawlLoop_PerCrawlMinTextLengthOverridesGlobalDefault(t *testing.T) {
 	// the per-crawl override (50) must not.
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{MinTextLength: 5})
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5, MinTextLength: 50}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, onPage); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, onPage); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(events) != 1 || events[0].Status != domain.CrawlPageThinContent {
@@ -227,7 +227,7 @@ func TestCrawlLoop_PerCrawlCrawlDelayOverridesGlobalDefault(t *testing.T) {
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{CrawlDelayMs: 0})
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 5, CrawlDelayMs: 30}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if gap := fetcher.times[1].Sub(fetcher.times[0]); gap < 25*time.Millisecond {
@@ -249,7 +249,7 @@ func TestCrawlLoop_PerCrawlFetchOptionsOverridesReachFetcher(t *testing.T) {
 		SeedURLs: []string{"http://a"}, MaxPages: 5,
 		FetchTimeoutSeconds: 45, MaxResponseKB: 10,
 	}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	got := fetcher.gotOptions[0]
@@ -290,7 +290,7 @@ func TestCrawlLoop_PrioritizeUnindexedFetchesFreshURLsFirst(t *testing.T) {
 		SeedURLs: []string{"http://a/known", "http://a/fresh"}, MaxPages: 1,
 		PrioritizeUnindexed: true,
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestCrawlLoop_PrioritizeUnindexedClassifiesDiscoveredLinks(t *testing.T) {
 	}
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/"}, MaxPages: 3, PrioritizeUnindexed: true}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	want := []string{"http://a/", "http://a/fresh", "http://a/known"}
@@ -359,7 +359,7 @@ func TestCrawlLoop_PrioritizeUnindexedStillCoversKnownURLsWhenBudgetAllows(t *te
 		SeedURLs: []string{"http://a/known", "http://a/fresh"}, MaxPages: 5,
 		PrioritizeUnindexed: true,
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -368,6 +368,64 @@ func TestCrawlLoop_PrioritizeUnindexedStillCoversKnownURLsWhenBudgetAllows(t *te
 	}
 	if len(fetcher.urls) != 2 || fetcher.urls[0] != "http://a/fresh" || fetcher.urls[1] != "http://a/known" {
 		t.Errorf("expected fresh URL fetched before the known one, got %v", fetcher.urls)
+	}
+}
+
+// TestCrawlLoop_PrioritizeUnindexedRanksWhollyNewPathOverNewQueryString
+// proves the three-way split: a wholly new path ("fresh") dequeues before
+// a new query string on an already-indexed path ("newparam"), which in
+// turn dequeues before a URL already indexed exactly as given ("known").
+func TestCrawlLoop_PrioritizeUnindexedRanksWhollyNewPathOverNewQueryString(t *testing.T) {
+	fetcher := &scopedFetcher{pages: map[string]string{
+		"http://a/known":               "<html>known</html>",
+		"http://a/indexed?unindexed=1": "<html>newparam</html>",
+		"http://a/fresh":               "<html>fresh</html>",
+	}}
+	parse := func(html, pageURL string) (string, string, []string, string) {
+		return "T", "genuegend inhalt text fuer diese seite bitte danke", nil, ""
+	}
+	save := func(ctx context.Context, doc domain.Document) error { return nil }
+	isIndexed := func(urls []string) map[string]bool {
+		known := map[string]bool{}
+		for _, u := range urls {
+			known[u] = u == "http://a/known"
+		}
+		return known
+	}
+	isPathIndexed := func(urls []string) map[string]bool {
+		pathKnown := map[string]bool{}
+		for _, u := range urls {
+			pathKnown[u] = u == "http://a/known" || u == "http://a/indexed?unindexed=1"
+		}
+		return pathKnown
+	}
+
+	opts := ports.CrawlOptions{
+		SeedURLs:            []string{"http://a/known", "http://a/indexed?unindexed=1", "http://a/fresh"},
+		MaxPages:            1,
+		PrioritizeUnindexed: true,
+	}
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, isIndexed, isPathIndexed, nil, save, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if count != 1 {
+		t.Fatalf("expected exactly 1 page crawled, got %d", count)
+	}
+	if len(fetcher.urls) != 1 || fetcher.urls[0] != "http://a/fresh" {
+		t.Errorf("expected the wholly new path fetched first, got %v", fetcher.urls)
+	}
+
+	// With enough budget for all three, the new-query-string URL must still
+	// come before the exactly-known one.
+	fetcher2 := &scopedFetcher{pages: fetcher.pages}
+	opts.MaxPages = 5
+	if _, err := crawlLoop(context.Background(), fetcher2, nil, parse, nil, opts, isIndexed, isPathIndexed, nil, save, nil, nil); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"http://a/fresh", "http://a/indexed?unindexed=1", "http://a/known"}
+	if len(fetcher2.urls) != 3 || fetcher2.urls[0] != want[0] || fetcher2.urls[1] != want[1] || fetcher2.urls[2] != want[2] {
+		t.Errorf("expected %v, got %v", want, fetcher2.urls)
 	}
 }
 
@@ -389,7 +447,7 @@ func TestCrawlLoop_PrioritizeUnindexedWithNilIsIndexedBehavesAsPlainFIFO(t *test
 		SeedURLs: []string{"http://a/1", "http://a/2"}, MaxPages: 1,
 		PrioritizeUnindexed: true,
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -408,7 +466,7 @@ func TestCrawlLoop_ThinContentIncludesLengthDetail(t *testing.T) {
 
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{MinTextLength: 50})
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 5}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, onPage); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, onPage); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(events) != 1 || events[0].Status != domain.CrawlPageThinContent {
@@ -431,7 +489,7 @@ func TestCrawlLoop_IndexedEventIncludesDiagnosticDetail(t *testing.T) {
 
 	before := time.Now()
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/"}, MaxPages: 1}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, onPage); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, onPage); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	after := time.Now()
@@ -464,7 +522,7 @@ func TestCrawlLoop_RobotsDisallowedEventHasNoDuration(t *testing.T) {
 	onPage := func(ev domain.CrawlPageEvent) { events = append(events, ev) }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/"}, MaxPages: 1, RespectRobots: true}
-	if _, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, save, nil, onPage); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, robots, parse, nil, opts, nil, nil, nil, save, nil, onPage); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(events) != 1 || events[0].DurationMs != 0 {
@@ -503,10 +561,10 @@ func TestCrawlLoop_RecrawlingSameURLReusesSameDocumentID(t *testing.T) {
 	}
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a"}, MaxPages: 1}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error on first crawl: %v", err)
 	}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error on second crawl: %v", err)
 	}
 
@@ -529,7 +587,7 @@ func TestCrawlLoop_StaysOnSeedDomainByDefault(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -558,7 +616,7 @@ func TestCrawlLoop_LinkScopeAnyFollowsOtherDomains(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, LinkScope: domain.LinkScopeAny}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -584,7 +642,7 @@ func TestCrawlLoop_LinkScopeHostRejectsSameDomainSubdomain(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/start"}, MaxPages: 10, LinkScope: domain.LinkScopeHost}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -612,7 +670,7 @@ func TestCrawlLoop_LinkScopeDomainAllowsSameRegistrableDomainSubdomain(t *testin
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/start"}, MaxPages: 10, LinkScope: domain.LinkScopeDomain}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -646,7 +704,7 @@ func TestCrawlLoop_LinkScopeTLDAllowsSameNameDifferentTLD(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/start"}, MaxPages: 10, LinkScope: domain.LinkScopeTLD}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -678,7 +736,7 @@ func TestCrawlLoop_LinkScopeDomainRejectsSameNameDifferentTLD(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/start"}, MaxPages: 10, LinkScope: domain.LinkScopeDomain}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -705,7 +763,7 @@ func TestCrawlLoop_LinkScopeDefaultInheritsGlobalSetting(t *testing.T) {
 
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{LinkScope: domain.LinkScopeHost})
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/start"}, MaxPages: 10}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -725,7 +783,7 @@ func TestCrawlLoop_MultipleSeedsAllCountAsOnDomain(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start", "http://b.example/start"}, MaxPages: 10}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -749,7 +807,7 @@ func TestCrawlLoop_WaitsCrawlDelayBetweenFetches(t *testing.T) {
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{CrawlDelayMs: 30})
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 5}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -780,7 +838,7 @@ func TestCrawlLoop_ZeroCrawlDelayMeansNoWait(t *testing.T) {
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 5}
 	start := time.Now()
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
@@ -810,7 +868,7 @@ func TestCrawlLoop_CancelledContextDuringDelayStopsTheCrawl(t *testing.T) {
 	}()
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 5}
-	count, err := crawlLoop(ctx, fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(ctx, fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil)
 	if err == nil {
 		t.Fatal("expected the cancelled context to surface as an error")
 	}
@@ -838,7 +896,7 @@ func TestCrawlLoop_AlreadyCancelledContextStopsBeforeAnyFetch(t *testing.T) {
 	cancel()
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 5}
-	count, err := crawlLoop(ctx, fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(ctx, fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil)
 	if err == nil {
 		t.Fatal("expected the already-cancelled context to surface as an error")
 	}
@@ -862,7 +920,7 @@ func TestCrawlLoop_UseSitemapEnqueuesDiscoveredURLs(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, UseSitemap: true}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -890,7 +948,7 @@ func TestCrawlLoop_SitemapFetchForcesNoRender(t *testing.T) {
 		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, UseSitemap: true,
 		Renderer: domain.RendererChromium,
 	}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -926,7 +984,7 @@ func TestCrawlLoop_SitemapURLsRespectOffDomainRule(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, UseSitemap: true}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -946,7 +1004,7 @@ func TestCrawlLoop_SitemapNotFetchedWhenUseSitemapIsFalse(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -971,7 +1029,7 @@ func TestCrawlLoop_MissingSitemapIsSkippedSilently(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, UseSitemap: true}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -991,7 +1049,7 @@ func TestCrawlLoop_UnparseableSitemapIsSkippedSilently(t *testing.T) {
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, UseSitemap: true}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1072,7 +1130,7 @@ func TestCrawlLoop_BlockedDomainsRejectsLinkEvenWithinScope(t *testing.T) {
 		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10,
 		LinkScope: domain.LinkScopeAny, BlockedDomains: []string{"blocked.example"},
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1102,7 +1160,7 @@ func TestCrawlLoop_AllowedDomainsAllowsLinkOutsideScope(t *testing.T) {
 		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10,
 		LinkScope: domain.LinkScopeHost, AllowedDomains: []string{"allowed.example"},
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1136,7 +1194,7 @@ func TestCrawlLoop_BlockedDomainsTakesPrecedenceOverAllowedDomains(t *testing.T)
 		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10,
 		AllowedDomains: []string{"both.example"}, BlockedDomains: []string{"both.example"},
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1172,7 +1230,7 @@ func TestCrawlLoop_FollowIndexedDomainsAllowsAlreadyIndexedHostOutsideScope(t *t
 		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10,
 		LinkScope: domain.LinkScopeHost, FollowIndexedDomains: true,
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, isDomainIndexed, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, isDomainIndexed, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1214,7 +1272,7 @@ func TestCrawlLoop_FollowIndexedDomainsBlockedDomainStillWins(t *testing.T) {
 		LinkScope: domain.LinkScopeHost, FollowIndexedDomains: true,
 		BlockedDomains: []string{"blocked.example"},
 	}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, isDomainIndexed, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, isDomainIndexed, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1241,7 +1299,7 @@ func TestCrawlLoop_NilIsDomainIndexedNeverConsultedWithoutFollowIndexedDomains(t
 	save := func(ctx context.Context, doc domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/start"}, MaxPages: 10, LinkScope: domain.LinkScopeHost}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1325,7 +1383,7 @@ func TestCrawlLoop_NonPositiveMaxPagesUsesOperationalDefault(t *testing.T) {
 	save := func(context.Context, domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a/1"}, MaxPages: 0}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1347,7 +1405,7 @@ func TestCrawlLoop_NonHTTPSeedIsSkippedEntirely(t *testing.T) {
 	save := func(context.Context, domain.Document) error { return nil }
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"ftp://example.com/"}, MaxPages: 5, UseSitemap: true}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1389,7 +1447,7 @@ func TestCrawlLoop_CanonicalTagSkipsSavingItsOwnDocument(t *testing.T) {
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/alias"}, MaxPages: 10, CrawlDelayMs: 0}
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{CrawlDelayMs: 0})
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, recordAlias, onPage)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, recordAlias, onPage)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1442,7 +1500,7 @@ func TestCrawlLoop_CanonicalTagTargetEnqueuedEvenWhenNotAnOutboundLink(t *testin
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/alias?utm=x"}, MaxPages: 10}
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{})
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, recordAlias, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, recordAlias, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1467,7 +1525,7 @@ func TestCrawlLoop_CanonicalTagPointingAtSelfIsNotAnAlias(t *testing.T) {
 	}
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/page"}, MaxPages: 5}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, recordAlias, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, recordAlias, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1493,7 +1551,7 @@ func TestCrawlLoop_NilRecordAliasFallsBackToSavingNormally(t *testing.T) {
 	}
 
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://a.example/page"}, MaxPages: 5}
-	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, save, nil, nil)
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1519,7 +1577,7 @@ func TestCrawlLoop_WWWAndBareHostCollapseToOneDocument(t *testing.T) {
 
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{URLAliasWWWEnabled: true})
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/page"}, MaxPages: 5}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(savedDocs) != 1 {
@@ -1549,7 +1607,7 @@ func TestCrawlLoop_WWWFoldingDisabledKeepsHostsSeparate(t *testing.T) {
 
 	settings := domain.NewOperationalSettings(domain.OperationalSettingsValues{URLAliasWWWEnabled: false})
 	opts := ports.CrawlOptions{SeedURLs: []string{"http://www.example.com/page"}, MaxPages: 5}
-	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, save, nil, nil); err != nil {
+	if _, err := crawlLoop(context.Background(), fetcher, nil, parse, settings, opts, nil, nil, nil, save, nil, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if len(savedDocs) != 1 || savedDocs[0].URL != "http://www.example.com/page" {
