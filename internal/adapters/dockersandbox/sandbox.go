@@ -33,8 +33,12 @@ const (
 
 // DefaultTimeout bounds a single Run call's wall-clock time when the
 // Runner wasn't given one of its own (see Limits.Timeout) and ctx itself
-// carries no deadline either.
-const DefaultTimeout = 15 * time.Second
+// carries no deadline either. 30s, not 15s: a cold "go run" compiling a
+// stdlib-heavy import (crypto/tls, net) measured ~8.5s on its own even with
+// goBuildCacheVolume already warm (see its doc comment) -- 15s left too
+// little margin under real host load, and a script that imports those
+// packages for a network/TLS check is common, not an edge case.
+const DefaultTimeout = 30 * time.Second
 
 // DefaultMemory/CPUs/PidsLimit are Limits' zero-value fallbacks. 512m, not
 // tighter, because the Go compiler itself needs headroom even for a
@@ -148,6 +152,32 @@ type languageConfig struct {
 // install and the run container.
 const depsMount = "/deps"
 
+// goBuildCacheVolume is a single, fixed-name (not randomized, unlike depsMount's per-call
+// volume) Docker volume shared by every Go run across the Runner's whole lifetime, mounted at
+// goBuildCacheMount and pointed at by GOCACHE (see languageConfigs[Go].env) -- the actual fix for
+// a real reported problem: with GOCACHE on tmpfs /tmp as it was before, every call got a brand
+// new, empty cache (the container itself is --rm, and tmpfs dies with it), so even a trivial "go
+// run" of a program that merely imports net/crypto-tls recompiled Go's entire stdlib dependency
+// graph from scratch on every single call -- confirmed live at ~8.5s just for that, on an
+// otherwise-idle host, eating most of DefaultTimeout before the program's own logic (a DNS
+// lookup, a TLS dial) ever ran. That read to a user as "the sandbox can't resolve DNS," when
+// resolution itself worked fine every time it was tested directly -- the real cost was the
+// compile, not the network call. A named volume survives each container's removal, so the very
+// first Go run after the Runner starts pays the full stdlib compile once, and every later one
+// (same golang:1-alpine image, same stdlib source) reuses it. Safe to share across otherwise-
+// unrelated sandboxed scripts: Go's build cache is content-addressed per compilation unit, so an
+// entry only ever gets reused by a later compile of the exact same input -- it cannot leak one
+// script's source into another's output, and the volume holds compiled object code, never a
+// script's own source or any of opts.Files. Never removed by this package (unlike depsMount's
+// volume, which exists only for and is deleted at the end of one Run call) -- an admin who wants
+// it gone removes it directly (`docker volume rm`).
+const goBuildCacheVolume = "se-sandbox-go-build-cache"
+
+// goBuildCacheMount is where goBuildCacheVolume is mounted in a Go run's code-execution
+// container -- deliberately not under /tmp (tmpfs, wiped with the container) or /sandbox
+// (read-only, mounted from the host's own per-call workdir).
+const goBuildCacheMount = "/go-build-cache"
+
 var languageConfigs = map[Language]languageConfig{
 	Python: {
 		image:    "python:3-slim",
@@ -223,9 +253,14 @@ var languageConfigs = map[Language]languageConfig{
 		// golang:1-alpine is Alpine-based -- apk. --no-cache skips the local package index
 		// cache (pointless in a throwaway container).
 		systemInstallScript: sandboxSplitEnvVarIntoArgs + `apk add --no-cache "$@"`,
-		// GOCACHE/GOPATH/GOMODCACHE/HOME must point at writable /tmp -- Go's
-		// caches default to $HOME, which fails under --read-only otherwise.
-		env: []string{"HOME=/tmp", "GOCACHE=/tmp/go-cache", "GOPATH=/tmp/go-path", "GOMODCACHE=/tmp/go-mod"},
+		// GOPATH/GOMODCACHE/HOME must point at writable /tmp -- Go's caches
+		// default to $HOME, which fails under --read-only otherwise. GOCACHE
+		// points at goBuildCacheMount instead of /tmp: a plain tmpfs /tmp is
+		// wiped with the container on every call, so every run recompiled
+		// the whole stdlib import graph from scratch -- see
+		// goBuildCacheVolume's doc comment for why that alone could blow the
+		// sandbox timeout.
+		env: []string{"HOME=/tmp", "GOCACHE=" + goBuildCacheMount, "GOPATH=/tmp/go-path", "GOMODCACHE=/tmp/go-mod"},
 	},
 }
 
@@ -306,6 +341,9 @@ type Runner struct {
 	dockerOnce sync.Once
 	dockerBin  string
 	dockerErr  error
+
+	goCacheOnce sync.Once
+	goCacheErr  error
 }
 
 // New returns a Runner enforcing limits (zero fields fall back to their
@@ -329,6 +367,20 @@ func (r *Runner) dockerPath() string {
 		return "docker"
 	}
 	return r.dockerBin
+}
+
+// ensureGoBuildCacheVolume creates goBuildCacheVolume once per Runner (via sync.Once, same
+// pattern as dockerPath) -- "docker volume create" is itself idempotent (a no-op, not an error,
+// if the volume already exists from an earlier Runner/process), but there's no need to shell out
+// to it again on every single Go run.
+func (r *Runner) ensureGoBuildCacheVolume(ctx context.Context) error {
+	r.goCacheOnce.Do(func() {
+		out, err := exec.CommandContext(ctx, r.dockerPath(), "volume", "create", goBuildCacheVolume).CombinedOutput()
+		if err != nil {
+			r.goCacheErr = fmt.Errorf("dockersandbox: creating the Go build-cache volume: %w (%s)", err, out)
+		}
+	})
+	return r.goCacheErr
 }
 
 // stageWorkdir prepares the sandbox working directory: makes it traversable by the container's
@@ -475,6 +527,12 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) (Result, error) {
 		network:  codeNetwork,
 		env:      cfg.env,
 		workArgv: cfg.argv(codeInContainer),
+	}
+	if opts.Language == Go {
+		if err := r.ensureGoBuildCacheVolume(runCtx); err != nil {
+			return Result{}, err
+		}
+		spec.mounts = append(spec.mounts, goBuildCacheVolume+":"+goBuildCacheMount)
 	}
 	switch {
 	case codeNetwork && len(opts.Packages) > 0:
