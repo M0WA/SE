@@ -2189,8 +2189,13 @@ paths:
         domain.NewMCPServerID), deduped against every existing server id,
         so it can never collide -- the response's id is the one to use for
         every subsequent GET/PATCH/DELETE on this server, not the submitted
-        name. transport must be "stdio" (also requires a non-empty command)
-        or "http" (also requires a non-empty base_url).
+        name, UNLESS kind="relay", whose id is a random opaque token
+        instead (same reasoning as the self-service POST below). For
+        kind="direct" (default), transport must be "stdio" (also requires a
+        non-empty command) or "http" (also requires a non-empty base_url).
+        For kind="relay", see MCPServerOptions' kind field -- same rules as
+        POST /account/api/mcp-servers, just reachable by every user's chat
+        instead of only the creator's.
       requestBody:
         required: true
         content:
@@ -2231,7 +2236,10 @@ paths:
         response never echoes the real key (see has_api_key), leaving
         api_key blank here preserves whatever's already stored rather than
         clearing it -- clear_api_key is the explicit way to actually
-        remove it. transport is validated the same way as on create.
+        remove it. transport is validated the same way as on create. kind
+        and base_url are likewise never editable once set: on an existing
+        kind="relay" row, both are always taken from the stored row itself
+        (and command/args stay cleared), whatever the request body sends.
       parameters:
         - name: id
           in: path
@@ -4958,21 +4966,27 @@ components:
           type: string
           enum: [direct, relay]
           description: >-
-            Self-service servers only (/account/api/mcp-servers) -- always
-            "direct" on an admin-configured one. "direct" (the default,
-            and the only kind that ever existed before this field) means
-            base_url is whatever the owner typed in, reached as-is.
-            "relay" means this row is actually served BY this instance
-            itself, at /mcp-relay/{id}: base_url is computed server-side
-            from the row's own id once created and can never be set or
-            changed by the client (POST must omit it entirely; any
-            following PATCH is simply ignored for it) -- see
-            /mcp-relay/{id} and its sibling host-agent endpoints below.
-            api_key becomes mandatory for this kind: it's the one bearer
-            secret a separate host-agent binary authenticates with on
-            both the host-agent-facing and the chat-service-facing side
-            of the relay, so an empty key would mean "no auth" rather
-            than a looser setting and is rejected instead.
+            Meaningful on both an admin-configured (/admin/api/mcp-servers)
+            and a self-service (/account/api/mcp-servers) server -- a relay
+            row works identically either way, just reachable by every
+            user's chat in the admin case instead of only its creator's.
+            "direct" (the default, and the only kind that ever existed
+            before this field) means base_url is whatever the owner typed
+            in, reached as-is (an admin-configured "direct" row may also be
+            transport="stdio"; a self-service one is always "http"). "relay"
+            means this row is actually served BY this instance itself, at
+            /mcp-relay/{id}: transport is forced to "http" and command/args
+            are cleared server-side regardless of what the request sent;
+            base_url is computed server-side from the row's own id once
+            created and can never be set or changed by the client (POST
+            must omit it entirely; any following PATCH is simply ignored
+            for it) -- see /mcp-relay/{id} and its sibling host-agent
+            endpoints below. api_key becomes mandatory for this kind: it's
+            the one bearer secret a separate host-agent binary
+            authenticates with on both the host-agent-facing and the
+            chat-service-facing side of the relay, so an empty key would
+            mean "no auth" rather than a looser setting and is rejected
+            instead.
 
     MCPServerRequest:
       description: >-

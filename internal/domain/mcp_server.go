@@ -66,17 +66,22 @@ type MCPServer struct {
 	// user-settable on UserMCPServerStore rows -- same opt-in convention
 	// as WebGated.
 	RequireApproval bool
-	// Kind distinguishes a UserMCPServerStore row's connection style --
-	// never meaningful on an admin-configured (MCPServerStore) row, always
-	// "" there. "" and MCPServerKindDirect both mean the same thing (every
-	// row before this field existed): BaseURL is whatever the owner typed
-	// in, reached directly, exactly as always -- see EffectiveKind.
-	// MCPServerKindRelay means this row is actually served by this very
-	// instance, at /mcp-relay/{ID} (BaseURL is computed and stored once at
-	// creation, never client-editable again -- see
-	// restapi/account_mcp_servers.go), bridging real tool EXECUTION to a
-	// separate host-agent binary that long-polls this instance over
-	// plain outbound HTTPS (see internal/adapters/restapi/mcp_relay.go).
+	// Kind distinguishes a row's connection style -- meaningful on both an
+	// admin-configured (MCPServerStore) row and a self-service
+	// (UserMCPServerStore) one; a relay row works the same way regardless
+	// of which catalog it lives in. "" and MCPServerKindDirect both mean
+	// the same thing (every row before this field existed): BaseURL is
+	// whatever the owner typed in, reached directly, exactly as always --
+	// see EffectiveKind. MCPServerKindRelay means this row is actually
+	// served by this very instance, at /mcp-relay/{ID} (BaseURL is
+	// computed and stored once at creation, never client-editable again --
+	// see restapi/account_mcp_servers.go's and admin.go's
+	// handle*MCPServers POST handlers), bridging real tool EXECUTION to a
+	// separate host-agent binary that long-polls this instance over plain
+	// outbound HTTPS (see internal/adapters/restapi/mcp_relay.go). An
+	// admin-configured relay row is reachable by every user's chat, the
+	// same as any other admin server; a self-service one only by its
+	// owner's.
 	Kind string
 }
 

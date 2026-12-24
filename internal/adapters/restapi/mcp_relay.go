@@ -39,26 +39,27 @@ var relayNextJobTimeout = 45 * time.Second
 // minutes.
 var relayToolCallTimeout = 4 * time.Minute
 
-// relayAuthedServer resolves serverID via ports.UserMCPServerStore.
-// GetUserMCPServerByID and checks the request's "Authorization: Bearer
-// <APIKey>" header against its own stored APIKey (subtle-constant-time,
-// via requestHasSecretHeader -- never ==) -- shared by all three
-// mcp-relay endpoints below. Reports (row, true) on success; on failure
-// it has already written the response and the caller must return at
-// once: 503 if self-service MCP servers aren't configured at all, 404 for
-// an unknown id or a row that isn't actually Kind="relay" (a "direct"
-// row's BaseURL is whatever the owner typed, never this instance itself,
-// so this path is meaningless for it), 401 for a missing/wrong bearer
-// token. 404 and 401 are deliberately not distinguished further than
-// that split -- an attacker probing a relay id learns only "wrong" either
-// way, never whether the id itself exists.
+// relayAuthedServer resolves serverID (via findRelayServer, checking both
+// ports.UserMCPServerStore and ports.MCPServerStore -- a relay row can live
+// in either catalog, see domain.MCPServer.Kind) and checks the request's
+// "Authorization: Bearer <APIKey>" header against its own stored APIKey
+// (subtle-constant-time, via requestHasSecretHeader -- never ==) -- shared
+// by all three mcp-relay endpoints below. Reports (row, true) on success;
+// on failure it has already written the response and the caller must
+// return at once: 503 if neither store is configured at all, 404 for an
+// unknown id or a row that isn't actually Kind="relay" (a "direct" row's
+// BaseURL is whatever the owner typed, never this instance itself, so this
+// path is meaningless for it), 401 for a missing/wrong bearer token. 404
+// and 401 are deliberately not distinguished further than that split -- an
+// attacker probing a relay id learns only "wrong" either way, never
+// whether the id itself exists.
 func (h *Handler) relayAuthedServer(w http.ResponseWriter, r *http.Request, serverID string) (domain.MCPServer, bool) {
-	if h.userMCPServers == nil {
+	if h.userMCPServers == nil && h.mcpServers == nil {
 		http.Error(w, "mcp relay not configured", http.StatusServiceUnavailable)
 		return domain.MCPServer{}, false
 	}
-	srv, err := h.userMCPServers.GetUserMCPServerByID(r.Context(), serverID)
-	if err != nil || srv.EffectiveKind() != domain.MCPServerKindRelay {
+	srv, found := h.findRelayServer(r.Context(), serverID)
+	if !found || srv.EffectiveKind() != domain.MCPServerKindRelay {
 		http.Error(w, "mcp relay server not found", http.StatusNotFound)
 		return domain.MCPServer{}, false
 	}
@@ -67,6 +68,25 @@ func (h *Handler) relayAuthedServer(w http.ResponseWriter, r *http.Request, serv
 		return domain.MCPServer{}, false
 	}
 	return srv, true
+}
+
+// findRelayServer looks up id in the self-service catalog first, then the
+// admin-configured one -- a relay row's ID is a random opaque token (see
+// account_mcp_servers.go/admin.go's own POST handlers), so a collision
+// between the two is not a practical concern. Returns found=false if
+// neither store has it, including when a store is nil (not configured).
+func (h *Handler) findRelayServer(ctx context.Context, id string) (srv domain.MCPServer, found bool) {
+	if h.userMCPServers != nil {
+		if s, err := h.userMCPServers.GetUserMCPServerByID(ctx, id); err == nil {
+			return s, true
+		}
+	}
+	if h.mcpServers != nil {
+		if s, err := h.mcpServers.GetMCPServerByID(ctx, id); err == nil {
+			return s, true
+		}
+	}
+	return domain.MCPServer{}, false
 }
 
 // relayNextJobResponse is GET /mcp-relay/{id}/next-job's 200 body.

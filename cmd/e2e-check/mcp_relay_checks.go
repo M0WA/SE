@@ -171,3 +171,63 @@ func (c *client) checkAccountRelayMCPServerCRUD() error {
 	}
 	return nil
 }
+
+// checkAdminRelayMCPServerCRUD is checkAccountRelayMCPServerCRUD's
+// admin-catalog counterpart: an admin-configured Kind="relay" row works
+// identically (same validateMCPServerRequest rules, same minted id/
+// computed base_url, same mcp-relay auth contract via
+// relayAuthedServer -> findRelayServer), just created through
+// /admin/api/mcp-servers instead -- proving the two catalogs genuinely
+// share the relay code path, not just similar-looking validation. Must
+// run as an admin session.
+func (c *client) checkAdminRelayMCPServerCRUD() error {
+	status, body, err := c.doJSONRaw(http.MethodPost, pathAdminMCPServers, map[string]any{
+		"name": scratchName, "transport": "http", "kind": "relay", "enabled": false,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("POST %s kind=relay with no api_key: expected 400, got %d: %s", pathAdminMCPServers, status, truncate(body, 200))
+	}
+
+	status, body, err = c.doJSONRaw(http.MethodPost, pathAdminMCPServers, map[string]any{
+		"name": scratchName, "transport": "http", "kind": "relay", "enabled": false,
+		"api_key": "e2e-check-admin-relay-key", "base_url": unreachableBaseURL,
+	})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusBadRequest {
+		return fmt.Errorf("POST %s kind=relay with a client-supplied base_url: expected 400, got %d: %s", pathAdminMCPServers, status, truncate(body, 200))
+	}
+
+	var created relayServerCreated
+	if _, err := c.postJSON(pathAdminMCPServers, map[string]any{
+		"name": scratchName, "transport": "http", "kind": "relay", "enabled": false,
+		"api_key": "e2e-check-admin-relay-key",
+	}, &created); err != nil {
+		return err
+	}
+	defer c.deleteRequest(pathAdminMCPServers + "/" + created.ID)
+
+	if created.Kind != "relay" {
+		return fmt.Errorf("created server: expected kind %q, got %q", "relay", created.Kind)
+	}
+	wantSuffix := pathMCPRelay + created.ID
+	if !strings.HasSuffix(created.BaseURL, wantSuffix) {
+		return fmt.Errorf("created relay server's base_url %q does not end with the expected %q", created.BaseURL, wantSuffix)
+	}
+
+	// Real deterministic rejections only -- same reasoning as
+	// checkAccountRelayMCPServerCRUD's own authCases.
+	relayBase := pathMCPRelay + created.ID
+	status, respBody, err := c.mcpRelayRequest(http.MethodGet, relayBase, mcpRelayWrongBearer, nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusUnauthorized {
+		return fmt.Errorf("%s (MCP endpoint, wrong bearer): expected 401, got %d: %s", relayBase, status, truncate(respBody, 200))
+	}
+	return nil
+}
