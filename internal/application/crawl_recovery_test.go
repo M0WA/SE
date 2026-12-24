@@ -314,7 +314,7 @@ func TestRecoverInterruptedCrawls_ResumedJobCompletionClearsScheduleInProgress(t
 	})
 	schedStore := newFakeScheduledCrawlStore(domain.ScheduledCrawl{
 		ID: "sched-1", SeedURLs: []string{"https://balbums.st/"},
-		JobID: "job-1", InProgress: true, Enabled: false,
+		JobID: "job-1", InProgress: true, Enabled: true,
 		Recurring: true, IntervalMinutes: 60, RunCount: 3,
 	})
 

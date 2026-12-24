@@ -24,8 +24,18 @@ func TriggerDueCrawls(ctx context.Context, store ports.ScheduledCrawlStore, trig
 	for _, s := range due {
 		interval := time.Duration(s.IntervalMinutes) * time.Minute
 		runCount := s.RunCount + 1
-		stillEnabled := s.Recurring && (s.MaxRuns <= 0 || runCount < s.MaxRuns)
 		onDone := func() {
+			// Re-read Enabled at completion time instead of trusting s.Enabled
+			// captured at trigger time: the user may have disabled this
+			// schedule (or canceled its job) while the run was still in
+			// flight, and a stale "recurring, so re-enable" write must not
+			// silently undo that disable.
+			current, err := store.GetScheduledCrawl(context.Background(), s.ID)
+			if err != nil {
+				log.Printf("reading scheduled crawl %s before recording completion: %v", s.ID, err)
+				return
+			}
+			stillEnabled := current.Enabled && s.Recurring && (s.MaxRuns <= 0 || runCount < s.MaxRuns)
 			finishedAt := time.Now()
 			if err := store.MarkScheduledCrawlRun(context.Background(), s.ID, finishedAt, finishedAt.Add(interval), stillEnabled, false, runCount, ""); err != nil {
 				log.Printf("recording completion for scheduled crawl %s: %v", s.ID, err)

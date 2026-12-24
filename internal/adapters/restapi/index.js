@@ -1965,15 +1965,19 @@
     }
     const msg = job.liveEl;
     // Preserve each progress block's open/closed state (and its own nested raw-output fold, if
-    // any) across a full rebuild -- every poll rebuilds from scratch (buildThinkingBlock/
-    // buildToolResultBlocks are closed by default), and thinking/toolResults only ever grow
-    // during one turn with earlier entries' position and content unchanged, so a block's position
-    // in the merged chronological list (see buildInterleavedProgressBlocks) is a stable key.
+    // any), plus a .chat-thinking block's own scroll position (its <pre> is the one block with
+    // overflow-y:auto -- see .chat-thinking pre in style.css), across a full rebuild -- every
+    // poll rebuilds from scratch (buildThinkingBlock/buildToolResultBlocks are closed by
+    // default), and thinking/toolResults only ever grow during one turn with earlier entries'
+    // position and content unchanged, so a block's position in the merged chronological list
+    // (see buildInterleavedProgressBlocks) is a stable key. Without restoring scrollTop, a user
+    // scrolled partway down a long thinking block got bounced back to its top on every poll.
     // :scope > -- direct children only: a tool block's own nested fold carries the same
     // .chat-hook-result class as every top-level block and would otherwise be double-counted.
     const openState = [...msg.querySelectorAll(':scope > details')].map((d) => ({
       open: d.open,
       nestedOpen: d.querySelector('details')?.open || false,
+      scrollTop: d.querySelector('pre')?.scrollTop || 0,
     }));
     clear(msg);
     const nodes = buildInterleavedProgressBlocks(thinking, toolResults);
@@ -1987,6 +1991,15 @@
       }
     });
     for (const node of nodes) msg.appendChild(node);
+    // scrollTop needs layout, so it's restored only after each node is attached (above) --
+    // setting it on a still-detached node doesn't reliably stick.
+    nodes.forEach((node, i) => {
+      const state = openState[i];
+      if (state?.scrollTop > 0) {
+        const pre = node.querySelector('pre');
+        if (pre) pre.scrollTop = state.scrollTop;
+      }
+    });
     if (pendingApproval) msg.appendChild(buildApprovalPrompt(job, pendingApproval));
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
