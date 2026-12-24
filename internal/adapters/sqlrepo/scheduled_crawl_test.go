@@ -133,11 +133,14 @@ func TestGetScheduledCrawl_NotFound(t *testing.T) {
 	}
 }
 
-// TestRunScheduledCrawlNow_SetsNextRunAtAndReEnablesWithoutTouchingOptions
-// proves RunScheduledCrawlNow only ever changes next_run_at/enabled --
-// every other stored field (recurring, interval, options) stays exactly as
-// it was, so "run now" can't silently reset a schedule's configuration.
-func TestRunScheduledCrawlNow_SetsNextRunAtAndReEnablesWithoutTouchingOptions(t *testing.T) {
+// TestRunScheduledCrawlNow_SetsNextRunAtAndRunRequestedWithoutReEnabling
+// proves RunScheduledCrawlNow never flips Enabled -- a disabled schedule
+// stays disabled (a real reported bug: pressing "run now" silently resumed
+// a schedule the admin had intentionally paused) -- and instead sets
+// RunRequested so DueScheduledCrawls still picks it up this once. Every
+// other stored field (recurring, interval, options) stays exactly as it
+// was, so "run now" can't silently reset a schedule's configuration.
+func TestRunScheduledCrawlNow_SetsNextRunAtAndRunRequestedWithoutReEnabling(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
 	s := newScheduledCrawl("sched-1", 30, time.Now().UTC().Add(2*time.Hour))
@@ -155,8 +158,11 @@ func TestRunScheduledCrawlNow_SetsNextRunAtAndReEnablesWithoutTouchingOptions(t 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !got.Enabled {
-		t.Error("expected RunScheduledCrawlNow to re-enable a paused schedule")
+	if got.Enabled {
+		t.Error("expected RunScheduledCrawlNow to leave a paused schedule disabled")
+	}
+	if !got.RunRequested {
+		t.Error("expected RunScheduledCrawlNow to set RunRequested")
 	}
 	if got.NextRunAt.Sub(now).Abs() > time.Second {
 		t.Errorf("expected NextRunAt ~%v, got %v", now, got.NextRunAt)
@@ -623,6 +629,70 @@ func TestDueScheduledCrawls_ExcludesInProgress(t *testing.T) {
 	}
 	if len(due) != 1 || due[0].ID != "overdue-idle" {
 		t.Errorf("expected only the idle (not in-progress) overdue schedule, got %+v", due)
+	}
+}
+
+// TestDueScheduledCrawls_IncludesDisabledWithRunRequested proves a disabled
+// schedule with a pending one-off RunRequested (set by RunScheduledCrawlNow)
+// is still picked up -- the whole point of not forcing Enabled=true to
+// honor "run now" on a paused schedule.
+func TestDueScheduledCrawls_IncludesDisabledWithRunRequested(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	disabledNoRequest := newScheduledCrawl("disabled-no-request", 30, now.Add(-time.Minute))
+	disabledNoRequest.Enabled = false
+	disabledRequested := newScheduledCrawl("disabled-requested", 30, now.Add(-time.Minute))
+	disabledRequested.Enabled = false
+
+	for _, s := range []domain.ScheduledCrawl{disabledNoRequest, disabledRequested} {
+		if err := repo.CreateScheduledCrawl(ctx, s); err != nil {
+			t.Fatalf("unexpected error creating %s: %v", s.ID, err)
+		}
+	}
+	if err := repo.RunScheduledCrawlNow(ctx, "disabled-requested", now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	due, err := repo.DueScheduledCrawls(ctx, now)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(due) != 1 || due[0].ID != "disabled-requested" {
+		t.Errorf("expected only the disabled-but-requested schedule, got %+v", due)
+	}
+}
+
+// TestMarkScheduledCrawlRun_ClearsRunRequested proves triggering a run
+// consumes a pending one-off RunRequested, so a disabled schedule isn't
+// picked up again by the next tick after its single requested run starts.
+func TestMarkScheduledCrawlRun_ClearsRunRequested(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	s := newScheduledCrawl("sched-1", 30, now.Add(-time.Minute))
+	s.Enabled = false
+	if err := repo.CreateScheduledCrawl(ctx, s); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.RunScheduledCrawlNow(ctx, "sched-1", now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if err := repo.MarkScheduledCrawlRun(ctx, "sched-1", now, now.Add(30*time.Minute), false, true, 1, "job-1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	got, err := repo.GetScheduledCrawl(ctx, "sched-1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got.RunRequested {
+		t.Error("expected MarkScheduledCrawlRun to clear RunRequested")
+	}
+	if got.Enabled {
+		t.Error("expected the schedule to stay disabled")
 	}
 }
 

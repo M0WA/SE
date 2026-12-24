@@ -52,6 +52,13 @@ type ScheduledCrawl struct {
 	// InProgress is true from trigger until the run's onDone callback
 	// clears it -- prevents double-triggering by the next tick.
 	InProgress bool
+	// RunRequested is a one-off "run now" request on an otherwise-disabled
+	// schedule -- lets DueScheduledCrawls pick it up for exactly one run
+	// without RunScheduledCrawlNow having to flip Enabled to do it (a real
+	// reported bug: pressing "run now" silently re-enabled a schedule the
+	// admin had intentionally paused). Cleared back to false once
+	// TriggerDueCrawls actually triggers the run.
+	RunRequested bool
 	// JobID is the CrawlJob this schedule's current run created, "" when
 	// InProgress is false. Lets crash-recovery tell a resumed, still-running
 	// job apart from a stale InProgress flag -- see
