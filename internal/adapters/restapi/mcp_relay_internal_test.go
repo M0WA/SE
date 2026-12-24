@@ -448,6 +448,39 @@ func relayServeOneJob(srv *httptest.Server, outputs map[string]string) error {
 // host-agent's part of the protocol for each (long-poll next-job, post a
 // result), checking every tool result the MCP client receives matches
 // exactly what the simulated host-agent sent back.
+// TestHandleMCPRelay_RejectsNoBrowserOnPublicHost reproduces the real
+// production bug this file's handler.go change fixes: search-server always
+// listens on a loopback address (127.0.0.1:8080) behind nginx, which
+// forwards the public domain straight through via `proxy_set_header Host
+// $host` (see packaging/nginx/searchengine.conf) -- so every real
+// /mcp-relay/{id} request arrives at a loopback listener with a
+// non-loopback Host header. The go-sdk's StreamableHTTPHandler DNS-
+// rebinding guard (mcp.StreamableHTTPOptions.DisableLocalhostProtection,
+// default false) rejects exactly that shape with a 403 "invalid Host
+// header" -- which is why TestHandleMCPRelay_FullRoundTrip above never
+// caught this: httptest.NewServer's own srv.URL is 127.0.0.1, so its Host
+// header is loopback too, and the guard never fires. This test uses
+// hostRewriteRoundTripper to force a non-loopback Host on the wire while
+// still dialing the real httptest.NewServer listener, the only way to
+// exercise the guard at all (a plain httptest.NewRequest, as every other
+// test in this file uses, never populates http.LocalAddrContextKey in the
+// first place, so the guard is skipped unconditionally there too).
+func TestHandleMCPRelay_RejectsNoBrowserOnPublicHost(t *testing.T) {
+	h := relayTestHandler()
+	srv := httptest.NewServer(h.RoutesSearch())
+	defer srv.Close()
+
+	httpClient := &http.Client{Transport: bearerRoundTripper{apiKey: "sk-relay-secret",
+		base: hostRewriteRoundTripper{host: "se.mo-sys.de", base: http.DefaultTransport}}}
+	transport := &gosdkmcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp-relay/srv1", HTTPClient: httpClient}
+	mcpClient := gosdkmcp.NewClient(&gosdkmcp.Implementation{Name: "test-client", Version: "1"}, nil)
+	session, err := mcpClient.Connect(context.Background(), transport, nil)
+	if err != nil {
+		t.Fatalf("connect behind a loopback listener with a public Host header must succeed (DisableLocalhostProtection), got: %v", err)
+	}
+	defer session.Close()
+}
+
 func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 	h := relayTestHandler()
 	srv := httptest.NewServer(h.RoutesSearch())
@@ -620,6 +653,24 @@ type bearerRoundTripper struct {
 func (t bearerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	req = req.Clone(req.Context())
 	req.Header.Set("Authorization", "Bearer "+t.apiKey)
+	return t.base.RoundTrip(req)
+}
+
+// hostRewriteRoundTripper overwrites req.Host before sending, so the
+// connection itself still reaches httptest.NewServer's real loopback
+// listener (required for TestHandleMCPRelay_RejectsNoBrowserOnPublicHost
+// below to reproduce the bug at all -- see that test's own doc comment)
+// while the request line/Host header looks exactly like what nginx
+// actually sends in production: proxy_set_header Host $host passes the
+// public domain straight through to the loopback upstream.
+type hostRewriteRoundTripper struct {
+	host string
+	base http.RoundTripper
+}
+
+func (t hostRewriteRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	req = req.Clone(req.Context())
+	req.Host = t.host
 	return t.base.RoundTrip(req)
 }
 

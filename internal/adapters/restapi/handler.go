@@ -593,9 +593,25 @@ func New(cfg Config) *Handler {
 	// tools/call that follows it, and statelessness means every single
 	// request (not just the one that happened to create a session) is
 	// independently authenticated.
+	// DisableLocalhostProtection: true -- the SDK's default DNS-rebinding
+	// guard rejects any request whose Host header isn't loopback when the
+	// listener itself is loopback (see mcp.StreamableHTTPHandler.ServeHTTP).
+	// That guard exists for a stdio-wrapped local MCP server with no auth of
+	// its own, reachable by a malicious page in a browser on the same
+	// machine. This handler is the opposite shape: search-server always
+	// listens on 127.0.0.1:8080 behind nginx (see packaging/nginx/
+	// searchengine.conf), which proxies the public domain straight to that
+	// loopback address -- so every legitimate call arrives with Host:
+	// <the public domain>, exactly what the guard is built to reject. A
+	// real bug this fixes: every /mcp-relay/{id} request 403'd
+	// unconditionally ("invalid Host header"), so no relay tool ever ran.
+	// Safe to disable because relayAuthedServer already authenticates every
+	// single request by its own bearer token before this handler ever runs
+	// (see its own doc comment) -- the caller here is a host-agent process
+	// (cmd/local-mcp-agent), never a browser.
 	h.mcpRelay = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		return h.buildRelayMCPServer(r.PathValue("id"))
-	}, &mcp.StreamableHTTPOptions{Stateless: true})
+	}, &mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 	return h
 }
 
