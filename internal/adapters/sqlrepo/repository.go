@@ -332,8 +332,22 @@ func (r *Repository) migrateScheduledCrawlColumns(ctx context.Context) error {
 	}
 	// job_id backs ResetStaleInProgress's crash-recovery check
 	// (domain.ScheduledCrawl.JobID) -- "" is right for a pre-existing row,
-	// since in_progress also defaults to false there.
-	return r.addColumnIfMissing(ctx, "scheduled_crawls", existing, "job_id", "job_id TEXT NOT NULL DEFAULT ''")
+	// since in_progress also defaults to false there. run_requested backs a
+	// one-off "run now" on a disabled schedule (see
+	// domain.ScheduledCrawl.RunRequested) -- also false for a pre-existing
+	// row, since none has a pending request from before this column
+	// existed. Looped (unlike every column above) rather than two more
+	// near-identical if-err blocks, which would just repeat the same
+	// three-line shape already duplicated many times above.
+	for _, col := range []struct{ name, ddl string }{
+		{"job_id", "job_id TEXT NOT NULL DEFAULT ''"},
+		{"run_requested", "run_requested BOOLEAN NOT NULL DEFAULT false"},
+	} {
+		if err := r.addColumnIfMissing(ctx, "scheduled_crawls", existing, col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // migrateEmbeddingEndpointColumns adds the chunking columns
@@ -3188,7 +3202,7 @@ const scheduledCrawlColumns = `id, seed_urls, max_pages, respect_robots, user_ag
 	link_scope, allowed_domains, blocked_domains, follow_indexed_domains,
 	use_sitemap, fetch_timeout_seconds, min_text_length,
 	crawl_delay_ms, max_response_kb, prioritize_unindexed, recurring,
-	interval_minutes, max_runs, run_count, renderer, enabled, in_progress, job_id, last_run_at, next_run_at, created_at`
+	interval_minutes, max_runs, run_count, renderer, enabled, in_progress, run_requested, job_id, last_run_at, next_run_at, created_at`
 
 // marshalScheduledCrawlJSON encodes the three list fields CreateScheduledCrawl
 // and UpdateScheduledCrawl both need as JSON columns.
@@ -3214,14 +3228,14 @@ func (r *Repository) CreateScheduledCrawl(ctx context.Context, s domain.Schedule
 		return err
 	}
 	insertSQL := `INSERT INTO scheduled_crawls (` + scheduledCrawlColumns + `)
-	                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	_, err = r.db.ExecContext(ctx, insertSQL,
 		s.ID, string(seedJSON), s.MaxPages, s.RespectRobots, s.UserAgent,
 		s.Cookie, s.BasicAuthUser, s.BasicAuthPass,
 		s.LinkScope, string(allowedJSON), string(blockedJSON), s.FollowIndexedDomains,
 		s.UseSitemap, s.FetchTimeoutSeconds, s.MinTextLength,
 		s.CrawlDelayMs, s.MaxResponseKB, s.PrioritizeUnindexed, s.Recurring,
-		s.IntervalMinutes, s.MaxRuns, s.RunCount, s.Renderer, s.Enabled, s.InProgress, s.JobID,
+		s.IntervalMinutes, s.MaxRuns, s.RunCount, s.Renderer, s.Enabled, s.InProgress, s.RunRequested, s.JobID,
 		nullableTimeString(s.LastRunAt), s.NextRunAt.UTC().Format(crawledAtLayout), s.CreatedAt.UTC().Format(crawledAtLayout),
 	)
 	if err != nil {
@@ -3337,13 +3351,16 @@ func requireRowsAffected(res sql.Result, id string, notFound error) error {
 	return nil
 }
 
-// DueScheduledCrawls lists every enabled, not-already-in-progress schedule
-// whose next_run_at is at or before now, soonest-due first -- in_progress
-// = false excludes an entry whose previously-triggered run hasn't finished.
+// DueScheduledCrawls lists every not-already-in-progress schedule whose
+// next_run_at is at or before now, soonest-due first -- in_progress = false
+// excludes an entry whose previously-triggered run hasn't finished. Picks up
+// a schedule if it's Enabled OR has a pending RunRequested one-off "run now"
+// (see RunScheduledCrawlNow), so a disabled schedule can still be run once
+// without TriggerDueCrawls needing to re-enable it.
 func (r *Repository) DueScheduledCrawls(ctx context.Context, now time.Time) ([]domain.ScheduledCrawl, error) {
 	query := `SELECT ` + scheduledCrawlColumns + ` FROM scheduled_crawls
-	               WHERE enabled = ? AND in_progress = ? AND next_run_at <= ? ORDER BY next_run_at ASC`
-	rows, err := r.db.QueryContext(ctx, query, true, false, now.UTC().Format(crawledAtLayout))
+	               WHERE (enabled = ? OR run_requested = ?) AND in_progress = ? AND next_run_at <= ? ORDER BY next_run_at ASC`
+	rows, err := r.db.QueryContext(ctx, query, true, true, false, now.UTC().Format(crawledAtLayout))
 	if err != nil {
 		return nil, fmt.Errorf("querying due scheduled crawls: %w", err)
 	}
@@ -3365,11 +3382,13 @@ func (r *Repository) DueScheduledCrawls(ctx context.Context, now time.Time) ([]d
 // inProgress=true and jobID set to the run's domain.CrawlJob, again on
 // completion with inProgress=false and jobID="". enabled (the admin's
 // toggle) and inProgress (what blocks double-triggering) are deliberately
-// separate.
+// separate. Always clears RunRequested -- a one-off "run now" request is
+// consumed the moment TriggerDueCrawls actually triggers it, whether or not
+// the schedule stays (or was already) disabled.
 func (r *Repository) MarkScheduledCrawlRun(ctx context.Context, id string, lastRunAt, nextRunAt time.Time, enabled, inProgress bool, runCount int, jobID string) error {
-	updateSQL := `UPDATE scheduled_crawls SET last_run_at = ?, next_run_at = ?, enabled = ?, in_progress = ?, run_count = ?, job_id = ? WHERE id = ?`
+	updateSQL := `UPDATE scheduled_crawls SET last_run_at = ?, next_run_at = ?, enabled = ?, in_progress = ?, run_requested = ?, run_count = ?, job_id = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL,
-		lastRunAt.UTC().Format(crawledAtLayout), nextRunAt.UTC().Format(crawledAtLayout), enabled, inProgress, runCount, jobID, id)
+		lastRunAt.UTC().Format(crawledAtLayout), nextRunAt.UTC().Format(crawledAtLayout), enabled, inProgress, false, runCount, jobID, id)
 	if err != nil {
 		return fmt.Errorf("marking scheduled crawl run (%s): %w", id, err)
 	}
@@ -3382,8 +3401,12 @@ func (r *Repository) MarkScheduledCrawlRun(ctx context.Context, id string, lastR
 // this while a crawl is genuinely still running is unsafe). If the WHERE
 // clause matches nothing, a follow-up read distinguishes "doesn't exist"
 // from "exists but already running" so the caller gets the right error.
+// Deliberately does NOT touch Enabled -- a disabled schedule stays disabled
+// after a one-off "run now" (a real reported bug: pressing the button
+// silently resumed a schedule the admin had intentionally paused). Sets
+// RunRequested instead, so DueScheduledCrawls still picks it up this once.
 func (r *Repository) RunScheduledCrawlNow(ctx context.Context, id string, now time.Time) error {
-	updateSQL := `UPDATE scheduled_crawls SET next_run_at = ?, enabled = ? WHERE id = ? AND in_progress = ?`
+	updateSQL := `UPDATE scheduled_crawls SET next_run_at = ?, run_requested = ? WHERE id = ? AND in_progress = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, now.UTC().Format(crawledAtLayout), true, id, false)
 	if err != nil {
 		return fmt.Errorf("running scheduled crawl now (%s): %w", id, err)
@@ -4054,7 +4077,7 @@ func scanScheduledCrawl(row scanner) (domain.ScheduledCrawl, error) {
 		&s.LinkScope, &allowedJSON, &blockedJSON, &s.FollowIndexedDomains,
 		&s.UseSitemap, &s.FetchTimeoutSeconds, &s.MinTextLength,
 		&s.CrawlDelayMs, &s.MaxResponseKB, &s.PrioritizeUnindexed, &s.Recurring,
-		&s.IntervalMinutes, &s.MaxRuns, &s.RunCount, &s.Renderer, &s.Enabled, &s.InProgress, &s.JobID,
+		&s.IntervalMinutes, &s.MaxRuns, &s.RunCount, &s.Renderer, &s.Enabled, &s.InProgress, &s.RunRequested, &s.JobID,
 		&lastRunAt, &nextRunAt, &createdAt); err != nil {
 		return domain.ScheduledCrawl{}, err
 	}

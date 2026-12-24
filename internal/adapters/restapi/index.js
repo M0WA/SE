@@ -1992,6 +1992,28 @@
   // every later call, so repeated ~1.5s polls update the same element instead of piling up new
   // ones. Scrolls into view only on creation, not on every update, so the user's own scroll
   // position during a long turn isn't yanked on each poll.
+  // liveProgressSignature is a cheap content fingerprint for one thinking/tool-result entry --
+  // identical signature across two polls means "render this exactly as before", distinct from
+  // "same round, different/grown content".
+  function liveProgressSignature(kind, entry) {
+    return kind === 'think'
+      ? 'think\u0000' + entry.text
+      : 'tool\u0000' + entry.tool_name + '\u0000' + entry.arguments + '\u0000' + entry.output + '\u0000' + entry.err;
+  }
+
+  // renderLiveTurnProgress appends/updates the live, in-progress assistant message for one
+  // polling job. Unlike a finished turn (rendered once by renderChatMessage), this runs on every
+  // ~1.5s poll while thinking/tool_results keep arriving, so it must reconcile against what's
+  // already on screen rather than rebuild from scratch: recreating a <details> element a user
+  // just unfolded moves focus off it (the DOM node is gone), and a focused element's removal
+  // makes the browser fall back to the page's default scroll position -- which looked like "the
+  // chat jumps to the top every time I unfold something" (a real reported bug). Thinking/
+  // toolResults only ever grow during one turn, with earlier entries' position and content
+  // unchanged (round is a stable key) -- so each entry already on screen whose signature
+  // (liveProgressSignature) hasn't changed is left mounted untouched: same element, same open/
+  // scroll/focus state, no DOM removal at all. Only an entry whose content actually changed (the
+  // current round's thinking text, still streaming in) or a brand-new entry gets rebuilt -- and
+  // even then its open/scroll state is migrated onto the replacement.
   function renderLiveTurnProgress(tab, job) {
     if (tab.id !== activeTabId) return;
     const partial = job.partial;
@@ -2004,45 +2026,57 @@
       job.liveEl = document.createElement('div');
       job.liveEl.className = 'chat-msg chat-msg-assistant chat-msg-live';
       chatMessages.appendChild(job.liveEl);
+      job.liveProgressNodes = [];
     }
     const msg = job.liveEl;
-    // Preserve each progress block's open/closed state (and its own nested raw-output fold, if
-    // any), plus a .chat-thinking block's own scroll position (its <pre> is the one block with
-    // overflow-y:auto -- see .chat-thinking pre in style.css), across a full rebuild -- every
-    // poll rebuilds from scratch (buildThinkingBlock/buildToolResultBlocks are closed by
-    // default), and thinking/toolResults only ever grow during one turn with earlier entries'
-    // position and content unchanged, so a block's position in the merged chronological list
-    // (see buildInterleavedProgressBlocks) is a stable key. Without restoring scrollTop, a user
-    // scrolled partway down a long thinking block got bounced back to its top on every poll.
-    // :scope > -- direct children only: a tool block's own nested fold carries the same
-    // .chat-hook-result class as every top-level block and would otherwise be double-counted.
-    const openState = [...msg.querySelectorAll(':scope > details')].map((d) => ({
-      open: d.open,
-      nestedOpen: d.querySelector('details')?.open || false,
-      scrollTop: d.querySelector('pre')?.scrollTop || 0,
-    }));
-    clear(msg);
-    const nodes = buildInterleavedProgressBlocks(thinking, toolResults);
-    nodes.forEach((node, i) => {
-      const state = openState[i];
-      if (!state) return;
-      if (state.open) node.open = true;
-      if (state.nestedOpen) {
-        const nested = node.querySelector('details');
-        if (nested) nested.open = true;
+
+    const items = thinking.map((t) => ({ kind: 'think', round: t.round, entry: t }));
+    for (const tr of toolResults) items.push({ kind: 'tool', round: tr.round, entry: tr });
+    items.sort((a, b) => a.round - b.round);
+
+    const prevNodes = job.liveProgressNodes || [];
+    const nodes = items.map((it, i) => {
+      const sig = liveProgressSignature(it.kind, it.entry);
+      const prev = prevNodes[i];
+      if (prev?.sig === sig) return prev; // untouched: same node, same slot
+      const node = {
+        sig,
+        el: it.kind === 'think' ? buildThinkingBlock(it.entry, thinking.length) : buildToolResultBlocks([it.entry])[0],
+      };
+      if (prev) {
+        // Same slot, content changed (e.g. the current round's thinking text grew) -- migrate
+        // whatever open/scroll state the replaced element had onto its replacement.
+        if (prev.el.open) node.el.open = true;
+        const prevNested = prev.el.querySelector('details');
+        if (prevNested?.open) {
+          const nested = node.el.querySelector('details');
+          if (nested) nested.open = true;
+        }
+        const prevPre = prev.el.querySelector('pre');
+        const newPre = node.el.querySelector('pre');
+        if (prevPre && newPre) newPre.scrollTop = prevPre.scrollTop;
       }
+      return node;
     });
-    for (const node of nodes) msg.appendChild(node);
-    // scrollTop needs layout, so it's restored only after each node is attached (above) --
-    // setting it on a still-detached node doesn't reliably stick.
-    nodes.forEach((node, i) => {
-      const state = openState[i];
-      if (state?.scrollTop > 0) {
-        const pre = node.querySelector('pre');
-        if (pre) pre.scrollTop = state.scrollTop;
-      }
-    });
-    if (pendingApproval) msg.appendChild(buildApprovalPrompt(job, pendingApproval));
+
+    // Tail-diff against the DOM: find the first slot that differs, remove only the old nodes
+    // from there on, then append the new ones -- every earlier, unchanged node is never touched.
+    let firstDiff = 0;
+    while (firstDiff < prevNodes.length && firstDiff < nodes.length && prevNodes[firstDiff] === nodes[firstDiff]) {
+      firstDiff++;
+    }
+    for (let i = firstDiff; i < prevNodes.length; i++) prevNodes[i].el.remove();
+    for (let i = firstDiff; i < nodes.length; i++) msg.appendChild(nodes[i].el);
+    job.liveProgressNodes = nodes;
+
+    if (job.liveApprovalEl) {
+      job.liveApprovalEl.remove();
+      job.liveApprovalEl = null;
+    }
+    if (pendingApproval) {
+      job.liveApprovalEl = buildApprovalPrompt(job, pendingApproval);
+      msg.appendChild(job.liveApprovalEl);
+    }
     if (isNew) msg.scrollIntoView({ block: 'start' });
   }
 
