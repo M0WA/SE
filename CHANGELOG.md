@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.133 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: run-now no longer re-enables a disabled schedule; fix chat scroll-to-top on unfold by @M0WA in https://github.com/M0WA/SE/pull/499
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.132...v4.13.133
+
+
 ## v4.13.132 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
