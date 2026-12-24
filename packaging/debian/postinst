@@ -23,5 +23,21 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl start searchengine-admin.service
     systemctl start searchengine-crawl.service
 fi
+# Best-effort pre-pull of the sandboxed-code-execution images (mcp-sandbox's
+# run_python/run_go tools -- see internal/adapters/dockersandbox/sandbox.go's
+# languageConfigs for the authoritative image list; keep these two literals
+# in sync with it by hand, since this is a shell script and can't import
+# that map). Docker already lazily pulls an image on its own first use
+# (dockersandbox.ensureImage), but that first real run is a live user's own
+# chat turn -- warming the cache right after install instead means that
+# turn never pays a cold pull (seconds to minutes depending on the host's
+# link) inline. Backgrounded and fully best-effort: only runs if docker is
+# already usable by this script (root, package install time), and never
+# fails or blocks the install if docker isn't present/reachable yet --
+# mcp-sandbox is an opt-in feature (see installation.md's mcp-sandbox
+# docker-group note), so most installs have no docker at all at this point.
+if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    (docker pull python:3-slim >/dev/null 2>&1; docker pull golang:1-alpine >/dev/null 2>&1) &
+fi
 echo "searchengine installed. Services: searchengine-search, searchengine-admin, searchengine-crawl"
 exit 0
