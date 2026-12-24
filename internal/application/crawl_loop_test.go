@@ -1203,6 +1203,47 @@ func TestCrawlLoop_BlockedDomainsTakesPrecedenceOverAllowedDomains(t *testing.T)
 	}
 }
 
+// TestCrawlLoop_BlockingASubdomainDoesNotBlockItsApexOrSiblings proves
+// BlockedDomains/AllowedDomains match a configured subdomain exactly (plus
+// its own subdomains), never the apex domain it belongs to or an
+// unrelated sibling subdomain -- a real reported bug: blocking only
+// "dl.example.com" used to collapse (via registrable-domain matching) to
+// blocking all of "example.com", silently also rejecting an allowlisted
+// "example.com" link.
+func TestCrawlLoop_BlockingASubdomainDoesNotBlockItsApexOrSiblings(t *testing.T) {
+	fetcher := &scopedFetcher{pages: map[string]string{
+		"http://a.example/start":     "<html>start</html>",
+		"http://example.com/a":       "<html>a</html>",
+		"http://dl.example.com/file": "<html>file</html>",
+		"http://cdn.example.com/x":   "<html>x</html>",
+	}}
+	parse := func(html, pageURL string) (string, string, []string, string) {
+		if pageURL == "http://a.example/start" {
+			return "T", "genuegend inhalt text fuer diese seite bitte danke",
+				[]string{"http://example.com/a", "http://dl.example.com/file", "http://cdn.example.com/x"}, ""
+		}
+		return "T2", "genuegend inhalt text fuer diese andere seite bitte danke", nil, ""
+	}
+	save := func(ctx context.Context, doc domain.Document) error { return nil }
+
+	opts := ports.CrawlOptions{
+		SeedURLs: []string{"http://a.example/start"}, MaxPages: 10,
+		AllowedDomains: []string{"example.com"}, BlockedDomains: []string{"dl.example.com"},
+	}
+	count, err := crawlLoop(context.Background(), fetcher, nil, parse, nil, opts, nil, nil, nil, save, nil, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if count != 3 {
+		t.Fatalf("expected the seed plus example.com and its unrelated subdomain cdn.example.com crawled, got count=%d, urls=%v", count, fetcher.urls)
+	}
+	for _, u := range fetcher.urls {
+		if u == "http://dl.example.com/file" {
+			t.Error("expected the explicitly blocked subdomain rejected")
+		}
+	}
+}
+
 // TestCrawlLoop_FollowIndexedDomainsAllowsAlreadyIndexedHostOutsideScope
 // proves opts.FollowIndexedDomains (backed by a non-nil isDomainIndexed)
 // widens scope to any out-of-scope link whose host is already indexed,

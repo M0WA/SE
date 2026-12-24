@@ -365,19 +365,27 @@ func domainName(host string) string {
 }
 
 // domainListMatcher checks a host against a per-crawl allow/block list --
-// registrable-domain-based, so "example.com" also matches its subdomains.
+// exact-host-or-subdomain-based: "example.com" also matches its subdomains
+// ("www.example.com"), but a listed subdomain ("dl.example.com") matches
+// only itself and its own subdomains, never the apex domain or an
+// unrelated sibling subdomain. Deliberately NOT registrable-domain-based
+// (an earlier version collapsed every entry to its eTLD+1 via
+// publicsuffix.EffectiveTLDPlusOne, so blocking only "dl.example.com"
+// silently blocked all of "example.com" too, including every other
+// subdomain -- a real, reported bug: a user who meant to exclude just a
+// site's download subdomain from BlockedDomains ended up blocking the
+// whole allowlisted site).
 type domainListMatcher struct {
-	domains map[string]bool
+	domains []string
 }
 
 func newDomainListMatcher(raw []string) domainListMatcher {
-	m := domainListMatcher{domains: make(map[string]bool, len(raw))}
+	m := domainListMatcher{}
 	for _, d := range raw {
 		d = strings.ToLower(strings.TrimSpace(d))
-		if d == "" {
-			continue
+		if d != "" {
+			m.domains = append(m.domains, d)
 		}
-		m.domains[registrableDomain(d)] = true
 	}
 	return m
 }
@@ -386,7 +394,13 @@ func (m domainListMatcher) matches(host string) bool {
 	if len(m.domains) == 0 || host == "" {
 		return false
 	}
-	return m.domains[registrableDomain(strings.ToLower(host))]
+	host = strings.ToLower(host)
+	for _, d := range m.domains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
 }
 
 // sitemapURL builds the /sitemap.xml URL at a seed's origin, discarding any
