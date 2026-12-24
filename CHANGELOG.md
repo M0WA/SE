@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.134 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: a Kind=relay MCP server was unreachable/always-401 on the real deployment by @M0WA in https://github.com/M0WA/SE/pull/503
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.133...v4.13.134
+
+
 ## v4.13.133 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
