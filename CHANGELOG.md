@@ -1,5 +1,21 @@
 # Changelog
 
+## v4.13.128 - 2026-12-24
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Release Process
+* Release v4.13.127 by @github-actions[bot] in https://github.com/M0WA/SE/pull/486
+### Other Changes
+* ci: fix dropped line-continuation in release.yml's gh release create by @M0WA in https://github.com/M0WA/SE/pull/485
+* fix: flaky TestHandleMCPRelay_FullRoundTrip (fixed sleep -> retry) by @M0WA in https://github.com/M0WA/SE/pull/487
+* mcp sandbox network gating and thinking default by @M0WA in https://github.com/M0WA/SE/pull/488
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.126...v4.13.128
+
+
 ## v4.13.127 - 2026-12-23
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
