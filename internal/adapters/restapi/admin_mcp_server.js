@@ -47,15 +47,8 @@
   // navigate to its edit page once the admin has copied its credentials.
   let createdRelayID = null;
 
-  // randomAPIKey mints a bearer token client-side -- same as account_mcp_server.js's own helper
-  // (see its doc comment for why there's no Math.random() fallback).
-  function randomAPIKey() {
-    if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
-      throw new TypeError('this browser has no cryptographically secure random number generator');
-    }
-    const bytes = crypto.getRandomValues(new Uint8Array(32));
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  }
+  // randomAPIKey is admin.js's shared helper (ambient global, loaded before this script -- see
+  // admin_mcp_server.html).
 
   // updateTransportVisibility shows only the fields relevant to the selected Kind/Transport --
   // matching mcpclient.connect's own switch for "direct" (Command/Arguments for stdio, Base URL/
@@ -237,11 +230,11 @@
       if (isNew) {
         const body = requestBody();
         const created = await postJSON('/admin/api/mcp-servers', body);
-        if (created.kind === 'relay') {
-          showRelayCreatedPanel(created, body.api_key);
+        if (created.kind !== 'relay') {
+          window.location.href = '/admin/mcp-servers/' + encodeURIComponent(created.id);
           return;
         }
-        window.location.href = '/admin/mcp-servers/' + encodeURIComponent(created.id);
+        showRelayCreatedPanel(created, body.api_key);
         return;
       }
       await patchJSON('/admin/api/mcp-servers/' + encodeURIComponent(id), requestBody());
