@@ -38,7 +38,7 @@ var ErrCrawlInterruptedByRestart = errors.New("crawl-server restarted before thi
 // restart mid-run left in_progress stuck true forever even once the resumed
 // job went on to finish normally, permanently blocking that schedule's next
 // run/"Run now" with ports.ErrScheduledCrawlInProgress -- confirmed in
-// production against balbums.st's schedule.
+// production against example.com's schedule.
 func RecoverInterruptedCrawls(
 	ctx context.Context,
 	jobs ports.CrawlJobStore,

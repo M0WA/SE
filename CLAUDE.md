@@ -591,3 +591,14 @@ still land the change through the normal flow above once verified.
   globals via `<script src="/admin.js">`, same as `buildTable`/`getJSON`. An
   icon-only button carries its real action name via `title` (hover tooltip)
   and `aria-label` (screen reader), never only the glyph.
+- **Never name a real site, user's own URL, or other live user config in a
+  comment, commit message, test, or doc** — a debugging note like "confirmed
+  in production against `<a real site a user actually crawled>`" leaks that
+  user's own configuration into the public repo forever (git history keeps
+  it even if later edited out). Use a reserved placeholder domain instead
+  (`example.com`/`example.net`/`example.org`, RFC 2606) for every seed URL,
+  sample config, or "here's the real bug this fixed" anecdote — the
+  reasoning/evidence is still worth keeping, just never the literal
+  identifying value. If a real one has already leaked in, replace it the
+  same way (plus check git log/blame for other copies) rather than leaving
+  it as "already out there anyway."

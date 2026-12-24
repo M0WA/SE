@@ -3342,7 +3342,7 @@ func (r *Repository) SetScheduledCrawlEnabled(ctx context.Context, id string, en
 // process. Blindly clearing in_progress for it let the very next scheduler
 // tick trigger a SECOND, duplicate crawl of the same site while the
 // resumed one was still running (confirmed in production against
-// cnn.com). job_id NOT IN (a still-active crawl_jobs row) correctly
+// example.com). job_id NOT IN (a still-active crawl_jobs row) correctly
 // distinguishes "this schedule's job is genuinely gone" (job_id is ” from
 // before this column existed, the job was deleted, or it reached a
 // terminal status) from "this schedule's job was just resumed and is

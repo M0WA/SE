@@ -374,7 +374,7 @@ func TestResetStaleInProgress_LeavesFlagAloneWhenJobStillActive(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
 
-	job, err := repo.Create(ctx, domain.CrawlJobRequest{SeedURLs: []string{"https://cnn.com"}, MaxPages: 20000})
+	job, err := repo.Create(ctx, domain.CrawlJobRequest{SeedURLs: []string{"https://example.com"}, MaxPages: 20000})
 	if err != nil {
 		t.Fatalf("unexpected error creating crawl job: %v", err)
 	}

@@ -125,7 +125,7 @@ func (h *Handler) requireCrawlInternalToken(next http.HandlerFunc) http.HandlerF
 // Refuses with domain.ErrCrawlAlreadyActiveForSeed if a Queued/Running job
 // already covers one of opts.SeedURLs -- defense-in-depth independent of
 // scheduled_crawls' in_progress bookkeeping, which a scheduler race
-// already got out of sync with in production once (against cnn.com; see
+// already got out of sync with in production once (against example.com; see
 // sqlrepo.Repository.ResetStaleInProgress). The caller logs and skips on
 // this failure, retrying next tick.
 func (h *Handler) TriggerScheduledCrawl(ctx context.Context, opts ports.CrawlOptions, onDone func()) (string, error) {
