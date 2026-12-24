@@ -63,7 +63,15 @@ func (h *Handler) relayAuthedServer(w http.ResponseWriter, r *http.Request, serv
 		http.Error(w, "mcp relay server not found", http.StatusNotFound)
 		return domain.MCPServer{}, false
 	}
-	if srv.APIKey == "" || !requestHasSecretHeader(r, "Authorization", "Bearer "+srv.APIKey) {
+	// srv.APIKey is the sealed (settingscrypto-encrypted) value as stored --
+	// decrypt before comparing it against the bearer token the host-agent
+	// actually sends in plaintext, same as every other stored API key this
+	// package checks against a live caller (e.g. resolveCandidateAPIKey). A
+	// real bug this fixes: with encryption configured, this comparison
+	// always failed (comparing ciphertext to plaintext), so even a
+	// correctly-configured host-agent got 401 on every single request.
+	plainKey := h.decryptAPIKey(srv.APIKey)
+	if plainKey == "" || !requestHasSecretHeader(r, "Authorization", "Bearer "+plainKey) {
 		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
 		return domain.MCPServer{}, false
 	}

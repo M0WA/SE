@@ -15,6 +15,7 @@ import (
 	gosdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"searchengine/internal/adapters/mcpclient"
+	"searchengine/internal/adapters/settingscrypto"
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
@@ -152,6 +153,39 @@ func TestRelayAuthedServer_Success(t *testing.T) {
 	srv, ok := h.relayAuthedServer(rec, req, "srv1")
 	if !ok || srv.ID != "srv1" {
 		t.Errorf("expected success, got ok=%v srv=%+v", ok, srv)
+	}
+}
+
+// TestRelayAuthedServer_DecryptsSealedAPIKeyBeforeComparing is a real
+// reported bug: with SETTINGS_ENCRYPTION_KEY configured, a relay row's
+// stored APIKey is settingscrypto-sealed ciphertext, but
+// relayAuthedServer used to compare it directly against the host-agent's
+// plaintext bearer token -- a mismatch on every single request, so a
+// correctly-configured local-mcp-agent got 401 unconditionally once
+// encryption was turned on. The server's own APIKey must be decrypted
+// first, same as every other stored API key this package checks against a
+// live caller.
+func TestRelayAuthedServer_DecryptsSealedAPIKeyBeforeComparing(t *testing.T) {
+	key, err := settingscrypto.ParseKey("00000000000000000000000000000000000000000000000000000000000000ab")
+	if err != nil {
+		t.Fatalf("parsing test key: %v", err)
+	}
+	sealed, err := settingscrypto.Encrypt(key, "sk-relay-secret")
+	if err != nil {
+		t.Fatalf("sealing test key: %v", err)
+	}
+	srv := relayTestServer
+	srv.APIKey = sealed
+	h := New(Config{
+		UserMCPServers:        fixedUserMCPServerStore{byID: map[string]domain.MCPServer{"srv1": srv}},
+		SettingsEncryptionKey: key,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/mcp-relay/srv1/next-job", nil)
+	req.Header.Set("Authorization", "Bearer sk-relay-secret")
+	got, ok := h.relayAuthedServer(rec, req, "srv1")
+	if !ok || got.ID != "srv1" {
+		t.Errorf("expected success against the sealed key's plaintext, got ok=%v srv=%+v (status %d)", ok, got, rec.Code)
 	}
 }
 

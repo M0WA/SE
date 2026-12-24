@@ -450,8 +450,11 @@ type Config struct {
 	// DocumentJobs is set on admin-server only, backing the Document-upload
 	// feature's job CRUD API -- same *sqlrepo.Repository as ChatEndpoints.
 	DocumentJobs ports.DocumentJobStore
-	// MCPServers is set on admin-server only, backing the MCP server CRUD
-	// API -- same *sqlrepo.Repository as ChatEndpoints/EmbeddingEndpoints.
+	// MCPServers backs the MCP server CRUD API on admin-server (same
+	// *sqlrepo.Repository as ChatEndpoints/EmbeddingEndpoints) -- also set
+	// on search-server (RoutesSearch mounts no CRUD route for it there) so
+	// /mcp-relay/{id} can resolve an admin-configured Kind=relay row, not
+	// just a self-service one; see relayAuthedServer/findRelayServer.
 	MCPServers ports.MCPServerStore
 	// MCPTools is set on admin-server only, backing the "list tools"
 	// connectivity test -- same mcpclient.Provider ChatService uses for
