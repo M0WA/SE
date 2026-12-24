@@ -2453,11 +2453,11 @@
       const attached = new Set(tabs.filter((t) => t.job?.id).map((t) => t.job.id));
       for (const j of serverJobs || []) {
         const poll = attachServerRunningJob(j, attached);
-        if (poll) polls.push(poll);
+        if (poll !== undefined) polls.push(poll);
       }
       for (const [id, entry] of Object.entries(readStoredChatJobs())) {
         const poll = attachStoredChatJob(id, entry, attached, serverJobs);
-        if (poll) polls.push(poll);
+        if (poll !== undefined) polls.push(poll);
       }
     } finally {
       resumingChatJobs = false;
