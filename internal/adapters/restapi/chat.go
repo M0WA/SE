@@ -41,6 +41,12 @@ import (
 const (
 	maxChatMessages             = 50
 	maxChatMessageContentLength = 32000
+	// cacheControlHeader/cacheControlNoStore: every chat endpoint here that
+	// returns live, per-request state (options, job status, pending
+	// approval) sets Cache-Control: no-store so a browser/proxy never
+	// serves a stale copy of it.
+	cacheControlHeader  = "Cache-Control"
+	cacheControlNoStore = "no-store"
 )
 
 type chatRequest struct {
@@ -393,6 +399,40 @@ func writeChatAdmissionError(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusTooManyRequests)
 }
 
+// startChatJob does everything a newly-created job needs before the handler
+// returns: resolves everything that needs r.Context() (file/agent access
+// tokens, the pinned chat's history save) and launches the turn itself on
+// its own detached context (runChatJob) -- extracted out of handleChat to
+// keep that function's own cognitive complexity down.
+//
+// Everything that needs r.Context() is resolved HERE, before the handler
+// returns and the request context is cancelled: the turn itself runs
+// detached (runChatJob).
+func (h *Handler) startChatJob(r *http.Request, job *chatJob, req chatRequest, userID, chatID string) {
+	req.ChatID = chatID
+	opts := application.ChatOptions{
+		WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
+		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
+		UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, chatID),
+		AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
+		Thinking:         req.Thinking, Sampling: req.Sampling,
+	}
+	// Persistence precedence (see runChatJob): at job start the server
+	// stores the request's history -- the same full replace the page's
+	// own PATCH does, but with the stored messages' thinking/tool-result
+	// extras carried over, since the request has none -- so a dropped
+	// connection or reload loses nothing.
+	persist := false
+	if chatID != "" && h.chats != nil {
+		if err := h.saveChatHistoryAtJobStart(r.Context(), userID, chatID, req.Messages); err != nil {
+			log.Printf("chat job %s: saving pinned chat %s history: %v", job.id, chatID, err)
+		} else {
+			persist = true
+		}
+	}
+	go h.runChatJob(job, req.Messages, opts, userID, chatID, persist)
+}
+
 // handleChat starts one chat turn against the admin-configured chat endpoint
 // (h.chat) as a background job and answers 202 {job_id} at once -- the turn
 // itself runs on a detached context, see runChatJob; the page polls GET
@@ -457,38 +497,14 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isNew {
-		// Everything that needs r.Context() is resolved HERE, before the
-		// handler returns and the request context is cancelled: the turn
-		// itself runs detached (runChatJob).
-		req.ChatID = chatID
-		opts := application.ChatOptions{
-			WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
-			UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
-			UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, chatID),
-			AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
-			Thinking:         req.Thinking, Sampling: req.Sampling,
-		}
-		// Persistence precedence (see runChatJob): at job start the server
-		// stores the request's history -- the same full replace the page's
-		// own PATCH does, but with the stored messages' thinking/tool-result
-		// extras carried over, since the request has none -- so a dropped
-		// connection or reload loses nothing.
-		persist := false
-		if chatID != "" && h.chats != nil {
-			if err := h.saveChatHistoryAtJobStart(r.Context(), userID, chatID, req.Messages); err != nil {
-				log.Printf("chat job %s: saving pinned chat %s history: %v", job.id, chatID, err)
-			} else {
-				persist = true
-			}
-		}
-		go h.runChatJob(job, req.Messages, opts, userID, chatID, persist)
+		h.startChatJob(r, job, req, userID, chatID)
 	}
 	body := map[string]any{"job_id": job.id, "status": chatJobRunning}
 	if job.chatID != "" {
 		body["chat_id"] = job.chatID
 	}
 	w.Header().Set("Location", "/chat/jobs/"+job.id)
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheControlNoStore)
 	writeJSON(w, http.StatusAccepted, body)
 }
 
@@ -740,7 +756,7 @@ type pendingApprovalResponse struct {
 // writeNoStoreJSON is writeJSON with Cache-Control: no-store, for job and
 // option bodies that must never be served from a cache.
 func writeNoStoreJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(cacheControlHeader, cacheControlNoStore)
 	writeJSON(w, status, v)
 }
 
@@ -798,7 +814,7 @@ func (h *Handler) handleChatJobGet(w http.ResponseWriter, r *http.Request) {
 	}
 	v, found := h.chatJobs.get(owner, r.PathValue("id"))
 	if !found {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheControlNoStore)
 		http.Error(w, chatJobNotFound, http.StatusNotFound)
 		return
 	}
@@ -815,7 +831,7 @@ func (h *Handler) handleChatJobDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	v, found := h.chatJobs.requestCancel(owner, r.PathValue("id"))
 	if !found {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheControlNoStore)
 		http.Error(w, chatJobNotFound, http.StatusNotFound)
 		return
 	}
@@ -855,12 +871,12 @@ func (h *Handler) handleChatJobApprove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	resolved, found := h.chatJobs.resolvePendingApproval(owner, id, req.Approved)
 	if !found {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheControlNoStore)
 		http.Error(w, chatJobNotFound, http.StatusNotFound)
 		return
 	}
 	if !resolved {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheControlNoStore)
 		http.Error(w, msgNoPendingApproval, http.StatusConflict)
 		return
 	}
@@ -968,7 +984,7 @@ func (h *Handler) handleChatOptions(w http.ResponseWriter, r *http.Request) {
 	s.Ranges.TopK = chatOptionsRange{Min: fptrOf(domain.ChatTopKMin)}
 	s.Ranges.MaxTokens = chatOptionsRange{Min: fptrOf(domain.ChatMaxTokensMin)}
 	if r.Method == http.MethodHead {
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(cacheControlHeader, cacheControlNoStore)
 		return
 	}
 	writeNoStoreJSON(w, http.StatusOK, out)

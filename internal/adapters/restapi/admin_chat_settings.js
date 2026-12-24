@@ -177,7 +177,7 @@
   // currentDefaultSettings is the Default entry's values to save: the open Default detail form's
   // draft if there is one, else the loaded state (so they are sent even when never opened).
   function currentDefaultSettings() {
-    if (openDetail && openDetail.key === '') return readSettings(openDetail.inputs);
+    if (openDetail?.key === '') return readSettings(openDetail.inputs);
     return defaultSettings;
   }
 
@@ -325,7 +325,7 @@
     const prev = activeStatus;
     try {
       const st = await getJSON('/admin/api/chat-active-model');
-      const finished = prev && prev.in_progress && !st.in_progress && !st.last_error;
+      const finished = prev?.in_progress && !st.in_progress && !st.last_error;
       handleActiveModelStatus(st, finished ? 'Active model switched. ' : '');
     } catch (err) {
       activeModelPollTimer = pollWhileInProgress(false, activeModelPollTimer, null);
@@ -418,7 +418,7 @@
     chatModelsStatusEl.textContent = '';
     if (errEl) errEl.textContent = '';
     try {
-      await patchJSON('/admin/api/chat-models/' + encodeURIComponent(m.id), chatModelBody(Object.assign({}, m, overrides)));
+      await patchJSON('/admin/api/chat-models/' + encodeURIComponent(m.id), chatModelBody({ ...m, ...overrides }));
       await loadChatModels();
     } catch (err) {
       if (errEl) {
@@ -769,12 +769,13 @@
     setButtonLoading(addChatModelBtn, true, 'Adding…');
     chatModelAddStatusEl.textContent = '';
     try {
-      await postJSON('/admin/api/chat-models', Object.assign({
+      await postJSON('/admin/api/chat-models', {
         name: chatModelNewNameEl.value,
         model: chatModelNewModelEl.value,
         enabled: true,
         position: Number.parseInt(chatModelNewPositionEl.value, 10) || 0,
-      }, readSettings(addInputs)));
+        ...readSettings(addInputs),
+      });
       chatModelNewNameEl.value = '';
       chatModelNewModelEl.value = '';
       chatModelNewPositionEl.value = '0';

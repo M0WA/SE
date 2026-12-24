@@ -909,7 +909,7 @@ func TestComplete_ReasoningCappedAtRuneBoundary(t *testing.T) {
 		t.Errorf("len = %d, want about %d", len(msg.Reasoning), domain.MaxReasoningBytes)
 	}
 	short := strings.Repeat("x", domain.MaxReasoningBytes)
-	if got := completeReasoning(t, map[string]interface{}{"content": "a", "reasoning": short}).Reasoning; got != short {
+	if completeReasoning(t, map[string]interface{}{"content": "a", "reasoning": short}).Reasoning != short {
 		t.Error("reasoning at exactly the cap must pass through untouched")
 	}
 }

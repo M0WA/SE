@@ -165,22 +165,52 @@ func (h *Handler) agentAccessTokenFor(ctx context.Context, userID string, req ch
 // case-insensitive name match. "" resolves to "" (use the token's agent).
 // Returns errAgentUnknown (wrapped, with the available names) for
 // anything unresolvable, and a plain error for a store failure.
+// listEnabledAgents lists only the enabled rows, nil-safe when h.agents is
+// nil -- extracted out of resolveAgentArg.
+func (h *Handler) listEnabledAgents(ctx context.Context) ([]domain.Agent, error) {
+	if h.agents == nil {
+		return nil, nil
+	}
+	all, err := h.agents.ListAgents(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing agents: %w", err)
+	}
+	var enabled []domain.Agent
+	for _, a := range all {
+		if a.Enabled {
+			enabled = append(enabled, a)
+		}
+	}
+	return enabled, nil
+}
+
+// agentUnknownError builds errAgentUnknown's wrapped message, naming every
+// enabled agent (sorted) as what's available -- extracted out of
+// resolveAgentArg.
+func agentUnknownError(arg string, enabled []domain.Agent, ambiguous bool) error {
+	names := make([]string, 0, len(enabled))
+	for _, a := range enabled {
+		names = append(names, a.Name)
+	}
+	sort.Strings(names)
+	avail := "none"
+	if len(names) > 0 {
+		avail = strings.Join(names, ", ")
+	}
+	if ambiguous {
+		return fmt.Errorf("%w %q: name is ambiguous; available: %s", errAgentUnknown, arg, avail)
+	}
+	return fmt.Errorf("%w %q; available: %s", errAgentUnknown, arg, avail)
+}
+
 func (h *Handler) resolveAgentArg(ctx context.Context, arg string) (string, error) {
 	arg = strings.TrimSpace(arg)
 	if arg == "" {
 		return "", nil
 	}
-	var enabled []domain.Agent
-	if h.agents != nil {
-		all, err := h.agents.ListAgents(ctx)
-		if err != nil {
-			return "", fmt.Errorf("listing agents: %w", err)
-		}
-		for _, a := range all {
-			if a.Enabled {
-				enabled = append(enabled, a)
-			}
-		}
+	enabled, err := h.listEnabledAgents(ctx)
+	if err != nil {
+		return "", err
 	}
 	for _, a := range enabled {
 		if a.ID == arg {
@@ -196,19 +226,7 @@ func (h *Handler) resolveAgentArg(ctx context.Context, arg string) (string, erro
 	if len(byName) == 1 {
 		return byName[0], nil
 	}
-	names := make([]string, 0, len(enabled))
-	for _, a := range enabled {
-		names = append(names, a.Name)
-	}
-	sort.Strings(names)
-	avail := "none"
-	if len(names) > 0 {
-		avail = strings.Join(names, ", ")
-	}
-	if len(byName) > 1 {
-		return "", fmt.Errorf("%w %q: name is ambiguous; available: %s", errAgentUnknown, arg, avail)
-	}
-	return "", fmt.Errorf("%w %q; available: %s", errAgentUnknown, arg, avail)
+	return "", agentUnknownError(arg, enabled, len(byName) > 1)
 }
 
 type agentRunRequest struct {

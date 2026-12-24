@@ -464,7 +464,7 @@ func TestChatJobs_RequestIDDeduplicates(t *testing.T) {
 		t.Errorf("same request_id must return the same job: %s vs %s", id1, id2)
 	}
 	// Same key from another user is a different job.
-	if id3 := f.start(t, f.bob, body); id3 == id1 {
+	if f.start(t, f.bob, body) == id1 {
 		t.Error("request_id must be scoped to the owner")
 	}
 	close(comp.release)
