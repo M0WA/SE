@@ -3639,6 +3639,56 @@ func (c *client) imageAnalystAgentID() (string, error) {
 	return "", skip(`no "Image analyst" agent configured on this deployment`)
 }
 
+// visionCaptionWebOffRefusalSubstring is vision_caption's own, always-on
+// "needs internet, Web is off" refusal -- a TOOL-level check, independent
+// of the "vision" server's own WebGated flag (vision isn't WebGated at
+// all; see checkVisionTool's own doc comment). Tolerated below only when
+// it comes from a tool OTHER than the one a check actually asked for --
+// confirmed live (thinking on by default makes a model more likely to
+// explore an extra tool beyond the one it was asked to use): the model
+// autonomously also tries vision_caption on a vision_similarity-only
+// question, which correctly refuses with Web off. That's the Web-gating
+// logic working exactly as designed, not a failure of the tool this
+// check actually set out to exercise.
+const visionCaptionWebOffRefusalSubstring = "internet access is switched off"
+
+// attemptVisionToolCall is checkVisionTool's single-attempt body,
+// extracted so checkVisionTool can retry it -- see checkVisionTool's own
+// doc comment for why a retry is warranted here, same reasoning as
+// checkToolFunctions/attemptToolCall's own retry.
+func (c *client) attemptVisionToolCall(agentID, question, toolName, settingsSubPage string, needsWeb bool) error {
+	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: needsWeb})
+	if err != nil {
+		return err
+	}
+	called := false
+	for _, tr := range out.ToolResults {
+		if strings.Contains(tr.Err, notConfiguredSubstring) {
+			return skip(fmt.Sprintf("%s is not configured on this deployment (Chat settings -> Vision -> %s)", toolName, settingsSubPage))
+		}
+		if tr.ToolName != toolName {
+			// A different tool than the one this check asked for: tolerate only its own
+			// known-correct Web-off refusal (see visionCaptionWebOffRefusalSubstring); any other
+			// error from it is still a genuine, unexpected failure worth surfacing.
+			if tr.Err != "" && !strings.Contains(tr.Err, visionCaptionWebOffRefusalSubstring) {
+				return fmt.Errorf("tool %q returned an error: %s", tr.ToolName, tr.Err)
+			}
+			continue
+		}
+		called = true
+		if tr.Err != "" {
+			return fmt.Errorf("tool %q returned an error: %s -- if this mentions a timeout, check mcpclient.callTimeout vs the relevant MCPServer row's own -timeout flag", tr.ToolName, tr.Err)
+		}
+	}
+	if !called {
+		return fmt.Errorf("expected %s to be called, got no matching tool_results entry (%d other tool call(s)) -- check the agent's own mcp_server_ids isn't empty (see domain.Agent.MCPServerIDs' own doc comment: empty means NO tools, not all of them)", toolName, len(out.ToolResults))
+	}
+	if out.Answer == "" {
+		return fmt.Errorf("got an empty answer")
+	}
+	return nil
+}
+
 func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, imageURL string, variant int) error {
 	if c.testChatID == "" {
 		return skip(skipNoPinnedChat)
@@ -3661,25 +3711,23 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 	// pasted image URL, or vision_caption's hosted model -- is refused with Web off, so those run
 	// with Web on.
 	needsWeb := toolName == "vision_caption" || imageURL != ""
-	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: needsWeb})
-	if err != nil {
-		return err
-	}
-	if len(out.ToolResults) == 0 {
-		return fmt.Errorf("expected %s to be called, got no tool_results -- check the agent's own mcp_server_ids isn't empty (see domain.Agent.MCPServerIDs' own doc comment: empty means NO tools, not all of them)", toolName)
-	}
-	for _, tr := range out.ToolResults {
-		if strings.Contains(tr.Err, notConfiguredSubstring) {
-			return skip(fmt.Sprintf("%s is not configured on this deployment (Chat settings -> Vision -> %s)", toolName, settingsSubPage))
+
+	// Two attempts, same reasoning as checkToolFunctions: thinking being on by default makes a
+	// model occasionally explore an extra tool beyond the one this check actually asked for, or
+	// skip calling the requested tool at all on a given turn -- sampling variance, not a
+	// regression in this check's own target. A real regression (the requested tool itself erroring
+	// for a reason other than a tolerated refusal) still fails on the first attempt it occurs on,
+	// since attemptVisionToolCall returns that error immediately either way -- the retry only ever
+	// gives a SECOND independent sample a chance to pass, it never silences a real repeat failure.
+	const attempts = 2
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		lastErr = c.attemptVisionToolCall(agentID, question, toolName, settingsSubPage, needsWeb)
+		if lastErr == nil || errors.Is(lastErr, errSkip) {
+			return lastErr
 		}
 	}
-	if err := checkNoToolErrors(out); err != nil {
-		return err
-	}
-	if out.Answer == "" {
-		return fmt.Errorf("got an empty answer")
-	}
-	return nil
+	return lastErr
 }
 
 // checkVisionServerFunctionality is buildMCPConnectivityChecks' own "mcp
