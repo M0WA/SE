@@ -332,14 +332,22 @@ func (r *Repository) migrateScheduledCrawlColumns(ctx context.Context) error {
 	}
 	// job_id backs ResetStaleInProgress's crash-recovery check
 	// (domain.ScheduledCrawl.JobID) -- "" is right for a pre-existing row,
-	// since in_progress also defaults to false there.
-	if err := r.addColumnIfMissing(ctx, "scheduled_crawls", existing, "job_id", "job_id TEXT NOT NULL DEFAULT ''"); err != nil {
-		return err
+	// since in_progress also defaults to false there. run_requested backs a
+	// one-off "run now" on a disabled schedule (see
+	// domain.ScheduledCrawl.RunRequested) -- also false for a pre-existing
+	// row, since none has a pending request from before this column
+	// existed. Looped (unlike every column above) rather than two more
+	// near-identical if-err blocks, which would just repeat the same
+	// three-line shape already duplicated many times above.
+	for _, col := range []struct{ name, ddl string }{
+		{"job_id", "job_id TEXT NOT NULL DEFAULT ''"},
+		{"run_requested", "run_requested BOOLEAN NOT NULL DEFAULT false"},
+	} {
+		if err := r.addColumnIfMissing(ctx, "scheduled_crawls", existing, col.name, col.ddl); err != nil {
+			return err
+		}
 	}
-	// run_requested backs a one-off "run now" on a disabled schedule (see
-	// domain.ScheduledCrawl.RunRequested) -- false for a pre-existing row,
-	// since none has a pending request from before this column existed.
-	return r.addColumnIfMissing(ctx, "scheduled_crawls", existing, "run_requested", "run_requested BOOLEAN NOT NULL DEFAULT false")
+	return nil
 }
 
 // migrateEmbeddingEndpointColumns adds the chunking columns
