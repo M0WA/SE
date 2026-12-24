@@ -4716,6 +4716,30 @@ test('renderLiveTurnProgress keeps a nested raw-output fold open across a rebuil
   assert.equal(kids[1].open, false);
 });
 
+test('renderLiveTurnProgress keeps a thinking block scrolled where the user left it across a rebuild', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: {
+    thinking: [{ round: 1, text: 'a long chain of thought' }],
+    tool_results: [],
+  } });
+  renderLiveTurnProgress(activeTab(), job);
+
+  // The user scrolls partway down the thinking block's own scrollable <pre> (see .chat-thinking
+  // pre's overflow-y:auto in style.css).
+  const pre = job.liveEl.children[0].querySelector('pre');
+  pre.scrollTop = 150;
+
+  // A new thinking round arrives -- a full rebuild must not bounce the user back to the top.
+  job.partial = { thinking: [
+    { round: 1, text: 'a long chain of thought' },
+    { round: 2, text: 'more thought' },
+  ], tool_results: [] };
+  renderLiveTurnProgress(activeTab(), job);
+
+  const restoredPre = job.liveEl.children[0].querySelector('pre');
+  assert.equal(restoredPre.scrollTop, 150, 'scroll position must survive the rebuild');
+});
+
 // --- pollChatJobOnce: the running branch now also surfaces live progress ------------------------
 
 test('pollChatJobOnce populates job.partial and renders live progress while still running', async () => {

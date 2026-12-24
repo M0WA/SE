@@ -37,8 +37,12 @@ func newFakeScheduledCrawlStore(schedules ...domain.ScheduledCrawl) *fakeSchedul
 func (f *fakeScheduledCrawlStore) CreateScheduledCrawl(context.Context, domain.ScheduledCrawl) error {
 	return errors.New("not implemented")
 }
-func (f *fakeScheduledCrawlStore) GetScheduledCrawl(context.Context, string) (domain.ScheduledCrawl, error) {
-	return domain.ScheduledCrawl{}, errors.New("not implemented")
+func (f *fakeScheduledCrawlStore) GetScheduledCrawl(_ context.Context, id string) (domain.ScheduledCrawl, error) {
+	s, ok := f.schedules[id]
+	if !ok {
+		return domain.ScheduledCrawl{}, ports.ErrScheduledCrawlNotFound
+	}
+	return s, nil
 }
 func (f *fakeScheduledCrawlStore) ListScheduledCrawls(context.Context) ([]domain.ScheduledCrawl, error) {
 	return nil, errors.New("not implemented")
@@ -188,6 +192,43 @@ func TestTriggerDueCrawls_OnDoneCorrectsNextRunAtToFinishPlusInterval(t *testing
 	corrected := store.schedules["sched-1"].NextRunAt
 	if !corrected.After(provisional) {
 		t.Errorf("expected onDone to push next_run_at later than the provisional value (%v), got %v", provisional, corrected)
+	}
+}
+
+// TestTriggerDueCrawls_OnDoneRespectsADisableThatHappenedMidRun is the
+// regression test for a real bug: a user disabling a recurring schedule
+// while its triggered job is still running (or canceling that job) must
+// not have the completion/cancellation callback silently flip it back to
+// enabled. onDone must re-read the current Enabled flag rather than
+// trusting the one captured at trigger time.
+func TestTriggerDueCrawls_OnDoneRespectsADisableThatHappenedMidRun(t *testing.T) {
+	now := time.Now().UTC()
+	s := domain.ScheduledCrawl{ID: "sched-1", SeedURLs: []string{"http://a"}, IntervalMinutes: 30, Recurring: true, Enabled: true, NextRunAt: now.Add(-time.Minute)}
+	store := newFakeScheduledCrawlStore(s)
+
+	var onDone func()
+	trigger := func(_ context.Context, _ ports.CrawlOptions, done func()) (string, error) {
+		onDone = done
+		return "job-1", nil
+	}
+	if _, err := application.TriggerDueCrawls(context.Background(), store, trigger, now); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// The user disables it while the job is still running (or cancels that
+	// job) -- simulated here as a direct store write, same as what the
+	// admin PATCH/toggle handler does.
+	disabled := store.schedules["sched-1"]
+	disabled.Enabled = false
+	store.schedules["sched-1"] = disabled
+
+	if onDone == nil {
+		t.Fatal("expected trigger to receive an onDone callback")
+	}
+	onDone()
+
+	if store.schedules["sched-1"].Enabled {
+		t.Error("expected onDone to leave the schedule disabled, not re-enable it")
 	}
 }
 

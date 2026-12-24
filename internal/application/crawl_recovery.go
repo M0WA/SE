@@ -114,7 +114,11 @@ func clearScheduleInProgressForJob(schedules ports.ScheduledCrawlStore, jobID st
 	}
 	finishedAt := time.Now()
 	interval := time.Duration(s.IntervalMinutes) * time.Minute
-	stillEnabled := s.Recurring && (s.MaxRuns <= 0 || s.RunCount < s.MaxRuns)
+	// Re-check Enabled against this fresh read (s was looked up moments ago by
+	// ScheduledCrawlByJobID) rather than assuming it's still true -- same
+	// reasoning as scheduler.go's onDone: don't silently re-enable a schedule
+	// the user disabled while its job was mid-recovery.
+	stillEnabled := s.Enabled && s.Recurring && (s.MaxRuns <= 0 || s.RunCount < s.MaxRuns)
 	if err := schedules.MarkScheduledCrawlRun(ctx, s.ID, finishedAt, finishedAt.Add(interval), stillEnabled, false, s.RunCount, ""); err != nil {
 		log.Printf("clearing in-progress for scheduled crawl %s (recovered job %s): %v", s.ID, jobID, err)
 	}
