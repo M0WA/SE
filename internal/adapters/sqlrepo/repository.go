@@ -1090,6 +1090,100 @@ func (r *Repository) SaveDocumentOptionalVocabulary(ctx context.Context, doc dom
 	return r.saveDocument(ctx, doc, embeddings, maxVersions, titleWeight, indexVocabulary)
 }
 
+// resolveDocumentVersion decides doc's version and pagerank for this save,
+// archiving the previous row into document_versions (and pruning old
+// archives past maxVersions) when its text actually changed -- extracted
+// out of saveDocument to keep that function's own cognitive complexity
+// down.
+func (r *Repository) resolveDocumentVersion(ctx context.Context, tx *boundTx, doc domain.Document, maxVersions int) (version int, pagerank float64, err error) {
+	version = 1
+	var existingVersion int
+	var existingText string
+	var existingPageRank float64
+	selectSQL := `SELECT version, text, pagerank FROM documents WHERE id = ?`
+	switch selectErr := tx.QueryRowContext(ctx, selectSQL, doc.ID).Scan(&existingVersion, &existingText, &existingPageRank); {
+	case selectErr == sql.ErrNoRows:
+		// New document: version stays 1, nothing to archive. Gives it a
+		// neutral placeholder pagerank, not the column's bare-0 default,
+		// so it isn't ranked dead last before the next RunPageRankJob
+		// scores it (see backfillPageRank).
+		//
+		// This used to be computed exactly as 1/(N+1) via a live SELECT
+		// COUNT(*) in this same transaction -- but that's an unindexed
+		// full-table scan per insert, so N new pages did O(N^2) row-scans
+		// overall (plus a full-table read lock against concurrent crawl
+		// workers). Exactness bought nothing, since RunPageRankJob
+		// immediately supersedes it anyway. newDocumentPlaceholderPageRank
+		// is a fixed, always-positive placeholder instead -- cheap (no
+		// query) and just as neutral.
+		return version, newDocumentPlaceholderPageRank, nil
+	case selectErr != nil:
+		return 0, 0, fmt.Errorf("checking existing document: %w", selectErr)
+	case existingText == doc.Text:
+		return existingVersion, existingPageRank, nil // unchanged content: not a new version
+	}
+
+	archiveSQL := `INSERT INTO document_versions (doc_id, version, title, text, doc_length, crawled_at)
+	                     SELECT id, version, title, text, doc_length, crawled_at FROM documents WHERE id = ?`
+	if _, err := tx.ExecContext(ctx, archiveSQL, doc.ID); err != nil {
+		return 0, 0, fmt.Errorf("archiving previous version: %w", err)
+	}
+	version = existingVersion + 1
+	pagerank = existingPageRank
+
+	// keep is how many archived rows may remain for doc_id -- maxVersions
+	// counts the current row too, so maxVersions=1 keeps no archived
+	// history (keep=0, and LIMIT 0 below deletes every archived row).
+	keep := maxVersions - 1
+	if keep < 0 {
+		keep = 0
+	}
+	// The kept-versions LIMIT is nested inside a derived table (FROM
+	// subquery), not the direct operand of NOT IN, since MySQL rejects
+	// "LIMIT & IN/ALL/ANY/SOME subquery" used directly -- a derived
+	// table sidesteps that on every dialect.
+	pruneSQL := `DELETE FROM document_versions WHERE doc_id = ? AND version NOT IN (
+	                     SELECT version FROM (
+	                       SELECT version FROM document_versions WHERE doc_id = ? ORDER BY version DESC LIMIT ?
+	                     ) kept_versions
+	                   )`
+	if _, err := tx.ExecContext(ctx, pruneSQL, doc.ID, doc.ID, keep); err != nil {
+		return 0, 0, fmt.Errorf("pruning old document versions: %w", err)
+	}
+	return version, pagerank, nil
+}
+
+// saveDocumentLinks dedups doc.Links (dropping a self-link) and replaces
+// doc.ID's links rows in saveDocumentInsertBatchSize batches -- extracted
+// out of saveDocument to keep that function's own cognitive complexity
+// down.
+func (r *Repository) saveDocumentLinks(ctx context.Context, tx *boundTx, doc domain.Document) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, doc.ID); err != nil {
+		return fmt.Errorf("deleting old links: %w", err)
+	}
+	seenLinks := make(map[string]bool)
+	links := make([]string, 0, len(doc.Links))
+	for _, link := range doc.Links {
+		// A link back to the page itself (e.g. a logo/home link) isn't
+		// meaningful -- skip it so it can't inflate either count.
+		if link == doc.URL || seenLinks[link] {
+			continue
+		}
+		seenLinks[link] = true
+		links = append(links, link)
+	}
+	for start := 0; start < len(links); start += saveDocumentInsertBatchSize {
+		end := start + saveDocumentInsertBatchSize
+		if end > len(links) {
+			end = len(links)
+		}
+		if err := r.insertLinksBatch(ctx, tx, doc.ID, links[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embeddings map[string][]float32, maxVersions, titleWeight int, indexVocabulary bool) error {
 	// Warms upsertEmbeddingStmt's lazy sync.Once BEFORE opening the
 	// transaction below, not after: preparing it needs its own pool
@@ -1118,62 +1212,9 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 	}
 	defer tx.Rollback()
 
-	version := 1
-	var pagerank float64
-	var existingVersion int
-	var existingText string
-	var existingPageRank float64
-	selectSQL := `SELECT version, text, pagerank FROM documents WHERE id = ?`
-	switch selectErr := tx.QueryRowContext(ctx, selectSQL, doc.ID).Scan(&existingVersion, &existingText, &existingPageRank); {
-	case selectErr == sql.ErrNoRows:
-		// New document: version stays 1, nothing to archive. Gives it a
-		// neutral placeholder pagerank, not the column's bare-0 default,
-		// so it isn't ranked dead last before the next RunPageRankJob
-		// scores it (see backfillPageRank).
-		//
-		// This used to be computed exactly as 1/(N+1) via a live SELECT
-		// COUNT(*) in this same transaction -- but that's an unindexed
-		// full-table scan per insert, so N new pages did O(N^2) row-scans
-		// overall (plus a full-table read lock against concurrent crawl
-		// workers). Exactness bought nothing, since RunPageRankJob
-		// immediately supersedes it anyway. newDocumentPlaceholderPageRank
-		// is a fixed, always-positive placeholder instead -- cheap (no
-		// query) and just as neutral.
-		pagerank = newDocumentPlaceholderPageRank
-	case selectErr != nil:
-		return fmt.Errorf("checking existing document: %w", selectErr)
-	case existingText == doc.Text:
-		version = existingVersion // unchanged content: not a new version
-		pagerank = existingPageRank
-	default:
-		archiveSQL := `INSERT INTO document_versions (doc_id, version, title, text, doc_length, crawled_at)
-		                     SELECT id, version, title, text, doc_length, crawled_at FROM documents WHERE id = ?`
-		if _, err := tx.ExecContext(ctx, archiveSQL, doc.ID); err != nil {
-			return fmt.Errorf("archiving previous version: %w", err)
-		}
-		version = existingVersion + 1
-		pagerank = existingPageRank
-
-		// keep is how many archived rows may remain for doc_id --
-		// maxVersions counts the current row too, so maxVersions=1 keeps
-		// no archived history (keep=0, and LIMIT 0 below deletes every
-		// archived row).
-		keep := maxVersions - 1
-		if keep < 0 {
-			keep = 0
-		}
-		// The kept-versions LIMIT is nested inside a derived table (FROM
-		// subquery), not the direct operand of NOT IN, since MySQL rejects
-		// "LIMIT & IN/ALL/ANY/SOME subquery" used directly -- a derived
-		// table sidesteps that on every dialect.
-		pruneSQL := `DELETE FROM document_versions WHERE doc_id = ? AND version NOT IN (
-		                     SELECT version FROM (
-		                       SELECT version FROM document_versions WHERE doc_id = ? ORDER BY version DESC LIMIT ?
-		                     ) kept_versions
-		                   )`
-		if _, err := tx.ExecContext(ctx, pruneSQL, doc.ID, doc.ID, keep); err != nil {
-			return fmt.Errorf("pruning old document versions: %w", err)
-		}
+	version, pagerank, err := r.resolveDocumentVersion(ctx, tx, doc, maxVersions)
+	if err != nil {
+		return err
 	}
 
 	// content_hash/simhash are always computed, regardless of whether
@@ -1211,28 +1252,8 @@ func (r *Repository) saveDocument(ctx context.Context, doc domain.Document, embe
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM links WHERE from_id = ?`, doc.ID); err != nil {
-		return fmt.Errorf("deleting old links: %w", err)
-	}
-	seenLinks := make(map[string]bool)
-	links := make([]string, 0, len(doc.Links))
-	for _, link := range doc.Links {
-		// A link back to the page itself (e.g. a logo/home link) isn't
-		// meaningful -- skip it so it can't inflate either count.
-		if link == doc.URL || seenLinks[link] {
-			continue
-		}
-		seenLinks[link] = true
-		links = append(links, link)
-	}
-	for start := 0; start < len(links); start += saveDocumentInsertBatchSize {
-		end := start + saveDocumentInsertBatchSize
-		if end > len(links) {
-			end = len(links)
-		}
-		if err := r.insertLinksBatch(ctx, tx, doc.ID, links[start:end]); err != nil {
-			return err
-		}
+	if err := r.saveDocumentLinks(ctx, tx, doc); err != nil {
+		return err
 	}
 
 	return tx.Commit()
