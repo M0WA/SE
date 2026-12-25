@@ -14,6 +14,9 @@ func iptr(v int) *int         { return &v }
 
 // settingsModels is a row with every model-dependent property set, next to a
 // row with none, so each test can tell whose values were applied.
+// TestChatService_ModelSettings_NonDefaultRowOwnConnectionFields below is
+// the one that actually exercises a row's own, independent
+// BaseURL/APIKey/SystemPrompt/DefaultAgentID.
 func settingsModels() []domain.ChatModel {
 	return []domain.ChatModel{
 		{
@@ -26,10 +29,10 @@ func settingsModels() []domain.ChatModel {
 	}
 }
 
-func newSettingsService(endpoint domain.ChatEndpoint, active string, completer *fakeChatCompleter) *ChatService {
+func newSettingsService(endpoint domain.ChatModel, active string, completer *fakeChatCompleter) *ChatService {
 	endpoint.Enabled = true
-	svc := NewChatService(&fakeChatEndpointStore{endpoint: endpoint}, completer, nil, nil, nil, nil,
-		&fakeChatModelStore{models: settingsModels()}, VisionConfig{})
+	models := &fakeChatEndpointStore{endpoint: endpoint, extra: &fakeChatModelStore{models: settingsModels()}}
+	svc := NewChatService(completer, nil, nil, nil, nil, models, VisionConfig{})
 	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: active}})
 	return svc
 }
@@ -45,7 +48,7 @@ func longHistory() []domain.ChatMessage {
 func TestChatService_ModelSettings_ActiveRowBudgetTrimsAndIsEchoed(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
 	// The endpoint (Default entry) has a huge budget that must not apply.
-	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +63,7 @@ func TestChatService_ModelSettings_ActiveRowBudgetTrimsAndIsEchoed(t *testing.T)
 
 func TestChatService_ModelSettings_DefaultActiveUsesEndpointValues(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	ep := domain.ChatEndpoint{
+	ep := domain.ChatModel{
 		Model: "default-model", MaxContextTokens: 15, CompletionTimeoutSeconds: 11,
 		Sampling: domain.ChatSampling{Temperature: fptr(0.3)},
 	}
@@ -80,7 +83,7 @@ func TestChatService_ModelSettings_DefaultActiveUsesEndpointValues(t *testing.T)
 
 func TestChatService_ModelSettings_RowWithZeroBudgetDoesNotTrimDespiteEndpointBudget(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 1}, "bare", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", MaxContextTokens: 1}, "bare", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -93,7 +96,7 @@ func TestChatService_ModelSettings_RowWithZeroBudgetDoesNotTrimDespiteEndpointBu
 func TestChatService_ModelSettings_StaleIDFallsBackToAllDefaultValues(t *testing.T) {
 	for _, id := range []string{"off", "gone"} {
 		completer := &fakeChatCompleter{answer: "ok"}
-		ep := domain.ChatEndpoint{Model: "default-model", MaxContextTokens: 15, CompletionTimeoutSeconds: 11}
+		ep := domain.ChatModel{Model: "default-model", MaxContextTokens: 15, CompletionTimeoutSeconds: 11}
 		svc := newSettingsService(ep, id, completer)
 		res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 		if err != nil {
@@ -111,7 +114,7 @@ func TestChatService_ModelSettings_StaleIDFallsBackToAllDefaultValues(t *testing
 
 func TestChatService_ModelSettings_CompleterReceivesRowTimeoutAndSampling(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	ep := domain.ChatEndpoint{
+	ep := domain.ChatModel{
 		Model: "default-model", CompletionTimeoutSeconds: 11, SystemPrompt: "global", BaseURL: "http://x", APIKey: "k",
 		Sampling: domain.ChatSampling{Temperature: fptr(1.5)},
 	}
@@ -127,14 +130,49 @@ func TestChatService_ModelSettings_CompleterReceivesRowTimeoutAndSampling(t *tes
 	if s.Temperature == nil || *s.Temperature != 0 || s.TopP == nil || *s.TopP != 0.9 || s.TopK == nil || *s.TopK != 0 || s.MaxOutputTokens == nil || *s.MaxOutputTokens != 512 {
 		t.Errorf("expected the row's sampling (explicit zeros kept), got %+v", s)
 	}
-	if got.BaseURL != "http://x" || got.APIKey != "k" || got.SystemPrompt != "global" {
-		t.Errorf("global endpoint fields must be untouched, got %+v", got)
+	// New behavior this refactor adds: BaseURL/APIKey/SystemPrompt are now
+	// per-row, not a shared singleton -- the "tuned" row (from
+	// settingsModels()) doesn't set its own, so they're empty here, NOT
+	// inherited from the Default entry's "http://x"/"k"/"global". See
+	// TestChatService_NonDefaultModelOwnConnectionFields for a row that
+	// DOES set its own and proves they're actually used.
+	if got.BaseURL != "" || got.APIKey != "" || got.SystemPrompt != "" {
+		t.Errorf("expected the row's own (empty) connection fields, not the Default entry's, got %+v", got)
+	}
+}
+
+// TestChatService_NonDefaultModelOwnConnectionFields proves Chat uses a
+// non-IsDefault model's OWN BaseURL/APIKey/SystemPrompt/DefaultAgentID
+// when that model is active -- real, new behavior this refactor adds
+// (every row is now fully self-contained), not just a mechanical rename:
+// formerly every row, including a non-default one, shared the single
+// ChatEndpoint's connection/system-prompt/agent config.
+func TestChatService_NonDefaultModelOwnConnectionFields(t *testing.T) {
+	completer := &fakeChatCompleter{answer: "ok"}
+	agents := &fakeAgentStore{agents: []domain.Agent{{ID: "row-agent", Enabled: true, SystemPrompt: "row agent prompt"}}}
+	models := &fakeChatEndpointStore{
+		endpoint: domain.ChatModel{Enabled: true, Model: "default-model", BaseURL: "http://default", APIKey: "default-key", SystemPrompt: "default prompt"},
+		extra: &fakeChatModelStore{models: []domain.ChatModel{
+			{ID: "row", Model: "row-upstream", Enabled: true, BaseURL: "http://row", APIKey: "row-key", SystemPrompt: "row prompt", DefaultAgentID: "row-agent"},
+		}},
+	}
+	svc := NewChatService(completer, nil, nil, agents, nil, models, VisionConfig{})
+	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "row"}})
+	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	got := completer.calledEndpt
+	if got.BaseURL != "http://row" || got.APIKey != "row-key" {
+		t.Errorf("expected the row's own BaseURL/APIKey, not the Default entry's, got %+v", got)
+	}
+	if len(completer.calledWith) < 2 || completer.calledWith[0].Content != "row prompt" || completer.calledWith[1].Content != "row agent prompt" {
+		t.Errorf("expected the row's own SystemPrompt and its own DefaultAgentID's agent prompt, got %+v", completer.calledWith)
 	}
 }
 
 func TestChatService_ModelSettings_CompleterSamplingUnsetForBareRow(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	ep := domain.ChatEndpoint{Model: "default-model", Sampling: domain.ChatSampling{Temperature: fptr(1.5), TopK: iptr(40)}}
+	ep := domain.ChatModel{Model: "default-model", Sampling: domain.ChatSampling{Temperature: fptr(1.5), TopK: iptr(40)}}
 	svc := newSettingsService(ep, "bare", completer)
 	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
 		t.Fatal(err)
@@ -148,7 +186,7 @@ func TestChatService_ModelSettings_SystemPromptAdditionOrderAndAccounting(t *tes
 	completer := &fakeChatCompleter{answer: "ok"}
 	servers, provider := modelToolFixtures()
 	servers.servers[0].Prompt = "server prompt"
-	svc := newSettingsService(domain.ChatEndpoint{WebSearchEnabled: true, Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
 	svc.mcpServers, svc.mcpTools = servers, provider
 	// A tiny trim budget on top: the leading run must survive it.
 	history := longHistory()
@@ -157,13 +195,16 @@ func TestChatService_ModelSettings_SystemPromptAdditionOrderAndAccounting(t *tes
 		t.Fatal(err)
 	}
 	msgs := completer.allCalls[0]
-	want := []string{"global prompt", "Extra rules.", subAgentSystemPrompt, "user prompt", "server prompt"}
+	// No "global prompt" leading message here: that's the Default entry's
+	// own SystemPrompt, which (new, per-row behavior) the active "tuned"
+	// row -- having no SystemPrompt of its own -- no longer inherits.
+	want := []string{"Extra rules.", subAgentSystemPrompt, "user prompt", "server prompt"}
 	for i, w := range want {
 		if i >= len(msgs) || msgs[i].Role != domain.ChatRoleSystem || msgs[i].Content != w {
 			t.Fatalf("leading message %d: want %q, got %+v", i, w, msgs)
 		}
 	}
-	wantTokens := estimateTokens([]domain.ChatMessage{{Content: "global prompt"}}) + estimateTokens([]domain.ChatMessage{{Content: "Extra rules."}})
+	wantTokens := estimateTokens([]domain.ChatMessage{{Content: "Extra rules."}})
 	if res.TokenUsage.GlobalPromptTokens != wantTokens {
 		t.Errorf("expected the addition counted in GlobalPromptTokens (%d), got %d", wantTokens, res.TokenUsage.GlobalPromptTokens)
 	}
@@ -173,9 +214,13 @@ func TestChatService_ModelSettings_SystemPromptAdditionAbsentWhenEmptyOrBlank(t 
 	for name, addition := range map[string]string{"empty": "", "blank": "  \n\t "} {
 		t.Run(name, func(t *testing.T) {
 			completer := &fakeChatCompleter{answer: "ok"}
-			svc := NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, Model: "d", SystemPrompt: "g"}},
-				completer, nil, nil, nil, nil,
-				&fakeChatModelStore{models: []domain.ChatModel{{ID: "m", Model: "u", Enabled: true, SystemPromptAddition: addition}}}, VisionConfig{})
+			models := &fakeChatEndpointStore{
+				endpoint: domain.ChatModel{Enabled: true, Model: "d", SystemPrompt: "g"},
+				extra: &fakeChatModelStore{models: []domain.ChatModel{
+					{ID: "m", Model: "u", Enabled: true, SystemPrompt: "g", SystemPromptAddition: addition},
+				}},
+			}
+			svc := NewChatService(completer, nil, nil, nil, nil, models, VisionConfig{})
 			svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "m"}})
 			res, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{})
 			if err != nil {
@@ -193,7 +238,7 @@ func TestChatService_ModelSettings_SystemPromptAdditionAbsentWhenEmptyOrBlank(t 
 
 func TestChatService_ModelSettings_AdditionSurvivesTrimming(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +246,10 @@ func TestChatService_ModelSettings_AdditionSurvivesTrimming(t *testing.T) {
 	if !res.ContextTrimmed {
 		t.Fatal("expected trimming at the row's budget of 40")
 	}
+	// No "global prompt" leading message here, same reason as
+	// TestChatService_ModelSettings_SystemPromptAdditionOrderAndAccounting.
 	msgs := completer.calledWith
-	if len(msgs) < 3 || msgs[0].Content != "global prompt" || msgs[1].Content != "Extra rules." {
+	if len(msgs) < 2 || msgs[0].Content != "Extra rules." {
 		t.Errorf("addition must stay in the preserved leading run, got %+v", msgs)
 	}
 	if msgs[len(msgs)-1].Content != longHistory()[2].Content {
@@ -212,13 +259,16 @@ func TestChatService_ModelSettings_AdditionSurvivesTrimming(t *testing.T) {
 
 func TestChatService_ModelSettings_EnsureUsesRowUpstreamAndIgnoresOtherProps(t *testing.T) {
 	ens := &fakeEnsurer{}
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model"}, "tuned", &fakeChatCompleter{answer: "ok"})
+	svc := newSettingsService(domain.ChatModel{Model: "default-model"}, "tuned", &fakeChatCompleter{answer: "ok"})
 	svc.SetChatModelEnsurer(ens)
 	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// Same upstream id, different settings: what the ensurer sees must not change.
-	svc.chatModels = &fakeChatModelStore{models: []domain.ChatModel{{ID: "tuned", Model: "tuned-upstream", Enabled: true, MaxContextTokens: 9, SystemPromptAddition: "other"}}}
+	svc.chatModels = &fakeChatModelStore{models: []domain.ChatModel{
+		{Model: "default-model", Enabled: true, IsDefault: true},
+		{ID: "tuned", Model: "tuned-upstream", Enabled: true, MaxContextTokens: 9, SystemPromptAddition: "other"},
+	}}
 	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +286,7 @@ func TestChatService_ModelSettings_EveryCompletionInATurnSeesRowSettings(t *test
 		plainMessage("done"),
 	}}
 	servers, provider := modelToolFixtures()
-	svc := newSettingsService(domain.ChatEndpoint{Model: "default-model"}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model"}, "tuned", completer)
 	svc.mcpServers, svc.mcpTools = servers, provider
 	if _, err := svc.Chat(context.Background(), modelTestHistory, ChatOptions{}); err != nil {
 		t.Fatal(err)

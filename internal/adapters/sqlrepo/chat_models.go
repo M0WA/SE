@@ -3,13 +3,14 @@ package sqlrepo
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
 
-const chatModelColumns = "id, name, model, enabled, sort_order, max_context_tokens, completion_timeout_seconds, system_prompt_addition, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default"
+const chatModelColumns = "id, name, model, enabled, sort_order, is_default, base_url, api_key, system_prompt, default_agent_id, max_context_tokens, completion_timeout_seconds, system_prompt_addition, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default"
 
 // nullFloat/nullInt turn an unset (nil) sampling value into SQL NULL, never 0:
 // an explicit 0 (temperature 0, top_k 0) is a real value distinct from unset.
@@ -55,28 +56,49 @@ func (r *Repository) ListChatModels(ctx context.Context) ([]domain.ChatModel, er
 	if err != nil {
 		return nil, fmt.Errorf("querying chat models: %w", err)
 	}
-	defer rows.Close()
+	return collectRows(rows, scanChatModel)
+}
 
-	var out []domain.ChatModel
-	for rows.Next() {
-		var m domain.ChatModel
-		var temperature, topP sql.NullFloat64
-		var topK, maxOutput sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.Name, &m.Model, &m.Enabled, &m.Position,
-			&m.MaxContextTokens, &m.CompletionTimeoutSeconds, &m.SystemPromptAddition,
-			&temperature, &topP, &topK, &maxOutput, &m.ThinkingSupported, &m.ThinkingDefault); err != nil {
-			return nil, fmt.Errorf("scanning chat model: %w", err)
-		}
-		m.Sampling = scanSampling(temperature, topP, topK, maxOutput)
-		out = append(out, m)
+// GetDefaultChatModel returns the one row with is_default = true, or
+// ports.ErrNoDefaultChatModel if none is flagged yet (see that error's own
+// doc comment for why this is a normal state, not a bug). A dedicated query
+// rather than ListChatModels+filter -- see ports.ChatModelStore's own doc
+// comment on GetDefaultChatModel for why.
+func (r *Repository) GetDefaultChatModel(ctx context.Context) (domain.ChatModel, error) {
+	row := r.db.QueryRowContext(ctx, `SELECT `+chatModelColumns+` FROM chat_models WHERE is_default = ?`, true)
+	m, err := scanChatModel(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ChatModel{}, ports.ErrNoDefaultChatModel
 	}
-	return out, rows.Err()
+	if err != nil {
+		return domain.ChatModel{}, fmt.Errorf("querying default chat model: %w", err)
+	}
+	return m, nil
+}
+
+// scanChatModel scans one chatModelColumns-shaped row (a *sql.Row or one
+// *sql.Rows row via the scanner interface) into a domain.ChatModel.
+func scanChatModel(row scanner) (domain.ChatModel, error) {
+	var m domain.ChatModel
+	var temperature, topP sql.NullFloat64
+	var topK, maxOutput sql.NullInt64
+	if err := row.Scan(&m.ID, &m.Name, &m.Model, &m.Enabled, &m.Position,
+		&m.IsDefault, &m.BaseURL, &m.APIKey,
+		&m.SystemPrompt, &m.DefaultAgentID,
+		&m.MaxContextTokens, &m.CompletionTimeoutSeconds, &m.SystemPromptAddition,
+		&temperature, &topP, &topK, &maxOutput, &m.ThinkingSupported, &m.ThinkingDefault); err != nil {
+		return domain.ChatModel{}, err
+	}
+	m.Sampling = scanSampling(temperature, topP, topK, maxOutput)
+	return m, nil
 }
 
 // CreateChatModel inserts a new chat model row.
 func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
-	insertSQL := `INSERT INTO chat_models (` + chatModelColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	insertSQL := `INSERT INTO chat_models (` + chatModelColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, m.ID, m.Name, m.Model, m.Enabled, m.Position,
+		m.IsDefault, m.BaseURL, m.APIKey,
+		m.SystemPrompt, m.DefaultAgentID,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),
 		nullInt(m.Sampling.TopK), nullInt(m.Sampling.MaxOutputTokens),
@@ -89,8 +111,10 @@ func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) er
 // UpdateChatModel replaces m's editable fields, returning
 // ports.ErrChatModelNotFound if no row with m.ID exists.
 func (r *Repository) UpdateChatModel(ctx context.Context, m domain.ChatModel) error {
-	updateSQL := `UPDATE chat_models SET name = ?, model = ?, enabled = ?, sort_order = ?, max_context_tokens = ?, completion_timeout_seconds = ?, system_prompt_addition = ?, temperature = ?, top_p = ?, top_k = ?, max_output_tokens = ?, thinking_supported = ?, thinking_default = ? WHERE id = ?`
+	updateSQL := `UPDATE chat_models SET name = ?, model = ?, enabled = ?, sort_order = ?, is_default = ?, base_url = ?, api_key = ?, system_prompt = ?, default_agent_id = ?, max_context_tokens = ?, completion_timeout_seconds = ?, system_prompt_addition = ?, temperature = ?, top_p = ?, top_k = ?, max_output_tokens = ?, thinking_supported = ?, thinking_default = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, m.Name, m.Model, m.Enabled, m.Position,
+		m.IsDefault, m.BaseURL, m.APIKey,
+		m.SystemPrompt, m.DefaultAgentID,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),
 		nullInt(m.Sampling.TopK), nullInt(m.Sampling.MaxOutputTokens),

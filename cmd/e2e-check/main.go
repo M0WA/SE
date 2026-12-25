@@ -16,8 +16,9 @@
 //
 // By default (-all-models) every model-dependent check (chat, web/datetime/
 // sandbox/files tools, agents, mcp-agent, vision, audio) runs once for EACH
-// configured chat model: the built-in Default entry first, then every
-// enabled admin allow-list row by position. Each model is activated as the
+// configured chat model: every enabled chat-models row, by position (the
+// row flagged Default included -- it is an ordinary row like any other, see
+// domain.ChatModel.IsDefault). Each model is activated as the
 // instance's one active chat model via PUT /admin/api/chat-active-model
 // (the GPU host reloads its backend, 30-60s, chat 503s for every real user
 // meanwhile), its checks are reported as "[<model name>] <check>", and the
@@ -164,6 +165,7 @@ func main() {
 		{"session role (admin)", c.checkSessionRole("admin")},
 		{"chat: over-length message rejected", c.checkChatValidationBoundary},
 		{"chat model selection: not user-selectable", c.checkChatModelNotUserSelectable},
+		{"admin: former singleton chat-endpoint route stays removed", c.checkAdminChatEndpointRouteRemoved},
 		{"vision mode: reachable per its documented enabled/disabled contract", c.checkVisionModeReachable},
 		{"chat model switching: public status exposes in_progress, never chat_model", c.checkChatModelSwitchStatusContract},
 		{"vision generate: empty prompt rejected", c.checkVisionGenerateValidatesEmptyPrompt},
@@ -202,7 +204,6 @@ func main() {
 		{"admin CRUD: agent", c.checkAdminAgentCRUD},
 		{"admin CRUD: chat model (selectable models)", c.checkAdminChatModelCRUD},
 		{"admin: chat model per-model settings validate (400) without saving", c.checkAdminChatModelSettingsValidation},
-		{"admin: chat endpoint exposes the Default entry's persisted timeout/context/sampling", c.checkAdminChatEndpointSettings},
 		{"admin: active model status contract", c.checkAdminActiveModelContract},
 		{"chat options: GET /chat/options contract (exact keys, 401, 400s, clamp)", c.checkChatOptionsContract},
 		{"chat jobs: Stop cancels a running turn and it never turns into an answer", c.checkChatJobCancel},
@@ -2994,7 +2995,6 @@ var adminReadOnlyEndpoints = []struct {
 	{"domains", "/admin/api/domains"},
 	{"vocabulary", "/admin/api/vocabulary"},
 	{"settings", "/admin/api/settings"},
-	{"chat endpoint", "/admin/api/chat-endpoint"},
 	{"chat vision", "/admin/api/chat-vision"},
 	{"gpu mode", "/admin/api/gpu-mode"},
 }
@@ -4034,7 +4034,6 @@ func (c *client) checkAccountPasswordRoundTrip(username, originalPassword string
 
 const (
 	pathAdminChatModels     = "/admin/api/chat-models"
-	pathAdminChatEndpoint   = "/admin/api/chat-endpoint"
 	pathAdminActiveModel    = "/admin/api/chat-active-model"
 	pathPublicChatModelList = "/chat/models" // removed route: must stay a 404
 	// noSuchChatModel is an id that is in no allow-list.
@@ -4056,6 +4055,24 @@ type adminChatModel struct {
 	Model    string `json:"model"`
 	Enabled  bool   `json:"enabled"`
 	Position int    `json:"position"`
+	// IsDefault flags the one row used when no explicit model id is chosen
+	// (see domain.ChatModel.IsDefault) -- there is no more separate
+	// singleton "chat endpoint": every row, including this one, owns its
+	// own connection/system-prompt/agent settings below.
+	IsDefault bool `json:"is_default"`
+	// BaseURL/SystemPrompt/DefaultAgentID are this row's own connection and
+	// chat-turn defaults, promoted from the former singleton ChatEndpoint
+	// onto every row (see domain.ChatModel's own doc comment). e2e-check
+	// never exercises these directly (its scratch rows are never
+	// activated), so they're carried here only to keep requestBody() a
+	// faithful full-replace body -- a PATCH that omitted them would reset
+	// them on whatever row it targets. The web-search fields the former
+	// ChatEndpoint also carried moved to the "web" MCP server's own row
+	// instead (see domain.MCPServer.BaseURL's doc comment) -- not a
+	// per-model setting any more, so not carried here.
+	BaseURL        string `json:"base_url"`
+	SystemPrompt   string `json:"system_prompt"`
+	DefaultAgentID string `json:"default_agent_id"`
 	// Per-model settings. Sampling values are pointers: null (unset, the
 	// backend's own default) is a different thing from an explicit 0.
 	MaxContextTokens         int      `json:"max_context_tokens"`
@@ -4072,10 +4089,19 @@ type adminChatModel struct {
 
 // requestBody is the COMPLETE POST/PATCH body for this row: PATCH is a full
 // replace, so every editable field -- including the per-model settings and
-// explicit null sampling -- has to be sent or it resets.
+// explicit null sampling -- has to be sent or it resets. is_default is
+// deliberately omitted here: the server's own PATCH semantics treat a
+// missing/false is_default on the row that currently holds it as "leave it
+// default" (see admin_chat_models.go's chatModelIsDefaultChange), so every
+// requestBody() below is safe to send against any row without risking an
+// accidental demotion -- only a DIFFERENT row's own is_default=true ever
+// takes it away.
 func (m adminChatModel) requestBody() map[string]any {
 	return map[string]any{
 		"name": m.Name, "model": m.Model, "enabled": m.Enabled, "position": m.Position,
+		"base_url":                   m.BaseURL,
+		"system_prompt":              m.SystemPrompt,
+		"default_agent_id":           m.DefaultAgentID,
 		"max_context_tokens":         m.MaxContextTokens,
 		"completion_timeout_seconds": m.CompletionTimeoutSeconds,
 		"system_prompt_addition":     m.SystemPromptAddition,
@@ -4139,6 +4165,35 @@ func (c *client) checkChatModelNotUserSelectable() error {
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("expected POST /chat to ignore a stray model_id (200), got %d: %s", status, truncate(body, 200))
+	}
+	return nil
+}
+
+// pathRemovedChatEndpoint is the former singleton chat-endpoint route (see
+// domain.ChatModel's own doc comment on the chat_endpoint-into-chat_models
+// migration): every chat model is now its own row under
+// /admin/api/chat-models, with no separate endpoint record behind it, so
+// this route must be gone for good, not just unconfigured.
+const pathRemovedChatEndpoint = "/admin/api/chat-endpoint"
+
+// checkAdminChatEndpointRouteRemoved proves pathRemovedChatEndpoint answers
+// a plain 404 on both GET and PATCH -- same "removed route must stay
+// removed" convention as checkChatModelNotUserSelectable's own check of the
+// removed public GET /chat/models picker.
+func (c *client) checkAdminChatEndpointRouteRemoved() error {
+	status, body, err := c.getJSONRaw(pathRemovedChatEndpoint)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("expected 404 from the removed GET %s, got %d: %s", pathRemovedChatEndpoint, status, truncate(body, 200))
+	}
+	status, body, err = c.doJSONRaw(http.MethodPatch, pathRemovedChatEndpoint, map[string]any{})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNotFound {
+		return fmt.Errorf("expected 404 from the removed PATCH %s, got %d: %s", pathRemovedChatEndpoint, status, truncate(body, 200))
 	}
 	return nil
 }
@@ -4327,27 +4382,25 @@ func (c *client) activateAndWait(modelID string) error {
 func pf(v float64) *float64 { return &v }
 func pi(v int) *int         { return &v }
 
+// scratchChatModelUpstream is a plainly-fake upstream model id for a scratch
+// chat-models row: it must not collide with any real row's own Model (the
+// server enforces uniqueness across the whole chat-models table, see
+// validateChatModelRequest), which an id borrowed from a real row -- the
+// former "reuse the chat endpoint's own model" convention, from before
+// every model became its own uniquely-upstreamed row -- could no longer
+// guarantee.
+const scratchChatModelUpstream = "e2e-check-scratch-model"
+
 // checkAdminChatModelCRUD round-trips a scratch allow-list row: create (with
 // every per-model setting), admin list shows them, duplicate upstream id
 // rejected, a full-replace PATCH round-trips the settings (null sampling
 // stays null, an explicit 0 temperature/top_k stays 0), delete, second
-// delete 404. The row reuses the chat endpoint's own model as its upstream
-// id (GET /admin/api/chat-endpoint's model), is created with an explicit
-// context budget (so the server never probes the live endpoint), and is
-// never activated, so it can never reload the live GPU host.
+// delete 404. The row is created with an explicit context budget (so the
+// server never probes any live backend), and is never activated, so it can
+// never reload the live GPU host.
 func (c *client) checkAdminChatModelCRUD() error {
-	var endpoint struct {
-		Model string `json:"model"`
-	}
-	if _, err := c.getJSON(pathAdminChatEndpoint, &endpoint); err != nil {
-		return err
-	}
-	upstream := endpoint.Model
-	if upstream == "" {
-		upstream = "e2e-check-scratch-model"
-	}
 	want := adminChatModel{
-		Name: scratchName, Model: upstream, Enabled: true, Position: 999,
+		Name: scratchName, Model: scratchChatModelUpstream, Enabled: true, Position: 999,
 		MaxContextTokens: 4096, CompletionTimeoutSeconds: 120, SystemPromptAddition: "e2e-check scratch addition",
 		Temperature: pf(0), TopP: pf(0.9), TopK: pi(0), MaxOutputTokens: pi(256),
 		ThinkingSupported: true,
@@ -4455,8 +4508,9 @@ func (c *client) patchAndVerifyChatModel(id string, want adminChatModel) error {
 }
 
 // chatSettingsInvalid lists one out-of-range value per rule; each must be
-// answered 400 with the matching message, on both a chat model row and the
-// chat endpoint's own Default values.
+// answered 400 with the matching message, whether set on a chat-models
+// row's creation (POST) or its update (PATCH) -- every row validates the
+// same settings the same way now, the Default-flagged one included.
 var chatSettingsInvalid = []struct {
 	field   string
 	value   any
@@ -4474,11 +4528,13 @@ var chatSettingsInvalid = []struct {
 }
 
 // checkAdminChatModelSettingsValidation proves every out-of-range per-model
-// setting is rejected with 400 and its message, on POST /admin/api/chat-models
-// and on PATCH /admin/api/chat-endpoint (the Default entry's values). Every
-// request is rejected before anything is saved, so nothing is created or
-// changed -- a stray 2xx would be a failure AND leave a scratch row behind,
-// which the deferred cleanup removes.
+// setting is rejected with 400 and its message, both on create (POST
+// /admin/api/chat-models) and on update (PATCH of an existing row) -- the
+// former "also on PATCH /admin/api/chat-endpoint" half of this check, from
+// before every chat model owned its own settings instead of one singleton
+// endpoint's. Every request is rejected before anything is saved, so
+// nothing is created or changed beyond the scratch rows this check cleans
+// up itself.
 func (c *client) checkAdminChatModelSettingsValidation() error {
 	created, err := c.checkInvalidChatModelSettingsRejected()
 	defer func() {
@@ -4489,7 +4545,7 @@ func (c *client) checkAdminChatModelSettingsValidation() error {
 	if err != nil {
 		return err
 	}
-	return c.checkInvalidChatEndpointSettingsRejected()
+	return c.checkInvalidChatModelPatchSettingsRejected()
 }
 
 // checkInvalidChatModelSettingsRejected proves every out-of-range per-model
@@ -4532,96 +4588,45 @@ func (c *client) checkInvalidChatModelSettingsRejected() ([]adminChatModel, erro
 	return created, nil
 }
 
-// checkInvalidChatEndpointSettingsRejected proves the same out-of-range
-// settings are rejected 400 on PATCH /admin/api/chat-endpoint (the Default
-// entry's own values), each request rejected before saving, and that none of
-// them left the live endpoint changed. Extracted from
-// checkAdminChatModelSettingsValidation to keep its cognitive complexity down.
-func (c *client) checkInvalidChatEndpointSettingsRejected() error {
-	// The Default entry's own values: send the endpoint's current body with
-	// one value out of range (rejected before saving, so the live endpoint
-	// is never changed -- re-read below to prove it).
-	var current map[string]any
-	if _, err := c.getJSON(pathAdminChatEndpoint, &current); err != nil {
+// checkInvalidChatModelPatchSettingsRejected proves the same out-of-range
+// settings are rejected 400 on PATCH /admin/api/chat-models/{id} -- against
+// a scratch row created just for this check, never a real, already-
+// configured one -- each request rejected before saving, and that none of
+// them left the row changed. This is the update-side counterpart of
+// checkInvalidChatModelSettingsRejected's create-side check, and the former
+// "also on PATCH /admin/api/chat-endpoint" half of this validation, from
+// before every chat model owned its own settings instead of one singleton
+// endpoint's. Extracted from checkAdminChatModelSettingsValidation to keep
+// its cognitive complexity down.
+func (c *client) checkInvalidChatModelPatchSettingsRejected() error {
+	row := adminChatModel{Name: scratchName, Model: "e2e-check-invalid-patch", Enabled: true, MaxContextTokens: 4096, CompletionTimeoutSeconds: 120}
+	var created adminChatModel
+	if _, err := c.postJSON(pathAdminChatModels, row.requestBody(), &created); err != nil {
 		return err
 	}
+	defer func() { _, _ = c.deleteRequest(pathAdminChatModels + "/" + created.ID) }()
+
 	for _, tc := range chatSettingsInvalid {
-		body := map[string]any{}
-		for k, v := range current {
-			body[k] = v
-		}
-		delete(body, "has_api_key")
-		delete(body, "updated_at")
+		body := created.requestBody()
 		body[tc.field] = tc.value
 		for k, v := range tc.also {
 			body[k] = v
 		}
-		status, raw, err := c.doJSONRaw(http.MethodPatch, pathAdminChatEndpoint, body)
+		status, raw, err := c.doJSONRaw(http.MethodPatch, pathAdminChatModels+"/"+created.ID, body)
 		if err != nil {
 			return err
 		}
 		if status != http.StatusBadRequest || !strings.Contains(string(raw), tc.message) {
-			return fmt.Errorf("PATCH chat-endpoint with %s=%v: expected 400 %q, got %d: %s", tc.field, tc.value, tc.message, status, truncate(raw, 200))
+			return fmt.Errorf("PATCH %s/%s with %s=%v: expected 400 %q, got %d: %s", pathAdminChatModels, created.ID, tc.field, tc.value, tc.message, status, truncate(raw, 200))
 		}
 	}
-	var again map[string]any
-	if _, err := c.getJSON(pathAdminChatEndpoint, &again); err != nil {
+	var all []adminChatModel
+	if _, err := c.getJSON(pathAdminChatModels, &all); err != nil {
 		return err
 	}
-	for _, k := range append(append([]string{}, chatEndpointSettingsKeys...), chatEndpointThinkingKeys...) {
-		if fmt.Sprint(current[k]) != fmt.Sprint(again[k]) {
-			return fmt.Errorf("a rejected PATCH changed the chat endpoint's %s: %v -> %v", k, current[k], again[k])
-		}
-	}
-	return nil
-}
-
-// chatEndpointSettingsKeys are the Default entry's per-model values on the
-// chat endpoint (GET/PATCH /admin/api/chat-endpoint).
-var chatEndpointSettingsKeys = []string{"max_context_tokens", "completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens"}
-
-// chatEndpointThinkingKeys is the Default entry's thinking switch.
-var chatEndpointThinkingKeys = []string{"thinking_supported"}
-
-// checkAdminChatEndpointSettings is the read-only half of the persistence
-// check for the Default entry's values: GET /admin/api/chat-endpoint must
-// carry every settings key (a number, or null for unset sampling), including
-// completion_timeout_seconds -- which an earlier version accepted on PATCH
-// but never stored, so GET always answered 0. It never PATCHes the live
-// endpoint.
-func (c *client) checkAdminChatEndpointSettings() error {
-	status, raw, err := c.getJSONRaw(pathAdminChatEndpoint)
-	if err != nil {
-		return err
-	}
-	if status != http.StatusOK {
-		return fmt.Errorf("expected 200 from GET %s, got %d: %s", pathAdminChatEndpoint, status, truncate(raw, 200))
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return err
-	}
-	for _, k := range chatEndpointSettingsKeys {
-		v, ok := fields[k]
-		if !ok {
-			return fmt.Errorf("GET %s has no %q", pathAdminChatEndpoint, k)
-		}
-		var n *float64
-		if err := json.Unmarshal(v, &n); err != nil {
-			return fmt.Errorf("%s must be a number or null, got %s", k, v)
-		}
-		if n == nil && (k == "max_context_tokens" || k == "completion_timeout_seconds") {
-			return fmt.Errorf("%s must be a number, got null", k)
-		}
-	}
-	for _, k := range chatEndpointThinkingKeys {
-		v, ok := fields[k]
-		if !ok {
-			return fmt.Errorf("GET %s has no %q", pathAdminChatEndpoint, k)
-		}
-		var b bool
-		if err := json.Unmarshal(v, &b); err != nil {
-			return fmt.Errorf("%s must be a boolean, got %s", k, v)
+	for _, m := range all {
+		if m.ID == created.ID && !sameChatModelSettings(created, m) {
+			return fmt.Errorf("a rejected PATCH changed row %q: want %+v, got %+v", created.ID, created, m)
 		}
 	}
 	return nil

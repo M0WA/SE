@@ -714,10 +714,11 @@ func TestHandleAccountFiles_BearerTokenAuth(t *testing.T) {
 			"u1": {{ID: testChatID, OwnerUserID: "u1", Title: "test chat"}},
 		}},
 		Chat: application.NewChatService(
-			&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}},
 			&fakeChatCompleter{answer: "hi"},
 			&fakeMCPServerStore{servers: []domain.MCPServer{{ID: "files", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true}}},
-			mcpProvider, nil, nil, nil, application.VisionConfig{},
+			mcpProvider, nil, nil,
+			&fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}},
+			application.VisionConfig{},
 		),
 	})
 	body, _ := json.Marshal(map[string]string{"username": "alice", "password": testUserPassword})

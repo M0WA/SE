@@ -104,15 +104,15 @@ func setupChatExtrasEnv(t *testing.T) chatExtrasEnv {
 	}))
 	t.Cleanup(stub.Close)
 
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
-		BaseURL: stub.URL, Model: "m", Enabled: true, CompletionTimeoutSeconds: 30, UpdatedAt: time.Now().UTC(),
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{
+		ID: "default", Name: "Default", BaseURL: stub.URL, Model: "m", Enabled: true, IsDefault: true, CompletionTimeoutSeconds: 30,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CreateMCPServer(ctx, domain.MCPServer{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
-	svc := application.NewChatService(repo, httpchat.New(), repo, stubMCPProvider{output: "TOOL-OUT-MARKER results"}, nil, nil, repo, application.VisionConfig{})
+	svc := application.NewChatService(httpchat.New(), repo, stubMCPProvider{output: "TOOL-OUT-MARKER results"}, nil, nil, repo, application.VisionConfig{})
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("pw-12345678"), bcrypt.MinCost)
 	if err != nil {

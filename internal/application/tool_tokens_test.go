@@ -22,10 +22,10 @@ func TestEstimateToolTokens(t *testing.T) {
 // TestChatService_TokenUsage_CountsToolDefinitions proves the tool definitions that travel with
 // every request are part of the breakdown, and are zero without active tools.
 func TestChatService_TokenUsage_CountsToolDefinitions(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	completer.responses = []domain.ChatMessage{plainMessage("done")}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ func TestChatService_TokenUsage_CountsToolDefinitions(t *testing.T) {
 		t.Errorf("ToolDefinitionTokens = %d, want %d", res.TokenUsage.ToolDefinitionTokens, want)
 	}
 
-	plain := NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}}, &fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, nil, VisionConfig{})
+	plain := NewChatService(&fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, VisionConfig{})
 	res, err = plain.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -56,15 +56,15 @@ func TestChatService_ToolDefinitionsAreReservedOutOfTheContextBudget(t *testing.
 	budget := estimateTokens(history) + 5
 
 	run := func(withTools bool) ChatResult {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true, MaxContextTokens: budget}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: budget}}
 		var svc *ChatService
 		if withTools {
 			completer, servers, provider := mcpEnvTestFixtures()
 			completer.responses = []domain.ChatMessage{plainMessage("done")}
 			provider.tools = []domain.MCPTool{mcpTool("big_tool", strings.Repeat("d", 600))}
-			svc = NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			svc = NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 		} else {
-			svc = NewChatService(endpoints, &fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, nil, VisionConfig{})
+			svc = NewChatService(&fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, endpoints, VisionConfig{})
 		}
 		res, err := svc.Chat(context.Background(), history, ChatOptions{})
 		if err != nil {

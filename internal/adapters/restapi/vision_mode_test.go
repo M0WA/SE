@@ -616,7 +616,7 @@ func TestHandleChat_GPUModeVisionMakesChatUnavailable(t *testing.T) {
 	// would, before any chat request arrives.
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -641,7 +641,7 @@ func TestHandleChat_GPUModeChatAllowsChatThrough(t *testing.T) {
 	)
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := awaitChatJob(t, h, cookie, doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -656,7 +656,7 @@ func TestHandleChat_GPUModeDisabledAllowsChatThrough(t *testing.T) {
 	svc := newGPUModeServiceForTest(&fakeGPUModeStore{getErr: ports.ErrGPUModeSettingsNotConfigured}, &fakeGPUModeController{})
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 
 	rec := awaitChatJob(t, h, cookie, doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
@@ -668,7 +668,7 @@ func TestHandleChat_GPUModeDisabledAllowsChatThrough(t *testing.T) {
 }
 
 func TestHandleChat_NilGPUModeServiceAllowsChatThrough(t *testing.T) {
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi there"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 	h, cookie := chatAuthedHandler(t, chatSvc)
 
 	rec := postChat(t, h, cookie, map[string]any{
@@ -686,7 +686,7 @@ func TestHandleChat_GPUModeChatInProgressMakesChatUnavailable(t *testing.T) {
 	)
 	svc.RefreshCache(context.Background())
 
-	chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 	h, cookie := gpuModeAuthedHandler(t, svc, chatSvc)
 	rec := doVisionRequest(t, h, cookie, http.MethodPost, "/chat", map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
@@ -717,7 +717,7 @@ func TestHandleChat_ChatModelEnsureErrors(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			chatSvc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, nil, application.VisionConfig{})
+			chatSvc := application.NewChatService(&fakeChatCompleter{answer: "hi"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{})
 			chatSvc.SetChatModelEnsurer(fakeEnsurer{err: c.err})
 			h, cookie := chatAuthedHandler(t, chatSvc)
 			rec := postChat(t, h, cookie, map[string]any{

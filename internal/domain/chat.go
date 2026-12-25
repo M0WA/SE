@@ -3,7 +3,6 @@ package domain
 import (
 	"encoding/json"
 	"errors"
-	"time"
 )
 
 // Chat roles, matching the OpenAI-compatible chat-completions message role
@@ -96,84 +95,6 @@ type ToolCallResult struct {
 	Round int
 }
 
-// ChatEndpoint is the single admin-configured chat-completions backend --
-// unlike the embedding endpoints (a list of many blended providers), chat
-// only ever has one active configuration at a time.
-type ChatEndpoint struct {
-	BaseURL string
-	// APIKey is opaque at this layer -- encryption/decryption happens in
-	// restapi, this struct just carries whatever string it's given.
-	APIKey string
-	Model  string
-	// Enabled gates whether ChatService.Chat calls this endpoint at all.
-	Enabled bool
-	// MaxContextTokens bounds conversation size sent to the model,
-	// approximated by character count (see trimToBudget). Oldest messages
-	// are dropped first, always keeping the most recent user message. 0
-	// disables trimming, same convention as ChunkSizeTokens.
-	MaxContextTokens int
-	// WebSearchEnabled is the "Web" toggle's default -- used today only to
-	// seed WEB_SEARCH_BASE_URL/WEB_SEARCH_RESULT_COUNT into an active
-	// stdio MCPServer process's environment; per-tool enable/network-access
-	// choices for a given chat live on PersistedChat.ToolSettings
-	// (domain.ChatToolSetting) instead of a per-server gate on this toggle.
-	WebSearchEnabled bool
-	// WebSearchBaseURL is the self-hosted SearXNG instance's base URL,
-	// passed as WEB_SEARCH_BASE_URL to every active stdio MCPServer process
-	// so mcp-web knows which instance to query.
-	WebSearchBaseURL string
-	// WebSearchResultCount, when positive, caps results per call from
-	// mcp-web's "web_search" tool, passed as WEB_SEARCH_RESULT_COUNT the
-	// same way WebSearchBaseURL is. Zero means no cap. Keep this generous
-	// (50+): too small a cap can leave the model with only a couple of
-	// same-domain results, and nothing to fall back to if that domain
-	// blocks fetching (confirmed live: capped at 2, both AccuWeather, both
-	// blocked -- the model never found a working source).
-	WebSearchResultCount int
-	// SystemPrompt, when non-empty, is injected as a leading system-role
-	// message ahead of the conversation, before any MCP server's own
-	// Prompt so it takes precedence. Invisible in the chat UI. Always
-	// preserved by trimToBudget, never dropped.
-	SystemPrompt string
-	// DefaultAgentID names the Agent selected by default, overridable per
-	// question by ChatOptions.AgentID. Empty means no agent specialization.
-	DefaultAgentID string
-	// CompletionTimeoutSeconds bounds how long a single completion call to
-	// this endpoint is allowed to take (see httpchat.Client.Complete).
-	// <= 0 falls back to httpchat's own default. One turn can chain
-	// several completions (the tool-calling follow-up loop, plus the
-	// leaked-tool-call recovery retries), so this bounds each individual
-	// call, not the whole turn -- keep it comfortably under restapi's
-	// whole-turn cap (chatJobMaxRuntime, 10 minutes) for the FIRST call at
-	// least, since that one has no earlier partial response to fall back
-	// on if it times out. A turn no longer holds one HTTP request open, so
-	// nginx's proxy_read_timeout does not bound it.
-	CompletionTimeoutSeconds int
-	// Sampling holds the Default entry's own optional sampling parameters
-	// (see ChatSampling). Like MaxContextTokens and CompletionTimeoutSeconds
-	// above, this is a model-dependent property: it belongs to the built-in
-	// "Default" model entry here, and to each ChatModel row for the others.
-	// Use ResolveEffectiveChatModel/WithEffective to get the values that
-	// apply to the model actually serving a turn.
-	Sampling ChatSampling
-	// ThinkingSupported is the Default entry's own per-chat "thinking"
-	// switch configuration (see ChatThinking) -- thinking defaults on for
-	// every user whenever it's supported, no separate admin toggle for
-	// that (see DefaultModelSettings). ThinkingDefault is kept only
-	// because the persisted column still exists (mirrors
-	// ThinkingSupported on every write, never read back for its own
-	// value).
-	ThinkingSupported bool
-	ThinkingDefault   bool
-	// EnableThinking is RUNTIME-ONLY and never persisted (no column, no
-	// REST field): ChatService sets it on its per-turn endpoint copy to the
-	// effective thinking value, and only for a model that supports the
-	// switch. httpchat sends chat_template_kwargs.enable_thinking only when
-	// it is non-nil.
-	EnableThinking *bool
-	UpdatedAt      time.Time
-}
-
 // MaxChatCompletionTimeoutSeconds is the largest CompletionTimeoutSeconds an
 // admin may configure (30 minutes, matching httpchat's own client ceiling).
 const MaxChatCompletionTimeoutSeconds = 1800
@@ -193,8 +114,8 @@ const (
 	ChatMaxTokensMin = 1
 )
 
-// ChatSampling holds optional sampling parameters, either a model's defaults
-// (ChatModel/ChatEndpoint) or one chat's own overrides (POST /chat, pinned
+// ChatSampling holds optional sampling parameters, either a model's own
+// defaults (ChatModel) or one chat's own overrides (POST /chat, pinned
 // chats). A nil field is "unset": it is omitted from the completion request
 // so the backend applies its own default -- NOT zero, which is a valid
 // explicit value for Temperature and TopK. The JSON tags are the wire shape
@@ -281,8 +202,7 @@ type ChatThinking struct {
 	// chat page may offer a Thinking toggle.
 	Supported bool
 	// Default is the toggle's initial state -- always equal to Supported in
-	// practice (see ChatModel.Settings/ChatEndpoint.DefaultModelSettings),
-	// never independently settable.
+	// practice (see ChatModel.Settings), never independently settable.
 	Default bool
 }
 
@@ -302,46 +222,21 @@ func (t ChatThinking) Effective(req *bool) *bool {
 
 // ChatModelSettings is the set of properties that depend on which chat model
 // serves a turn: the context budget, the per-call completion timeout, an
-// optional extra system prompt, and the sampling parameters. Each ChatModel
-// row carries its own; the built-in Default entry keeps them on ChatEndpoint
-// (see DefaultModelSettings).
+// optional extra system prompt, and the sampling parameters. Every
+// ChatModel row carries its own (see ChatModel.Settings), including the
+// IsDefault-flagged row -- there is no more separate built-in "Default"
+// entry whose settings lived apart from every other row.
 type ChatModelSettings struct {
-	// MaxContextTokens: see ChatEndpoint.MaxContextTokens (0 = no trimming).
+	// MaxContextTokens: see ChatModel.MaxContextTokens (0 = no trimming).
 	MaxContextTokens int
-	// CompletionTimeoutSeconds: see ChatEndpoint.CompletionTimeoutSeconds
+	// CompletionTimeoutSeconds: see ChatModel.CompletionTimeoutSeconds
 	// (0 = httpchat's built-in default).
 	CompletionTimeoutSeconds int
 	// SystemPromptAddition, when non-blank, is injected as an extra leading
-	// system message right after ChatEndpoint.SystemPrompt.
+	// system message right after the serving ChatModel's own SystemPrompt.
 	SystemPromptAddition string
 	Sampling             ChatSampling
 	Thinking             ChatThinking
-}
-
-// DefaultModelSettings returns the settings of the built-in "Default" model
-// entry, which live on the endpoint itself. The Default entry has no
-// SystemPromptAddition: it just uses the global SystemPrompt.
-// Thinking.Default always mirrors Supported: a model that supports thinking
-// defaults it on for every user, with no separate per-model override.
-func (e ChatEndpoint) DefaultModelSettings() ChatModelSettings {
-	return ChatModelSettings{
-		MaxContextTokens:         e.MaxContextTokens,
-		CompletionTimeoutSeconds: e.CompletionTimeoutSeconds,
-		Sampling:                 e.Sampling,
-		Thinking:                 ChatThinking{Supported: e.ThinkingSupported, Default: e.ThinkingSupported},
-	}
-}
-
-// WithEffective returns a copy of e that talks to eff's upstream model with
-// eff's settings; every other field (BaseURL, APIKey, prompts, ...) is kept.
-func (e ChatEndpoint) WithEffective(eff EffectiveChatModel) ChatEndpoint {
-	e.Model = eff.Upstream
-	e.MaxContextTokens = eff.Settings.MaxContextTokens
-	e.CompletionTimeoutSeconds = eff.Settings.CompletionTimeoutSeconds
-	e.Sampling = eff.Settings.Sampling
-	e.ThinkingSupported = eff.Settings.Thinking.Supported
-	e.ThinkingDefault = eff.Settings.Thinking.Default
-	return e
 }
 
 // ChatCompletionReserveFraction is the fraction of a model's advertised max

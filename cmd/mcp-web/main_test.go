@@ -133,10 +133,9 @@ func TestWebFetchTool_Success(t *testing.T) {
 }
 
 // TestWebSearchTool_ResultCountCapsResults proves a positive resultCount
-// (from domain.ChatEndpoint.WebSearchResultCount, delivered as
-// WEB_SEARCH_RESULT_COUNT -- see main's own doc comment) actually reaches
-// the tool call and truncates the returned "results" array, exercised
-// through CallTool exactly as a real chat turn would invoke it.
+// (from this server's own -result-count flag, see parseFlags) actually
+// reaches the tool call and truncates the returned "results" array,
+// exercised through CallTool exactly as a real chat turn would invoke it.
 func TestWebSearchTool_ResultCountCapsResults(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"results":[{"title":"a"},{"title":"b"},{"title":"c"}],"query":"x"}`))
@@ -284,5 +283,42 @@ func TestTruncate(t *testing.T) {
 	}
 	if got := truncate("this is long", 4); got != "this... (truncated)" {
 		t.Errorf("expected a truncation note appended, got %q", got)
+	}
+}
+
+func TestParseFlags_Defaults(t *testing.T) {
+	baseURL, resultCount, err := parseFlags(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseURL != defaultSearxBaseURL {
+		t.Errorf("baseURL = %q, want %q", baseURL, defaultSearxBaseURL)
+	}
+	if resultCount != 0 {
+		t.Errorf("resultCount = %d, want 0", resultCount)
+	}
+}
+
+func TestParseFlags_Overrides(t *testing.T) {
+	baseURL, resultCount, err := parseFlags([]string{"-base-url", "http://10.0.0.5:8888/", "-result-count", "25"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if baseURL != "http://10.0.0.5:8888" {
+		t.Errorf("trailing slash should be trimmed, baseURL = %q", baseURL)
+	}
+	if resultCount != 25 {
+		t.Errorf("resultCount = %d, want 25", resultCount)
+	}
+}
+
+func TestParseFlags_Invalid(t *testing.T) {
+	for _, args := range [][]string{
+		{"-result-count", "-1"},
+		{"-nope"},
+	} {
+		if _, _, err := parseFlags(args); err == nil {
+			t.Errorf("parseFlags(%v) should fail", args)
+		}
 	}
 }

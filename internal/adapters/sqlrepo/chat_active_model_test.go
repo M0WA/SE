@@ -60,18 +60,18 @@ func TestSetActiveChatModel_ZeroTimesAndSecondUpsertOverwrite(t *testing.T) {
 	}
 }
 
-func TestSetChatEndpoint_DoesNotClobberActiveChatModel(t *testing.T) {
+func TestCreateChatModel_DoesNotClobberActiveChatModel(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
 	if err := repo.SetActiveChatModel(ctx, domain.ActiveChatModel{ModelID: "fast", UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{BaseURL: "http://x", Model: "m", Enabled: true, UpdatedAt: time.Now()}); err != nil {
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{ID: "fast", Model: "m", Enabled: true}); err != nil {
 		t.Fatal(err)
 	}
 	got, err := repo.GetActiveChatModel(ctx)
 	if err != nil || got.ModelID != "fast" {
-		t.Fatalf("endpoint save clobbered the active model: %+v, %v", got, err)
+		t.Fatalf("chat model save clobbered the active model: %+v, %v", got, err)
 	}
 }
 

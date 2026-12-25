@@ -217,9 +217,11 @@ paths:
       tags: [search]
       summary: Start one chat turn as a background job
       description: >-
-        Validates the request and starts the turn against the
-        admin-configured chat endpoint (/admin/api/chat-endpoint) as a
-        server-side job, answering 202 {job_id} at once -- the connection is
+        Validates the request and starts the turn against the admin-
+        activated chat model (see /admin/api/chat-active-model; the
+        IsDefault-flagged /admin/api/chat-models row when none is
+        explicitly activated) as a server-side job, answering 202 {job_id}
+        at once -- the connection is
         NOT held for the answer. Poll GET /chat/jobs/{id} for it (or stop it
         with DELETE). The turn runs on a context detached from this request,
         so a client that disconnects, locks its screen or reloads loses
@@ -322,7 +324,7 @@ paths:
             text/plain: { schema: { type: string } }
         "503":
           description: >-
-            Either the chat endpoint isn't configured (plain-text body), or,
+            Either no chat model is configured yet (plain-text body), or,
             with GPU mode enabled, the GPU host can't serve the turn right now
             (JSON body, error "gpu_mode_unavailable"): the GPU is in Vision
             mode, or an administrator is switching the instance's one active
@@ -366,9 +368,9 @@ paths:
           in: query
           required: false
           description: >-
-            Overrides ChatEndpointOptions.default_agent_id for this lookup
-            only, same as ChatRequest.agent_id -- omit (or send empty) to
-            use that default.
+            Overrides the active chat model's own default_agent_id for this
+            lookup only, same as ChatRequest.agent_id -- omit (or send empty)
+            to use that default.
           schema: { type: string }
       responses:
         "200":
@@ -1249,7 +1251,7 @@ paths:
             text/plain: { schema: { type: string } }
         "502": { $ref: "#/components/responses/BadGateway" }
         "503":
-          description: Chat is not configured, or the chat endpoint is disabled.
+          description: Chat is not configured, or the is_default chat model row is disabled.
           content:
             text/plain: { schema: { type: string } }
         "504":
@@ -2126,70 +2128,17 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
-  /admin/api/chat-endpoint:
-    get:
-      operationId: getChatEndpointConfig
-      tags: [admin]
-      summary: Get the current chat endpoint config
-      description: >-
-        Unlike the embedding endpoints (many blended providers), chat only
-        ever has one active configuration -- this is Get/Set on a single
-        row, not CRUD on a collection. Never fails just because nothing's
-        been saved yet: returns a zero-ish default (everything empty/false)
-        instead, same spirit as /admin/api/settings always succeeding.
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatEndpoint" }
-        "401": { $ref: "#/components/responses/Unauthorized" }
-        "403": { $ref: "#/components/responses/Forbidden" }
-        "503": { $ref: "#/components/responses/NotConfigured" }
-    patch:
-      operationId: updateChatEndpointConfig
-      tags: [admin]
-      summary: Upsert the chat endpoint config
-      description: >-
-        Full replace, not a merge, for every field except api_key: since a
-        GET/PATCH response never echoes the real key back (see
-        has_api_key), leaving api_key blank here preserves whatever's
-        already stored rather than clearing it -- clear_api_key is the
-        explicit way to actually remove it. The Default model entry's own
-        context budget, completion timeout and sampling (max_context_tokens,
-        completion_timeout_seconds, temperature, top_p, top_k,
-        max_output_tokens) live on this row, so an omitted sampling field
-        resets to null (the backend's own default), not to its previous
-        value -- send the whole body. 400 (text/plain) with
-        "max_context_tokens must not be negative", "completion_timeout_seconds
-        must not be negative", "completion_timeout_seconds must not exceed
-        1800", "temperature must be between 0 and 2", "top_p must be greater
-        than 0 and at most 1", "top_k must not be negative" or
-        "max_output_tokens must be greater than 0".
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: "#/components/schemas/ChatEndpointRequest" }
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema: { $ref: "#/components/schemas/ChatEndpoint" }
-        "400": { $ref: "#/components/responses/BadRequest" }
-        "405": { $ref: "#/components/responses/BadRequest" }
-        "503": { $ref: "#/components/responses/NotConfigured" }
-
   /admin/api/chat-vision:
     get:
       operationId: getChatVisionConfig
       tags: [admin]
       summary: Get the current chat vision settings
       description: >-
-        Single-row Get/Set, same shape as /admin/api/chat-endpoint, for the
-        same reason (one active configuration). Deliberately independent of
-        both the chat endpoint above and search's own embedding endpoints
+        Single-row Get/Set (one active configuration). Deliberately
+        independent of both the chat-models allow-list
+        (/admin/api/chat-models -- there is no more separate singleton chat
+        endpoint; every chat model row is fully self-contained, see
+        ChatModel) and search's own embedding endpoints
         (/admin/api/embeddings/endpoints), even where Similarity ends up
         referencing the same underlying model as search -- see
         similarity_provider_id. Never fails just because nothing's been
@@ -2329,9 +2278,9 @@ paths:
       tags: [admin]
       summary: List every configured MCP server
       description: >-
-        A list of many, like the embedding endpoints, unlike the single-row
-        chat endpoint above -- an admin can define several MCP (Model
-        Context Protocol) connections. Each active server's tools/list
+        A list of many, like the embedding endpoints and the chat-models
+        allow-list -- an admin can define several MCP (Model Context
+        Protocol) connections. Each active server's tools/list
         response is discovered fresh at the start of every chat turn and
         offered to the model as native tool-calling functions (see
         `mcpclient`/`MCPToolProvider`) -- this endpoint returns only the
@@ -2482,11 +2431,12 @@ paths:
       description: >-
         The allow-list an administrator picks the instance's ONE active chat
         model from (PUT /admin/api/chat-active-model); users never choose a
-        model. All rows share the single chat endpoint's base URL and API key;
-        only the model id sent upstream differs -- plus each row's own
+        model. Every row is fully independent -- its own base_url/api_key/
+        web-search defaults/system prompt/default agent, plus its own
         context budget, completion timeout, system prompt addition and
-        sampling (see ChatModelRequest). Unset sampling values are returned
-        as explicit null. Ordered by position, then name.
+        sampling (see ChatModel) -- including the one flagged is_default,
+        the row used when no explicit model id is activated. Unset sampling
+        values are returned as explicit null. Ordered by position, then name.
       responses:
         "200":
           description: OK
@@ -2506,18 +2456,24 @@ paths:
       description: >-
         The id is minted server-side from name (deduped). 400 on an empty
         or oversize name (max 100) or model (max 200), or a model value
-        already present in another row (case-sensitive), or an out-of-range
-        per-model setting (plain-text message: "max_context_tokens must not
-        be negative", "completion_timeout_seconds must not be negative",
+        already present in another row (case-sensitive), or an
+        out-of-range per-model setting
+        (plain-text message: "max_context_tokens must not be negative",
+        "completion_timeout_seconds must not be negative",
         "completion_timeout_seconds must not exceed 1800", "temperature must
         be between 0 and 2", "top_p must be greater than 0 and at most 1",
         "top_k must not be negative", "max_output_tokens must be greater than
         0", "system_prompt_addition too long"). When max_context_tokens is 0
-        the server makes a best-effort probe of the saved chat endpoint
-        (GET {base_url}/models, exact match on this row's model id, 25%
-        reserved for the completion) and stores the detected budget; any
-        failure (endpoint unset/unreachable, model not served right now)
-        stores 0 -- never a failed save.
+        the server makes a best-effort probe of this row's OWN base_url/
+        api_key (GET {base_url}/models, exact match on this row's model id,
+        25% reserved for the completion) and stores the detected budget; any
+        failure (base_url unset/unreachable, model not served right now, no
+        prober configured) stores 0 -- never a failed save. The very first
+        row ever created (an empty table) becomes is_default=true
+        regardless of what is_default says in the request body, so a fresh
+        instance always has exactly one default row the moment it has any
+        row at all (domain.HasExactlyOneDefault's invariant) -- every
+        later POST honors the request's own is_default.
       requestBody:
         required: true
         content:
@@ -2542,12 +2498,18 @@ paths:
         Full replace, same validation (and the same max_context_tokens: 0
         auto-detect) as POST -- the duplicate-model check excludes this row,
         and an omitted new field resets to 0 / "" / null, so send the whole
-        body. 409 when the row is the active chat model (or the target of a
-        running switch) and the update would disable it or change its
-        upstream model; renames, position edits and the per-model settings
-        (context budget, timeout, system prompt addition, sampling) stay
-        allowed on the active row and take effect on the next chat turn
-        without reloading the GPU backend.
+        body. is_default is the one exception to full-replace: omitting it
+        (or sending false) on the row that is CURRENTLY the default silently
+        keeps that row the default instead of un-defaulting the instance --
+        see ChatModelRequest.is_default. 409 (plain text) when: the row is
+        the active chat model (or the target of a running switch) and the
+        update would disable it or change its upstream model; or the row is
+        currently flagged is_default and the update would disable it
+        (make a different row the default first, via its own
+        is_default=true). Renames, position edits, is_default promotion and
+        the per-model settings (context budget, timeout, system prompt
+        addition, sampling) stay allowed on the active row and take effect
+        on the next chat turn without reloading the GPU backend.
       parameters:
         - name: id
           in: path
@@ -2574,8 +2536,11 @@ paths:
       tags: [admin]
       summary: Remove a selectable chat model
       description: >-
-        409 when the row is the active chat model (or the target of a running
-        switch) -- activate another model first.
+        409 (plain text) when the row is the active chat model (or the
+        target of a running switch) -- activate another model first; or
+        when the row is currently flagged is_default -- make a different
+        row the default first (its own is_default=true), then delete this
+        one.
       parameters:
         - name: id
           in: path
@@ -2597,7 +2562,7 @@ paths:
         Admin only (a signed-in regular user gets 403). The ONE chat model
         every user chats with, chosen by an administrator; there is no
         per-user or per-chat choice. active_model_id is a chat-models row id,
-        or "" for the chat endpoint's own model (default_model). While a
+        or "" for the row flagged is_default (default_model). While a
         switch runs, in_progress is true and target_model_id/target_model
         name what is being loaded. A failed switch keeps the old id and sets
         last_error. serving_model is what the GPU host reports it actually
@@ -2617,7 +2582,7 @@ paths:
       tags: [admin]
       summary: Set the instance's active chat model
       description: >-
-        Admin only. Validates model_id ("" = the chat endpoint's own model,
+        Admin only. Validates model_id ("" = the row flagged is_default,
         otherwise an ENABLED chat-models row; unknown or disabled is 400),
         then, with GPU mode enabled, starts the GPU host's chat backend reload
         IMMEDIATELY and in the background (it survives this request) and
@@ -4359,9 +4324,8 @@ components:
         web_search:
           type: boolean
           description: >-
-            Overrides the admin-configured chat endpoint's
-            web_search_enabled default for this question only -- omit to
-            use that default. Does not itself perform a search or fetch,
+            Overrides this turn's Web toggle default (on) for this question
+            only -- omit to use the default. Does not itself perform a search or fetch,
             and no longer decides which MCP servers are active either
             (every enabled, in-scope server's tools are always offered --
             see tool_settings for the per-chat, per-tool way to turn one
@@ -4371,9 +4335,9 @@ components:
         agent_id:
           type: string
           description: >-
-            Overrides ChatEndpointOptions.default_agent_id for this
-            question only -- omit (or send empty) to use that default. See
-            GET /agents for the list of agents a signed-in session may
+            Overrides the active chat model's own default_agent_id for
+            this question only -- omit (or send empty) to use that default.
+            See GET /agents for the list of agents a signed-in session may
             pick from.
         chat_id:
           type: string
@@ -4745,7 +4709,7 @@ components:
       properties:
         global_prompt_tokens:
           type: integer
-          description: Estimated size of ChatEndpointOptions.system_prompt, when set (0 otherwise).
+          description: Estimated size of the active chat model's own system_prompt, when set (0 otherwise).
         user_prompt_tokens:
           type: integer
           description: >-
@@ -4759,7 +4723,7 @@ components:
           type: integer
           description: >-
             Estimated size of the active agent's system_prompt (see GET
-            /agents, ChatRequest.agent_id/ChatEndpointOptions.
+            /agents, ChatRequest.agent_id/the active chat model's own
             default_agent_id), when one was active this turn (0 otherwise).
             Injected as a leading system message, after the user's custom
             prompt and before any MCP server prompts.
@@ -4786,9 +4750,9 @@ components:
         max_context_tokens:
           type: integer
           description: >-
-            The active model's context budget: its chat-models row's
-            max_context_tokens, or ChatEndpointOptions.max_context_tokens
-            while "Default" is active. Omitted (reads as 0) when no budget
+            The active model's context budget: its chat-models row's own
+            max_context_tokens (every row, including the IsDefault one, has
+            its own -- see ChatModel). Omitted (reads as 0) when no budget
             is configured, meaning trimming never happens. The only
             per-model number a public response carries.
 
@@ -4839,120 +4803,6 @@ components:
         thinking_supported:
           type: boolean
           description: The model's chat template understands enable_thinking.
-
-    ChatEndpointOptions:
-      type: object
-      allOf:
-        - $ref: "#/components/schemas/ChatSampling"
-        - $ref: "#/components/schemas/ChatThinkingSettings"
-      properties:
-        base_url: { type: string }
-        model: { type: string }
-        enabled:
-          type: boolean
-          description: Whether POST /chat will actually call out to this endpoint at all.
-        max_context_tokens:
-          type: integer
-          description: >-
-            The Default model entry's context budget (applies while "Default"
-            is the active model; every ChatModel row has its own, see
-            ChatModelRequest.max_context_tokens). Bounds how many tokens'
-            worth of conversation (leading system
-            messages + history) is sent to the model, approximated by
-            character count. Older messages are dropped first, always
-            keeping the most recent. On PATCH, 0 (or omitted) is
-            auto-detected from the model's advertised max context length (a
-            best-effort GET {base_url}/models call, reserving 25% for the
-            completion) rather than disabling trimming outright -- detection
-            failure falls back to 0, which DOES leave trimming off until a
-            save detects a value. Negative is rejected with 400.
-        web_search_enabled:
-          type: boolean
-          description: >-
-            The "Web" toggle's default (overridable per question via
-            ChatRequest.web_search): tells every active "stdio" MCP
-            server's process whether the Web toggle is on this turn, and
-            whether a web-search-specific system message is injected. This
-            endpoint never performs a search or fetch itself, and no
-            longer decides which MCP servers are active (see
-            PersistedChat.tool_settings for the per-chat, per-tool way to
-            turn one off instead).
-        web_search_base_url:
-          type: string
-          description: >-
-            A self-hosted SearXNG instance's base URL, e.g.
-            http://127.0.0.1:8888 -- passed to every active "stdio" MCP
-            server's spawned process as WEB_SEARCH_BASE_URL, so a
-            "web_search" tool knows which instance to query.
-        web_search_result_count:
-          type: integer
-          description: >-
-            Caps how many results the first-party mcp-web server's
-            "web_search" tool returns per call, passed to every active
-            "stdio" MCP server's spawned process as the
-            WEB_SEARCH_RESULT_COUNT environment variable. 0 means no cap --
-            SearXNG's own full result set is returned as-is. Keep this
-            generous (50+): too small a cap can leave the model with only
-            a couple of same-domain results, and nothing to fall back to
-            if that domain blocks fetching. A negative value is rejected
-            with 400.
-        system_prompt:
-          type: string
-          description: >-
-            When non-empty, injected as a leading system-role message ahead
-            of the rest of the conversation on every turn -- before any
-            active MCP server's own prompt, if any, so an admin-authored
-            persona/instruction always takes precedence. Invisible in the
-            rendered chat UI. Never dropped by max_context_tokens' context
-            trimming, even when the rest of the conversation is trimmed to
-            fit. Empty string (the default) injects nothing.
-        default_agent_id:
-          type: string
-          description: >-
-            Names the Agent (see /admin/api/agents) selected for a
-            conversation by default -- overridable per question via
-            ChatRequest.agent_id. Empty string (the default) means no
-            default agent: a turn with no per-question override runs with
-            no agent specialization at all. Not cross-checked against the
-            actual agents table -- a stale id just never resolves to
-            anything at chat time.
-        completion_timeout_seconds:
-          type: integer
-          description: >-
-            Bounds how long a single completion call to this endpoint may
-            take before it's given up on. One chat turn can make several
-            completion calls in a row (the tool-calling follow-up loop,
-            plus retries recovering from a model that emits a tool call as
-            literal text instead of a real one), each bounded
-            independently by this value -- not a shared budget for the
-            whole turn. 0 (or omitted) uses the built-in default (600s). The
-            Default model entry's timeout (every ChatModel row has its own).
-            Persisted (older versions silently dropped it). A negative value
-            or one over 1800 is rejected with 400.
-
-    ChatEndpointRequest:
-      description: >-
-        The request shape for PATCH /admin/api/chat-endpoint. api_key is
-        write-only -- a ChatEndpoint response never echoes it back (see its
-        own has_api_key). Leaving it blank means "keep whatever is already
-        stored," not "clear it" -- clear_api_key is the explicit way to
-        actually remove it.
-      allOf:
-        - $ref: "#/components/schemas/ChatEndpointOptions"
-        - type: object
-          properties:
-            api_key: { type: string, description: "Sent as an Authorization: Bearer header; optional. Blank preserves the existing value unless clear_api_key is set." }
-            clear_api_key: { type: boolean, default: false, description: "Removes the stored key instead of preserving it when api_key is left blank." }
-
-    ChatEndpoint:
-      allOf:
-        - $ref: "#/components/schemas/ChatEndpointOptions"
-        - type: object
-          properties:
-            has_api_key:
-              type: boolean
-              description: Whether an API key is stored for this endpoint -- its actual value is never returned.
-            updated_at: { type: string, format: date-time }
 
     ChatVisionSettingsOptions:
       type: object
@@ -5307,9 +5157,15 @@ components:
         size: { type: integer, format: int64 }
         created_at: { type: string, format: date-time }
 
-    ChatModelRequest:
+    ChatModelOptions:
+      description: >-
+        Every field domain.ChatModel carries EXCEPT id/has_api_key (response-
+        only) and api_key/clear_api_key (request-only, see ChatModelRequest)
+        -- shared by both ChatModelRequest and ChatModel so a response
+        schema never gains the write-only key fields (ChatEndpoint's old
+        split had the same shape: ChatEndpointOptions held every shared
+        field, ChatEndpointRequest alone added api_key/clear_api_key).
       type: object
-      required: [name, model]
       allOf:
         - $ref: "#/components/schemas/ChatSampling"
         - $ref: "#/components/schemas/ChatThinkingSettings"
@@ -5318,14 +5174,54 @@ components:
         model: { type: string, maxLength: 200, description: Upstream model id sent to the chat backend; unique among rows. }
         enabled: { type: boolean }
         position: { type: integer, description: Ascending sort order. }
+        is_default:
+          type: boolean
+          description: >-
+            Flags this row as the one used when no explicit model id is
+            chosen (the former ActiveChatModelRequest.model_id "" sentinel's
+            meaning). Exactly one row has is_default=true at all times, once
+            any row exists: setting it true here atomically clears it on
+            whichever row currently holds it. DELETE, or a PATCH that would
+            disable this row, is refused (409) while it is the current
+            default -- activate another row as the default first. A PATCH
+            that simply omits is_default (or sends it false) on the row
+            that IS currently the default is not an error either: it keeps
+            that row the default instead of silently un-defaulting the
+            instance -- the only way to take default status away from a row
+            is a different row's own is_default=true.
+        base_url:
+          type: string
+          description: >-
+            This model's own chat-completions endpoint base URL --
+            independent per row (formerly the one singleton chat
+            endpoint's own BaseURL, shared by every allow-list row; see
+            ChatModel's own description). May be left blank.
+        system_prompt:
+          type: string
+          description: >-
+            When non-empty, injected as a leading system-role message ahead
+            of the rest of the conversation on every turn this model serves
+            -- before any active MCP server's own prompt, if any, and
+            before system_prompt_addition. Invisible in the rendered chat
+            UI. Never dropped by max_context_tokens' context trimming.
+            Empty string (the default) injects nothing.
+        default_agent_id:
+          type: string
+          description: >-
+            Names the Agent (see /admin/api/agents) selected by default for
+            a turn this model serves -- overridable per question via
+            ChatRequest.agent_id. Empty string (the default) means no
+            default agent. Not cross-checked against the actual agents
+            table -- a stale id just never resolves to anything at chat
+            time.
         max_context_tokens:
           type: integer
           minimum: 0
           description: >-
             This model's context budget (estimated tokens of leading prompts
             plus history sent per turn; older messages are dropped first).
-            0 on POST/PATCH is auto-detected from the model's advertised max
-            context length (see POST /admin/api/chat-models); a stored 0
+            0 on POST/PATCH is auto-detected from this row's own base_url/
+            api_key/model (see POST /admin/api/chat-models); a stored 0
             means no trimming.
         completion_timeout_seconds:
           type: integer
@@ -5336,10 +5232,27 @@ components:
           type: string
           maxLength: 20000
           description: >-
-            Appended as a second system message right after the chat
-            endpoint's global system_prompt, whenever this model is the
-            active one. Empty (the default) adds nothing. Counts into the
-            global-prompt share of the token usage and is never trimmed.
+            Appended as a second system message right after this row's own
+            system_prompt, whenever this model is the active one. Empty
+            (the default) adds nothing. Counts into the global-prompt share
+            of the token usage and is never trimmed.
+
+    ChatModelRequest:
+      description: >-
+        The request shape for POST /admin/api/chat-models and
+        PATCH /admin/api/chat-models/{id}. api_key is write-only -- a
+        ChatModel response never echoes it back (see its own has_api_key).
+        Leaving it blank means "keep whatever is already stored" on a
+        PATCH (ignored on POST, which has no prior key) -- clear_api_key is
+        the explicit way to actually remove it.
+      type: object
+      required: [name, model]
+      allOf:
+        - $ref: "#/components/schemas/ChatModelOptions"
+        - type: object
+          properties:
+            api_key: { type: string, description: "Sent as an Authorization: Bearer header; optional. Blank preserves the existing value unless clear_api_key is set." }
+            clear_api_key: { type: boolean, default: false, description: "Removes the stored key instead of preserving it when api_key is left blank." }
 
     ChatActiveModelRequest:
       type: object
@@ -5349,16 +5262,16 @@ components:
           type: string
           maxLength: 20
           description: >-
-            Id of an enabled chat-models row, or "" for the chat endpoint's
-            own model. Required: omitting the field is a 400.
+            Id of an enabled chat-models row, or "" for the row flagged
+            is_default. Required: omitting the field is a 400.
 
     ChatActiveModelStatus:
       type: object
       required: [active_model_id, active_model, default_model, serving_model, in_progress, target_model_id, target_model, detail, last_error]
       properties:
-        active_model_id: { type: string, description: 'Persisted active chat-models row id; "" = endpoint default.' }
-        active_model: { type: string, description: The upstream model id that id resolves to right now (the endpoint default for "" or a stale id). }
-        default_model: { type: string, description: The chat endpoint's own model. }
+        active_model_id: { type: string, description: 'Persisted active chat-models row id; "" = the is_default-flagged row.' }
+        active_model: { type: string, description: The upstream model id that id resolves to right now (the is_default row's for "" or a stale id). }
+        default_model: { type: string, description: The is_default-flagged chat-models row's own model. }
         serving_model: { type: string, description: 'The model the GPU host reports it serves; "" when unknown (GPU mode off or unreachable).' }
         in_progress: { type: boolean, description: A switch is running. }
         target_model_id: { type: string, description: 'Row id being switched to (only meaningful while in_progress).' }
@@ -5369,11 +5282,19 @@ components:
         last_error_at: { type: string, format: date-time, description: Omitted when last_error is empty. }
 
     ChatModel:
+      description: >-
+        Every row is fully independent (its own base_url/api_key/web-search
+        defaults/system prompt/default agent), including the one flagged
+        is_default -- there is no more separate singleton "chat endpoint"
+        whose settings every row shared.
       allOf:
-        - $ref: "#/components/schemas/ChatModelRequest"
+        - $ref: "#/components/schemas/ChatModelOptions"
         - type: object
           properties:
             id: { type: string, description: Minted from name at creation; never changed. }
+            has_api_key:
+              type: boolean
+              description: Whether an API key is stored for this row -- its actual value is never returned.
 
     PersistedChatRequest:
       type: object

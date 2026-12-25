@@ -297,7 +297,7 @@ type promptRecorder struct {
 	n       int
 }
 
-func (p *promptRecorder) Complete(_ context.Context, _ domain.ChatEndpoint, messages []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+func (p *promptRecorder) Complete(_ context.Context, _ domain.ChatModel, messages []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
 	raw, _ := json.Marshal(messages)
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -323,7 +323,7 @@ func extrasChatFixture(t *testing.T, comp ports.ChatCompleter, servers *fakeMCPS
 	if servers != nil {
 		mcpServers, tools = servers, provider
 	}
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, mcpServers, tools, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(comp, mcpServers, tools, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	return newJobsFixtureWithService(t, svc)
 }
 
@@ -536,7 +536,7 @@ func (g *getFailsAfterOwnership) GetChat(ctx context.Context, owner, id string) 
 func TestRunChatJob_StoredChatUnreadableAtJobStartSkipsPersistenceButAnswers(t *testing.T) {
 	rec := &promptRecorder{replies: []domain.ChatMessage{{Role: domain.ChatRoleAssistant, Content: "ok"}}}
 	chats := newJobsChatStore()
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, rec, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(rec, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	f2 := newJobsFixtureWithStore(t, svc, chats, &getFailsAfterOwnership{fakeChatStore: chats})
 	id := f2.start(t, f2.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
 	job := f2.waitStatus(t, f2.alice, id, "done")

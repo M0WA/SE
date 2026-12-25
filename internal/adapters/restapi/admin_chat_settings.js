@@ -1,15 +1,3 @@
-  const chatEnabledEl = document.getElementById('chat-enabled');
-  const chatBaseURLEl = document.getElementById('chat-base-url');
-  const chatDefaultModelEl = document.getElementById('chat-default-model');
-  const chatAPIKeyEl = document.getElementById('chat-api-key');
-  const chatClearAPIKeyEl = document.getElementById('chat-clear-api-key');
-  const chatSystemPromptEl = document.getElementById('chat-system-prompt');
-  const chatWebSearchEnabledEl = document.getElementById('chat-web-search-enabled');
-  const chatWebSearchBaseURLEl = document.getElementById('chat-web-search-base-url');
-  const chatWebSearchResultCountEl = document.getElementById('chat-web-search-result-count');
-  const chatDefaultAgentEl = document.getElementById('chat-default-agent');
-  const chatSettingsStatusEl = document.getElementById('chat-settings-status');
-  const saveChatSettingsBtn = document.getElementById('save-chat-settings-btn');
   const chatTokenUsageEl = document.getElementById('chat-token-usage');
 
   const visionSimilarityEnabledEl = document.getElementById('vision-similarity-enabled');
@@ -38,48 +26,49 @@
   const saveGPUModeSettingsBtn = document.getElementById('save-gpu-mode-settings-btn');
   const gpuModeSettingsStatusEl = document.getElementById('gpu-mode-settings-status');
 
-  // enabledServerPrompts is populated once by loadChatEndpoint, then re-rendered on every prompt
-  // textarea change, so the split updates live without needing a save.
+  // enabledServerPrompts is populated once at load, then re-rendered on every per-row system-prompt
+  // edit, so the context-budget split updates live without needing a save.
   let enabledServerPrompts = [];
+  // agentOptionsCache is populated once at load: every configured agent (including disabled ones,
+  // so one can be pre-selected before enabling), used to build the "Default agent" select inside
+  // every row's own detail form (buildSettingsForm) -- there is no more single page-level select.
+  let agentOptionsCache = [];
 
-  // Per-model settings (context budget, completion timeout, system prompt addition, sampling) live
-  // on each model row; the Default entry's own values live on the chat endpoint (the same
-  // /admin/api/chat-endpoint body this page already loads). defaultSettings is that Default
-  // state: populated by applyChatEndpoint, so saveChatEndpoint can send it even if the Default
-  // row's detail form was never opened. Sampling nulls are preserved (null = backend default,
-  // which is not the same thing as 0).
-  const defaultSettings = { model: '', max_context_tokens: 0, completion_timeout_seconds: 0, temperature: null, top_p: null, top_k: null, max_output_tokens: null, thinking_supported: false };
-
-  // nullable maps a missing/undefined JSON value to null, so a row/endpoint without a sampling key
-  // reads as "unset" rather than undefined.
+  // nullable maps a missing/undefined JSON value to null, so a row without a sampling key reads as
+  // "unset" rather than undefined.
   function nullable(v) {
     return v === undefined || v === null ? null : v;
   }
 
-  // The active model's budget and system-prompt addition, as the donut and the server see them: a
-  // row's own values, or the Default entry's for "" (or a stale id, matching the server's
-  // fallback). The open detail form's draft wins over the saved value, so the chart previews an
-  // edit live; Default has no system prompt addition.
-  function activeSettings() {
+  // The active model's budget, system prompt and system-prompt addition, as the donut and the
+  // server see them: the active row's own values -- or, for a legacy persisted "" (or a stale,
+  // no-longer-enabled id), whichever row is flagged IsDefault, matching the server's own fallback
+  // (domain.ResolveActiveChatModel). The open detail form's draft wins over the saved value, so
+  // the chart previews an edit live.
+  function activeRow() {
     const id = activeStatus ? activeStatus.active_model_id || '' : '';
-    const row = id === '' ? null : chatModelsCache.find((m) => m.id === id);
-    const key = row ? id : '';
+    return chatModelsCache.find((m) => m.id === id) || (id === '' ? chatModelsCache.find((m) => m.is_default) : undefined);
+  }
+
+  function activeSettings() {
+    const row = activeRow();
+    const key = row ? row.id : '';
     if (openDetail && openDetail.key === key) {
       const d = readSettings(openDetail.inputs);
-      return { max: d.max_context_tokens, addition: d.system_prompt_addition || '' };
+      return { max: d.max_context_tokens, prompt: d.system_prompt || '', addition: d.system_prompt_addition || '' };
     }
-    if (row) return { max: row.max_context_tokens || 0, addition: row.system_prompt_addition || '' };
-    return { max: defaultSettings.max_context_tokens, addition: '' };
+    if (row) return { max: row.max_context_tokens || 0, prompt: row.system_prompt || '', addition: row.system_prompt_addition || '' };
+    return { max: 0, prompt: '', addition: '' };
   }
 
   // renderTokenUsageDonut is the settings-page counterpart of index.js's per-turn donut: with no
-  // live turn to read, it estimates each piece from the form via admin.js's estimateTokensClient.
-  // Prompts are shown against the active model's max conversation length as "remaining" budget; at
-  // 0 budget, it just compares the two prompt pieces.
+  // live turn to read, it estimates each piece from the active row's own fields via admin.js's
+  // estimateTokensClient. Prompts are shown against the active model's max conversation length as
+  // "remaining" budget; at 0 budget, it just compares the two prompt pieces.
   function renderTokenUsageDonut() {
     clear(chatTokenUsageEl);
     const active = activeSettings();
-    const globalTokens = estimateTokensClient(chatSystemPromptEl.value) + estimateTokensClient(active.addition);
+    const globalTokens = estimateTokensClient(active.prompt) + estimateTokensClient(active.addition);
     const toolTokens = enabledServerPrompts.reduce((sum, p) => sum + estimateTokensClient(p), 0);
     const segments = [
       { label: 'Global prompt', value: globalTokens, color: 'var(--chart-1)' },
@@ -92,51 +81,13 @@
     chatTokenUsageEl.appendChild(buildDonutLegend(segments));
   }
 
-  chatSystemPromptEl.addEventListener('input', renderTokenUsageDonut);
-
-  // applyChatEndpoint mirrors admin_embedding_endpoint.js's API-key masking: the server never
-  // echoes a stored key, so the field starts blank; has_api_key only drives the placeholder/
-  // remove-key UI.
-  function applyChatEndpoint(c) {
-    chatEnabledEl.checked = !!c.enabled;
-    chatBaseURLEl.value = c.base_url || '';
-    chatDefaultModelEl.value = c.model || '';
-    chatAPIKeyEl.value = '';
-    chatAPIKeyEl.placeholder = c.has_api_key ? 'Leave blank to keep the current key' : '';
-    chatClearAPIKeyEl.checked = false;
-    chatClearAPIKeyEl.disabled = !c.has_api_key;
-    chatSystemPromptEl.value = c.system_prompt || '';
-    chatWebSearchEnabledEl.checked = !!c.web_search_enabled;
-    chatWebSearchBaseURLEl.value = c.web_search_base_url || '';
-    chatWebSearchResultCountEl.value = c.web_search_result_count || 0;
-    chatDefaultAgentEl.value = c.default_agent_id || '';
-    defaultSettings.model = c.model || '';
-    defaultSettings.max_context_tokens = c.max_context_tokens || 0;
-    defaultSettings.completion_timeout_seconds = c.completion_timeout_seconds || 0;
-    defaultSettings.temperature = nullable(c.temperature);
-    defaultSettings.top_p = nullable(c.top_p);
-    defaultSettings.top_k = nullable(c.top_k);
-    defaultSettings.max_output_tokens = nullable(c.max_output_tokens);
-    defaultSettings.thinking_supported = !!c.thinking_supported;
-    // The Models table's Default row summarizes these, and its detail form is built from them.
-    if (chatModelsLoaded) renderModelsTable();
-  }
-
-  // loadAgentOptions populates "Default agent" from every configured agent, including disabled
-  // ones (so one can be pre-selected before enabling). Best-effort: a failure just leaves the
-  // built-in "(none)" option.
+  // loadAgentOptions populates agentOptionsCache from every configured agent. Best-effort: a
+  // failure just leaves it empty, so every row's "Default agent" select falls back to "(none)".
   async function loadAgentOptions() {
-    while (chatDefaultAgentEl.options.length > 1) chatDefaultAgentEl.remove(1);
     try {
-      const agents = await getJSON('/admin/api/agents');
-      for (const a of agents) {
-        const opt = document.createElement('option');
-        opt.value = a.id;
-        opt.textContent = a.name;
-        chatDefaultAgentEl.appendChild(opt);
-      }
+      agentOptionsCache = await getJSON('/admin/api/agents');
     } catch (err) {
-      // Leave just the "(none)" option in place.
+      agentOptionsCache = [];
     }
   }
 
@@ -154,79 +105,10 @@
       console.error('loading MCP server prompts for context-budget preview failed:', err);
       enabledServerPrompts = [];
     }
-  }
-
-  // The chat-endpoint fetch, loadEnabledServerPrompts, and loadAgentOptions hit disjoint endpoints
-  // -- run concurrently, not three round-trips in sequence. loadAgentOptions must finish before
-  // applyChatEndpoint sets the select (Promise.allSettled guarantees this).
-  async function loadChatEndpoint() {
-    const [endpointResult] = await Promise.allSettled([
-      getJSON('/admin/api/chat-endpoint'),
-      loadEnabledServerPrompts(),
-      loadAgentOptions(),
-    ]);
-    if (endpointResult.status === 'fulfilled') {
-      applyChatEndpoint(endpointResult.value);
-    } else {
-      chatSettingsStatusEl.style.color = 'var(--accent)';
-      chatSettingsStatusEl.textContent = 'Could not load chat settings: ' + endpointResult.reason.message;
-    }
     renderTokenUsageDonut();
   }
 
-  // currentDefaultSettings is the Default entry's values to save: the open Default detail form's
-  // draft if there is one, else the loaded state (so they are sent even when never opened).
-  function currentDefaultSettings() {
-    if (openDetail?.key === '') return readSettings(openDetail.inputs);
-    return defaultSettings;
-  }
-
-  // saveChatEndpoint resolves true on success, false when the save failed (the reason is in the
-  // status line), so the Default row's detail form can react to either.
-  async function saveChatEndpoint() {
-    setButtonLoading(saveChatSettingsBtn, true, 'Saving…');
-    chatSettingsStatusEl.textContent = '';
-    const dflt = currentDefaultSettings();
-    try {
-      await patchJSON('/admin/api/chat-endpoint', {
-        base_url: chatBaseURLEl.value,
-        api_key: chatAPIKeyEl.value,
-        clear_api_key: chatClearAPIKeyEl.checked,
-        model: chatDefaultModelEl.value,
-        completion_timeout_seconds: dflt.completion_timeout_seconds,
-        temperature: dflt.temperature,
-        top_p: dflt.top_p,
-        top_k: dflt.top_k,
-        max_output_tokens: dflt.max_output_tokens,
-        thinking_supported: !!dflt.thinking_supported,
-        enabled: chatEnabledEl.checked,
-        system_prompt: chatSystemPromptEl.value,
-        max_context_tokens: dflt.max_context_tokens,
-        web_search_enabled: chatWebSearchEnabledEl.checked,
-        web_search_base_url: chatWebSearchBaseURLEl.value,
-        web_search_result_count: Number.parseInt(chatWebSearchResultCountEl.value, 10) || 0,
-        default_agent_id: chatDefaultAgentEl.value,
-      });
-      chatSettingsStatusEl.style.color = 'var(--ink-muted)';
-      chatSettingsStatusEl.textContent = 'Saved.';
-      // Re-fetch so the API-key field reflects the masked state, not what was just typed --
-      // same post-save refresh as admin_embedding_endpoint.js.
-      await loadChatEndpoint();
-      // The Model dropdown's "Default (<id>)" label shows the endpoint's model id, so refresh it too.
-      await loadActiveModel();
-      return true;
-    } catch (err) {
-      chatSettingsStatusEl.style.color = 'var(--accent)';
-      chatSettingsStatusEl.textContent = 'Could not save: ' + err.message;
-      return false;
-    } finally {
-      setButtonLoading(saveChatSettingsBtn, false);
-    }
-  }
-
-  saveChatSettingsBtn.addEventListener('click', saveChatEndpoint);
-
-  // ---- Model select (Chat endpoint section): the one chat model every user talks to (admin-only switch) ----
+  // ---- Model select (Active model section): the one chat model every user talks to (admin-only switch) ----
   const activeModelSelectEl = document.getElementById('active-model-select');
   const applyActiveModelBtn = document.getElementById('apply-active-model-btn');
   const activeModelStatusEl = document.getElementById('active-model-status');
@@ -242,9 +124,17 @@
 
   function chatModelLabel(id) {
     const row = chatModelsCache.find((m) => m.id === id);
-    return row ? row.name : id;
+    if (!row) return id;
+    const defaultSuffix = row.is_default ? ' (default)' : '';
+    return row.name + defaultSuffix;
   }
 
+  // activeModelName displays id: a real row's own name, or for "" (a legacy persisted value from
+  // before every model became its own row -- see domain.ChatModel's own doc comment on the
+  // migration) the row flagged IsDefault's model id, same fallback the server itself applies
+  // (domain.ResolveActiveChatModel). "" is never offered as a selectable choice below (see
+  // renderActiveModelSelect) -- a NEW switch always names a real row -- but it can still be the
+  // persisted value from before this migration, so it must still render sensibly.
   function activeModelName(id, st) {
     if (id === '') return st.default_model ? 'Default (' + st.default_model + ')' : 'Default';
     return chatModelLabel(id);
@@ -258,20 +148,23 @@
     activeModelSelectEl.appendChild(opt);
   }
 
-  // renderActiveModelSelect rebuilds the dropdown: Default, then every enabled row. Names are
-  // admin-typed, so they only ever go in via textContent. A selected id that is no longer an
-  // enabled row gets a disabled "(removed)" option so the select never shows a wrong value.
+  // renderActiveModelSelect rebuilds the dropdown from every enabled row (the one flagged
+  // IsDefault is labeled "(default)"), named for itself -- no separate leading "Default" sentinel
+  // option, since every model (including the default one) is now a real, independently selectable
+  // row. Names are admin-typed, so they only ever go in via textContent. A selected id that no
+  // longer matches an enabled row (a stale id, or a legacy "" from before this migration -- see
+  // activeModelName) gets a disabled synthetic option so the select never shows a wrong value.
   function renderActiveModelSelect(st) {
     const keep = activeModelDirty ? activeModelSelectEl.value : null;
     clear(activeModelSelectEl);
-    addActiveModelOption('', activeModelName('', st));
     const enabled = chatModelsCache.filter((m) => m.enabled);
-    for (const m of enabled) addActiveModelOption(m.id, m.name);
+    for (const m of enabled) addActiveModelOption(m.id, chatModelLabel(m.id));
     let want = st.in_progress ? st.target_model_id : st.active_model_id;
     if (keep !== null) want = keep;
     want = want || '';
-    if (want !== '' && !enabled.some((m) => m.id === want)) {
-      addActiveModelOption(want, want + ' (removed)', true);
+    if (!enabled.some((m) => m.id === want)) {
+      const label = want === '' ? activeModelName('', st) : want + ' (removed)';
+      addActiveModelOption(want, label, true);
     }
     activeModelSelectEl.value = want;
   }
@@ -370,14 +263,13 @@
   const addChatModelBtn = document.getElementById('add-chat-model-btn');
   const chatModelAddStatusEl = document.getElementById('chat-model-add-status');
 
-  // chatModelsLoaded: the models list fetched successfully at least once, so the table (with its
-  // Default row, which also needs the endpoint's values) can be drawn.
+  // chatModelsLoaded: the models list fetched successfully at least once.
   let chatModelsLoaded = false;
-  // openDetail is the one expanded detail row: { key, tr, inputs } -- key is the model id ('' for
-  // the Default entry). Reset on every render; null when nothing is expanded.
+  // openDetail is the one expanded detail row: { key, tr, inputs } -- key is the model id. Reset
+  // on every render; null when nothing is expanded.
   let openDetail = null;
   let detailSeq = 0;
-  const DETAIL_COLUMNS = 8;
+  const DETAIL_COLUMNS = 9;
 
   function setChatModelsError(msg) {
     chatModelsStatusEl.style.color = 'var(--accent)';
@@ -391,14 +283,25 @@
   }
 
   // chatModelBody builds the COMPLETE PATCH/POST body from a row: PATCH is a full replace, so
-  // every field has to be sent or it resets to 0/''/null. Sampling stays null when unset (null is
-  // "backend default"; 0 is a real value).
+  // every field has to be sent or it resets to 0/''/null/false. Sampling stays null when unset
+  // (null is "backend default"; 0 is a real value). api_key/clear_api_key follow the shared
+  // redacted-secret convention (admin_embedding_endpoint.js's requestBody): m.api_key is only ever
+  // set by a just-read detail form (readSettings) -- the cached row from the server never carries
+  // one (see chatModelResponse's has_api_key), so a plain re-save (e.g. toggling Enabled) sends
+  // api_key: '' + clear_api_key: false, which the server's resolveUpdatedAPIKey convention reads
+  // as "leave the stored key alone."
   function chatModelBody(m) {
     return {
       name: m.name,
       model: m.model,
       enabled: m.enabled,
       position: m.position || 0,
+      is_default: !!m.is_default,
+      base_url: m.base_url || '',
+      api_key: m.api_key || '',
+      clear_api_key: !!m.clear_api_key,
+      system_prompt: m.system_prompt || '',
+      default_agent_id: m.default_agent_id || '',
       max_context_tokens: m.max_context_tokens || 0,
       completion_timeout_seconds: m.completion_timeout_seconds || 0,
       system_prompt_addition: m.system_prompt_addition || '',
@@ -491,13 +394,42 @@
   const HINT_CONTEXT = '0 = auto-detect on save from the model; only works while the backend serves this model, otherwise stays 0 = no trimming. Bounds how much conversation (leading prompts plus message history, estimated by character count) is sent per turn; older messages are dropped first. Auto-detect stores 75% of the model\'s own max context length, reserving the rest for its reply.';
   const HINT_TIMEOUT = '0 = 600s (10 min) built-in default, at most 1800. How long a single completion call may take before it is given up on (every call of a turn, including tool-calling rounds, is bounded independently). A whole chat turn is additionally capped at 10 minutes, whatever this is set to.';
   const HINT_THINKING_SUPPORTED = 'Tick when this model\'s chat template understands the enable_thinking switch (e.g. Qwen3-style reasoning models). The chat page then shows a Thinking toggle, on by default, and every request to this model carries chat_template_kwargs {"enable_thinking": true/false}. Leave unticked for a model without one -- nothing is sent and the toggle stays hidden.';
-  const HINT_ADDITION = 'Appended as a second system message, right after the global system prompt (System prompt below). Empty = none.';
+  const HINT_ADDITION = 'Appended as a second system message, right after this row\'s own System prompt. Empty = none.';
   const HINT_MAX_OUTPUT = 'Sent as max_tokens. Reasoning models spend thinking tokens against this limit, so too low a value can cut the answer off.';
+  const HINT_BASE_URL = 'OpenAI-compatible chat-completions API base URL, e.g. http://localhost:8000/v1 -- POSTed to <base_url>/chat/completions.';
+  const HINT_API_KEY = 'Sent as an Authorization: Bearer header. Optional for a local server. Leave blank when editing to keep the currently stored key.';
+  const HINT_CLEAR_API_KEY = 'Removes the stored key on save instead of keeping it.';
+  const HINT_SYSTEM_PROMPT = 'Injected as a system message before every turn this row serves, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.';
+  const HINT_DEFAULT_AGENT = 'Selects an admin-defined agent (Settings -> Chat -> Agents) whose own specialization system prompt is injected on every turn this row serves, in addition to the System prompt above -- overridable per question from the chat page itself. "(none)" means no agent specialization at all.';
 
-  // buildSettingsForm builds the field grid for one model: v is a plain values object
-  // (name/model/position/max_context_tokens/.../max_output_tokens). opts.identity adds Display
-  // name / Model id / Position, opts.addition the system prompt addition (the Default entry has
-  // neither). Returns { el, inputs }; inputs are read back with readSettings.
+  // agentSelectInput builds the "Default agent" <select> for one detail form from
+  // agentOptionsCache -- "(none)" first, then every configured agent (admin-typed names, so only
+  // ever set via textContent).
+  function agentSelectInput(id, selected) {
+    const el = document.createElement('select');
+    el.id = id;
+    el.className = 'field';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = '(none)';
+    el.appendChild(none);
+    for (const a of agentOptionsCache) {
+      const opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name;
+      el.appendChild(opt);
+    }
+    el.value = selected || '';
+    return el;
+  }
+
+  // buildSettingsForm builds the field grid for one model: v is a plain values object with every
+  // domain.ChatModel-shaped field this form edits (name/model/position/base_url/has_api_key/
+  // web_search_*/system_prompt/default_agent_id/max_context_tokens/.../max_output_tokens).
+  // opts.identity adds Display name / Model id / Position (the Add-model form keeps those as
+  // separate top-level fields instead). Every row -- there is no more separate "Default entry"
+  // shape -- gets its own connection, web search, system prompt and agent fields. Returns
+  // { el, inputs }; inputs are read back with readSettings.
   function buildSettingsForm(prefix, v, opts) {
     const grid = document.createElement('div');
     grid.className = 'chat-model-detail-grid';
@@ -506,13 +438,6 @@
       inputs[key] = input;
       grid.appendChild(detailRow(input, label, hint, wide));
     };
-    if (opts.identity) {
-      add('name', detailInput(prefix + '-name', 'text', v.name, { maxlength: '100' }), 'Display name', 'Label shown in the Model dropdown (up to 100 characters).');
-      add('model', detailInput(prefix + '-model', 'text', v.model, { maxlength: '200' }), 'Model id', 'Sent as the request\'s model field to the chat endpoint (up to 200 characters). Must be unique in this list. The active model\'s id can\'t be changed.');
-      add('position', detailInput(prefix + '-position', 'number', v.position || 0, { step: '1' }), 'Position', 'Ascending sort order in the Model dropdown; ties sort by name.');
-    }
-    add('maxContext', detailInput(prefix + '-max-context', 'number', v.max_context_tokens || 0, { step: '1', min: '0' }), 'Max context tokens', HINT_CONTEXT);
-    add('timeout', detailInput(prefix + '-timeout', 'number', v.completion_timeout_seconds || 0, { step: '1', min: '0', max: '1800' }), 'Completion timeout (s)', HINT_TIMEOUT);
     const checkRow = (key, id, checked, label, hint) => {
       const input = document.createElement('input');
       input.type = 'checkbox';
@@ -528,11 +453,22 @@
       row.appendChild(lab);
       row.appendChild(hintButton(hint));
       grid.appendChild(row);
+      return input;
     };
-    checkRow('thinkingSupported', prefix + '-thinking-supported', v.thinking_supported, 'Supports thinking switch', HINT_THINKING_SUPPORTED);
-    if (opts.addition) {
-      add('addition', detailInput(prefix + '-addition', 'textarea', v.system_prompt_addition || '', { rows: '6' }), 'System prompt addition', HINT_ADDITION, true);
+    if (opts.identity) {
+      add('name', detailInput(prefix + '-name', 'text', v.name, { maxlength: '100' }), 'Display name', 'Label shown in the Model dropdown (up to 100 characters).');
+      add('model', detailInput(prefix + '-model', 'text', v.model, { maxlength: '200' }), 'Model id', 'Sent as the request\'s model field to this row\'s own chat endpoint (up to 200 characters). Must be unique in this list. The active model\'s id can\'t be changed.');
+      add('position', detailInput(prefix + '-position', 'number', v.position || 0, { step: '1' }), 'Position', 'Ascending sort order in the Model dropdown; ties sort by name.');
     }
+    add('baseURL', detailInput(prefix + '-base-url', 'text', v.base_url || '', { placeholder: 'http://localhost:8000/v1' }), 'Base URL', HINT_BASE_URL);
+    add('apiKey', detailInput(prefix + '-api-key', 'password', '', { autocomplete: 'new-password', placeholder: v.has_api_key ? 'Leave blank to keep the current key' : '' }), 'API key', HINT_API_KEY);
+    checkRow('clearAPIKey', prefix + '-clear-api-key', false, 'Remove the stored API key', HINT_CLEAR_API_KEY).disabled = !v.has_api_key;
+    add('systemPrompt', detailInput(prefix + '-system-prompt', 'textarea', v.system_prompt || '', { rows: '8' }), 'System prompt', HINT_SYSTEM_PROMPT, true);
+    add('defaultAgent', agentSelectInput(prefix + '-default-agent', v.default_agent_id), 'Default agent', HINT_DEFAULT_AGENT);
+    add('maxContext', detailInput(prefix + '-max-context', 'number', v.max_context_tokens || 0, { step: '1', min: '0' }), 'Max context tokens', HINT_CONTEXT);
+    add('timeout', detailInput(prefix + '-timeout', 'number', v.completion_timeout_seconds || 0, { step: '1', min: '0', max: '1800' }), 'Completion timeout (s)', HINT_TIMEOUT);
+    checkRow('thinkingSupported', prefix + '-thinking-supported', v.thinking_supported, 'Supports thinking switch', HINT_THINKING_SUPPORTED);
+    add('addition', detailInput(prefix + '-addition', 'textarea', v.system_prompt_addition || '', { rows: '6' }), 'System prompt addition', HINT_ADDITION, true);
     const sampling = document.createElement('fieldset');
     sampling.className = 'chat-model-sampling';
     const legend = document.createElement('legend');
@@ -560,9 +496,15 @@
   }
 
   // readSettings reads a form built by buildSettingsForm back into API fields. Context/timeout
-  // blank -> 0; sampling blank -> null. system_prompt_addition only when the form has one.
+  // blank -> 0; sampling blank -> null. api_key blank means "unchanged" server-side (see
+  // chatModelBody's doc comment) unless clear_api_key is set.
   function readSettings(inputs) {
-    const out = {
+    return {
+      base_url: inputs.baseURL.value,
+      api_key: inputs.apiKey.value,
+      clear_api_key: inputs.clearAPIKey.checked,
+      system_prompt: inputs.systemPrompt.value,
+      default_agent_id: inputs.defaultAgent.value,
       max_context_tokens: Number.parseInt(inputs.maxContext.value, 10) || 0,
       completion_timeout_seconds: Number.parseInt(inputs.timeout.value, 10) || 0,
       temperature: nullableNumber(inputs.temperature, Number),
@@ -570,9 +512,8 @@
       top_k: nullableNumber(inputs.topK, (r) => Number.parseInt(r, 10)),
       max_output_tokens: nullableNumber(inputs.maxOutput, (r) => Number.parseInt(r, 10)),
       thinking_supported: inputs.thinkingSupported.checked,
+      system_prompt_addition: inputs.addition.value,
     };
-    if (inputs.addition) out.system_prompt_addition = inputs.addition.value;
-    return out;
   }
 
   function closeDetail() {
@@ -592,9 +533,8 @@
   }
 
   // toggleDetail expands the detail <tr> directly under rowTr (one open at a time; toggling the
-  // open one closes it). save(errEl, inputs) does the persisting; note is an optional line shown
-  // above the buttons.
-  function toggleDetail(key, rowTr, btn, values, opts, save, note) {
+  // open one closes it). save(errEl, inputs) does the persisting.
+  function toggleDetail(key, rowTr, btn, values, opts, save) {
     const wasOpen = openDetail && openDetail.key === key;
     closeDetail();
     if (wasOpen) return;
@@ -604,12 +544,6 @@
     const td = document.createElement('td');
     td.colSpan = DETAIL_COLUMNS;
     td.appendChild(form.el);
-    if (note) {
-      const p = document.createElement('p');
-      p.className = 'lede chat-model-detail-note';
-      p.textContent = note;
-      td.appendChild(p);
-    }
     const errEl = document.createElement('span');
     errEl.className = 'error-text chat-model-detail-error';
     const actions = document.createElement('div');
@@ -651,38 +585,31 @@
     return btn;
   }
 
-  // saveDefaultDetail persists the Default entry's values with the whole page form (they live on
-  // the chat endpoint), then mirrors a failure into the detail form's own error line.
-  async function saveDefaultDetail(errEl) {
-    errEl.textContent = '';
-    if (!(await saveChatEndpoint())) errEl.textContent = chatSettingsStatusEl.textContent;
+  // makeDefaultButton is the Default column's one clear action for a non-default row: PATCHes
+  // just is_default -- the server (demoteOtherDefault) atomically clears it on whichever other
+  // row currently holds it, so there is never a moment with zero or two default rows (see
+  // domain.ChatModel.IsDefault's own doc comment). A free-typed checkbox someone could tick on
+  // every row (or none) would not give that atomicity; a single "make this one the default" action
+  // per row does.
+  function makeDefaultButton(m) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'text-button';
+    btn.textContent = 'Make default';
+    btn.addEventListener('click', () => saveChatModelRow(m, { is_default: true }));
+    return btn;
   }
 
-  // defaultRowCells is the always-first row: the endpoint's own model id and settings. It can be
-  // edited but never disabled, re-ordered or deleted. There's no separate admin-settable name for
-  // this row -- only the one value shared with the Model column below -- so Name mirrors Model
-  // exactly, rather than a fixed literal: a real incident had this row's Name hardcoded to
-  // whatever model happened to be configured when this code was written
-  // ("RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic"), which silently went stale the moment an admin
-  // repointed the Default entry at a different model -- the Name column kept showing the old one
-  // forever, independent of what was actually configured or serving.
-  function defaultRowCells() {
-    const d = defaultSettings;
-    const actions = document.createElement('td');
-    actions.className = 'actions';
-    const btn = editButton(() => {
-      const tr = btn.closest('tr');
-      toggleDetail('', tr, btn, d, { identity: false, addition: false }, saveDefaultDetail,
-        'Saved together with Save chat settings (these values live on the chat endpoint).');
-    });
-    actions.appendChild(btn);
-    const currentModel = chatDefaultModelEl.value || d.model || '(not set)';
-    return [
-      textCell(currentModel), textCell(currentModel), textCell('always'),
-      textCell(contextSummary(d.max_context_tokens)), textCell(timeoutSummary(d.completion_timeout_seconds)),
-      textCell(thinkingSummary(d.thinking_supported)),
-      textCell('-'), actions,
-    ];
+  // defaultCell is the Models table's "default" column: the row flagged IsDefault just says so
+  // (no action -- it already is); every other row gets makeDefaultButton.
+  function defaultCell(m) {
+    const td = document.createElement('td');
+    if (m.is_default) {
+      td.textContent = 'Default';
+    } else {
+      td.appendChild(makeDefaultButton(m));
+    }
+    return td;
   }
 
   function chatModelRowCells(m) {
@@ -690,14 +617,18 @@
     enabled.type = 'checkbox';
     enabled.checked = !!m.enabled;
     enabled.setAttribute('aria-label', 'Enabled');
-    // Toggling Enabled saves immediately (full body: the saved row with only enabled changed).
+    // Toggling Enabled saves immediately (full body: the saved row with only enabled changed). A
+    // refusal (disabling the active or the default row) reloads the list so the checkbox snaps
+    // back, and shows the server's own refusal message on the section status line (see
+    // saveChatModelRow) -- msgChatModelIsActive/msgChatModelIsDefault, never a raw unexplained
+    // failure.
     enabled.addEventListener('change', () => saveChatModelRow(m, { enabled: enabled.checked }));
     const enabledCell = document.createElement('td');
     enabledCell.appendChild(enabled);
     const actions = document.createElement('td');
     actions.className = 'actions';
     const editBtn = editButton(() => {
-      toggleDetail(m.id, editBtn.closest('tr'), editBtn, m, { identity: true, addition: true },
+      toggleDetail(m.id, editBtn.closest('tr'), editBtn, m, { identity: true },
         (errEl, inputs) => saveChatModelRow(m, Object.assign(readSettings(inputs), {
           name: inputs.name.value,
           model: inputs.model.value,
@@ -709,27 +640,29 @@
     delBtn.type = 'button';
     delBtn.className = 'text-button';
     setIconLabel(delBtn, 'delete', 'Delete');
+    // A refusal (deleting the active or the default row) shows the server's own message on the
+    // section status line (see deleteChatModel) -- same refusal-surfacing convention as Enabled
+    // above, never a raw unexplained failure.
     delBtn.addEventListener('click', () => deleteChatModel(m));
     actions.appendChild(delBtn);
     return [
-      textCell(m.name), textCell(m.model), enabledCell,
+      textCell(m.name), textCell(m.model), enabledCell, defaultCell(m),
       textCell(contextSummary(m.max_context_tokens || 0)), textCell(timeoutSummary(m.completion_timeout_seconds || 0)),
       textCell(thinkingSummary(m.thinking_supported)),
       textCell(String(m.position || 0)), actions,
     ];
   }
 
-  const DEFAULT_ROW = { isDefault: true };
-
-  // renderModelsTable draws the Default row, then every configured row, one line each; an
-  // expanded detail row is a sibling <tr> inserted on demand. Any re-render collapses it.
+  // renderModelsTable draws every configured row, one line each (no more separate always-first
+  // "Default" row -- the one flagged IsDefault renders through this same path, see defaultCell);
+  // an expanded detail row is a sibling <tr> inserted on demand. Any re-render collapses it.
   function renderModelsTable() {
     openDetail = null;
     clear(chatModelsTableEl);
     chatModelsTableEl.appendChild(buildTable(
-      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'context' }, { label: 'timeout' }, { label: 'thinking' }, { label: 'position' }, { label: '' }],
-      [DEFAULT_ROW].concat(chatModelsCache),
-      (row) => (row.isDefault ? defaultRowCells() : chatModelRowCells(row)),
+      [{ label: 'name' }, { label: 'model id' }, { label: 'enabled' }, { label: 'default' }, { label: 'context' }, { label: 'timeout' }, { label: 'thinking' }, { label: 'position' }, { label: '' }],
+      chatModelsCache,
+      chatModelRowCells,
     ));
   }
 
@@ -739,8 +672,9 @@
     renderModelsTable();
     if (models.length === 0) {
       chatModelsStatusEl.style.color = 'var(--ink-muted)';
-      chatModelsStatusEl.textContent = 'No selectable models yet -- the instance uses the endpoint\'s own model.';
+      chatModelsStatusEl.textContent = 'No chat models configured yet -- click "Add model" below to add one.';
     }
+    renderTokenUsageDonut();
   }
 
   async function loadChatModels() {
@@ -755,16 +689,18 @@
       clear(chatModelsTableEl);
       setChatModelsError('Could not load models: ' + err.message);
     }
-    // The Model dropdown (Chat endpoint) lists these rows, so it follows every change to them.
+    // The Model dropdown (Active model) lists these rows, so it follows every change to them.
     await loadActiveModel();
   }
 
   // The Add model form keeps its detail fields in a collapsed <details> (same builder as a row's
-  // detail form); rebuilt after every successful add so it starts from defaults again.
+  // detail form); rebuilt after every successful add so it starts from defaults again. Built only
+  // once agentOptionsCache has loaded (see init below), so the "Default agent" select starts
+  // populated.
   let addInputs = null;
   function renderAddAdvanced() {
     clear(chatModelNewAdvancedEl.querySelector('.chat-model-new-advanced-body'));
-    const form = buildSettingsForm('chat-model-new', {}, { identity: false, addition: true });
+    const form = buildSettingsForm('chat-model-new', {}, { identity: false });
     addInputs = form.inputs;
     chatModelNewAdvancedEl.querySelector('.chat-model-new-advanced-body').appendChild(form.el);
   }
@@ -794,7 +730,6 @@
   }
 
   addChatModelBtn.addEventListener('click', addChatModel);
-  renderAddAdvanced();
 
   // loadEmbeddingProviderOptions populates "Embedding provider" from every configured HTTP
   // embedding endpoint, mirroring loadAgentOptions' pattern -- best-effort: a failure just leaves
@@ -814,7 +749,7 @@
     }
   }
 
-  // applyChatVision mirrors applyChatEndpoint's API-key masking convention exactly.
+  // applyChatVision mirrors admin_embedding_endpoint.js's API-key masking convention exactly.
   function applyChatVision(v) {
     visionSimilarityEnabledEl.checked = !!v.similarity_enabled;
     visionSimilarityProviderEl.value = v.similarity_provider_id || '';
@@ -828,7 +763,7 @@
   }
 
   // The chat-vision fetch and loadEmbeddingProviderOptions hit disjoint endpoints -- run
-  // concurrently, same reasoning as loadChatEndpoint. loadEmbeddingProviderOptions must finish
+  // concurrently -- disjoint endpoints should never be fetched in sequence. loadEmbeddingProviderOptions must finish
   // before applyChatVision sets the select (Promise.allSettled guarantees this).
   async function loadChatVision() {
     const [visionResult] = await Promise.allSettled([
@@ -859,7 +794,7 @@
       visionSettingsStatusEl.style.color = 'var(--ink-muted)';
       visionSettingsStatusEl.textContent = 'Saved.';
       // Re-fetch so the API-key field reflects the masked state, same post-save refresh as
-      // saveChatEndpoint.
+      // saveChatModelRow, same convention throughout this file.
       await loadChatVision();
     } catch (err) {
       visionSettingsStatusEl.style.color = 'var(--accent)';
@@ -917,7 +852,7 @@
 
   saveAudioSettingsBtn.addEventListener('click', saveChatAudio);
 
-  // applyGPUModeSettings mirrors applyChatEndpoint's API-key masking convention exactly.
+  // applyGPUModeSettings mirrors admin_embedding_endpoint.js's API-key masking convention exactly.
   function applyGPUModeSettings(g) {
     gpuModeEnabledEl.checked = !!g.enabled;
     gpuModeControlBaseURLEl.value = g.control_base_url || '';
@@ -951,7 +886,7 @@
       gpuModeSettingsStatusEl.style.color = 'var(--ink-muted)';
       gpuModeSettingsStatusEl.textContent = 'Saved.';
       // Re-fetch so the API-key field reflects the masked state, same post-save refresh as
-      // saveChatEndpoint/saveChatVision.
+      // saveChatVision, same convention throughout this file.
       await loadGPUModeSettings();
     } catch (err) {
       gpuModeSettingsStatusEl.style.color = 'var(--accent)';
@@ -963,10 +898,19 @@
 
   saveGPUModeSettingsBtn.addEventListener('click', saveGPUModeSettings);
 
+  // initChatModels loads everything the Models section's forms need before building them:
+  // agentOptionsCache (every detail form's "Default agent" select) and enabledServerPrompts (the
+  // context-budget donut) are disjoint fetches, run concurrently -- then the Add-model form is
+  // built (so its own Default agent select starts populated) and the models list itself loads.
+  async function initChatModels() {
+    await Promise.allSettled([loadAgentOptions(), loadEnabledServerPrompts()]);
+    renderAddAdvanced();
+    await loadChatModels();
+  }
+
   renderAdminNav();
   wireSignOut();
-  void loadChatEndpoint();
-  void loadChatModels();
+  void initChatModels();
   void loadChatVision();
   void loadChatAudio();
   void loadGPUModeSettings();
@@ -974,7 +918,7 @@
   // Node test-runner export only; no-op in a browser <script> tag.
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
-      applyChatEndpoint, loadChatEndpoint, saveChatEndpoint, renderTokenUsageDonut, loadAgentOptions,
+      renderTokenUsageDonut, loadAgentOptions, loadEnabledServerPrompts, initChatModels,
       applyChatVision, loadChatVision, saveChatVision, loadEmbeddingProviderOptions,
       applyChatAudio, loadChatAudio, saveChatAudio,
       applyGPUModeSettings, loadGPUModeSettings, saveGPUModeSettings,

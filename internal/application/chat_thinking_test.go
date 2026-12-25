@@ -15,16 +15,16 @@ func withReasoning(m domain.ChatMessage, reasoning string) domain.ChatMessage {
 }
 
 func thinkingTestService(completer *fakeChatCompleter, withTools bool) *ChatService {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "be brief"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "be brief"}}
 	if !withTools {
-		return NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+		return NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 	}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true}}}
 	provider := &fakeMCPToolProvider{
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	return NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+	return NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 }
 
 // assertNoReasoningInPrompts fails when any message of any completion call
@@ -115,7 +115,7 @@ func TestChatService_Thinking_NotInTokenUsageOrTrimming(t *testing.T) {
 	run := func(reasoning string) ChatResult {
 		completer := &fakeChatCompleter{response: withReasoning(plainMessage("ok"), reasoning)}
 		svc := thinkingTestService(completer, false)
-		svc.endpoints = &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "be brief", MaxContextTokens: 1000}}
+		svc.chatModels = &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "be brief", MaxContextTokens: 1000}}
 		res, err := svc.Chat(context.Background(), history, ChatOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -185,7 +185,7 @@ func TestChatService_Thinking_SubAgentDiscarded(t *testing.T) {
 func TestReasoningRecorder_ErrorPassesThroughUncounted(t *testing.T) {
 	boom := errors.New("boom")
 	r := &reasoningRecorder{inner: &fakeChatCompleter{err: boom}}
-	if _, err := r.Complete(context.Background(), domain.ChatEndpoint{}, nil, nil); !errors.Is(err, boom) {
+	if _, err := r.Complete(context.Background(), domain.ChatModel{}, nil, nil); !errors.Is(err, boom) {
 		t.Fatalf("err = %v", err)
 	}
 	if r.calls != 0 || len(r.blocks) != 0 {
@@ -256,8 +256,8 @@ func TestChatService_PersistedExtrasNeverReachThePromptOrBudget(t *testing.T) {
 
 func TestChatService_PersistedExtrasDoNotTriggerTrimming(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 100}}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 100}}
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: "one"},
 		{Role: domain.ChatRoleAssistant, Content: "a", Thinking: []domain.ReasoningBlock{{Round: 1, Text: strings.Repeat("x", 100000)}}},

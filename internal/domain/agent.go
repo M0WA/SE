@@ -3,7 +3,7 @@ package domain
 // Agent is an admin-defined specialization: a named, static system prompt
 // plus an optional scope over the global MCPServer catalog. Multi-row, like
 // MCPServer -- an admin can define several over time, selected per
-// conversation via ChatEndpoint.DefaultAgentID or a per-question override.
+// conversation via ChatModel.DefaultAgentID or a per-question override.
 type Agent struct {
 	ID   string
 	Name string // human label, shown in the admin UI and any agent picker

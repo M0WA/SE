@@ -14,8 +14,8 @@ import (
 )
 
 // Sentinels ActiveChatModelService.Switch returns; restapi maps them to
-// 400, 409 and 502. ports.ErrChatEndpointNotConfigured passes through
-// unchanged (503).
+// 400, 409 and 502. ports.ErrNoDefaultChatModel passes through unchanged
+// (503).
 var (
 	// ErrActiveModelUnknown: the id is not an enabled chat_models row.
 	ErrActiveModelUnknown = errors.New("unknown or disabled chat model")
@@ -67,9 +67,13 @@ type activeSwitchJob struct {
 // Single-instance: the in-memory job guards one process; across processes
 // the marker and gpu-control's own 409 prevent a double reload.
 type ActiveChatModelService struct {
-	active     ports.ActiveChatModelStore
+	active ports.ActiveChatModelStore
+	// models is the sole chat-model config source now that ChatEndpoint has
+	// been promoted into ChatModel (see domain.ChatModel's own doc
+	// comment) -- every row, including the one flagged IsDefault, is
+	// listed from here; there is no more separate single-row
+	// ports.ChatEndpointStore to read alongside it.
 	models     ports.ChatModelStore
-	endpoints  ports.ChatEndpointStore
 	gpu        ports.GPUModeStore
 	controller ports.GPUModeController
 
@@ -87,9 +91,9 @@ type ActiveChatModelService struct {
 
 // NewActiveChatModelService wires the real dependencies. gpu must return the
 // decrypted GPU-mode settings (the same wrapper cmd/search uses).
-func NewActiveChatModelService(active ports.ActiveChatModelStore, models ports.ChatModelStore, endpoints ports.ChatEndpointStore, gpu ports.GPUModeStore, controller ports.GPUModeController) *ActiveChatModelService {
+func NewActiveChatModelService(active ports.ActiveChatModelStore, models ports.ChatModelStore, gpu ports.GPUModeStore, controller ports.GPUModeController) *ActiveChatModelService {
 	return &ActiveChatModelService{
-		active: active, models: models, endpoints: endpoints, gpu: gpu, controller: controller,
+		active: active, models: models, gpu: gpu, controller: controller,
 		now: time.Now, pollInterval: activeModelPollInterval, maxWait: activeModelMaxWait,
 		persistRetries: activeModelPersistRetries, persistDelay: activeModelPersistDelay,
 	}
@@ -98,16 +102,6 @@ func NewActiveChatModelService(active ports.ActiveChatModelStore, models ports.C
 // Current returns the persisted active-model row (zero value if none).
 func (s *ActiveChatModelService) Current(ctx context.Context) (domain.ActiveChatModel, error) {
 	return s.active.GetActiveChatModel(ctx)
-}
-
-// endpointModel reads the endpoint's default model; a missing endpoint is
-// ("", ErrChatEndpointNotConfigured).
-func (s *ActiveChatModelService) endpointModel(ctx context.Context) (string, error) {
-	e, err := s.endpoints.GetChatEndpoint(ctx)
-	if err != nil {
-		return "", err
-	}
-	return e.Model, nil
 }
 
 // gpuConfig returns the GPU-mode settings when the feature is configured and
@@ -123,21 +117,24 @@ func (s *ActiveChatModelService) gpuConfig(ctx context.Context) (domain.GPUModeS
 	return cfg, cfg.Enabled, nil
 }
 
-// Switch makes modelID ("" = the endpoint default) the instance-wide active
-// chat model. started=false means it completed synchronously (a no-op, GPU
-// mode off, nothing to reload on the GPU host, or Vision mode where the
-// selection is only recorded); started=true means a reload is running in the
-// background and the returned status has InProgress set.
+// Switch makes modelID ("" = the row flagged IsDefault) the instance-wide
+// active chat model. started=false means it completed synchronously (a
+// no-op, GPU mode off, nothing to reload on the GPU host, or Vision mode
+// where the selection is only recorded); started=true means a reload is
+// running in the background and the returned status has InProgress set.
 func (s *ActiveChatModelService) Switch(ctx context.Context, modelID string) (domain.ActiveChatModelStatus, bool, error) {
-	defaultModel, err := s.endpointModel(ctx)
-	if err != nil {
-		return domain.ActiveChatModelStatus{}, false, err
-	}
 	models, err := s.models.ListChatModels(ctx)
 	if err != nil {
 		return domain.ActiveChatModelStatus{}, false, fmt.Errorf("listing chat models: %w", err)
 	}
-	upstream, ok := domain.ResolveActiveChatModel(modelID, models, defaultModel)
+	// domain.ResolveActiveChatModel panics if models has no IsDefault row
+	// (see its own doc comment) -- a genuinely unconfigured instance (or
+	// this package's own merged test fake simulating one) must be caught
+	// here first.
+	if _, ok := domain.DefaultChatModel(models); !ok {
+		return domain.ActiveChatModelStatus{}, false, ports.ErrNoDefaultChatModel
+	}
+	upstream, ok := domain.ResolveActiveChatModel(modelID, models)
 	if !ok {
 		return domain.ActiveChatModelStatus{}, false, ErrActiveModelUnknown
 	}
@@ -383,13 +380,14 @@ func redactURLs(msg string) string {
 // process restarted mid-switch, or the final persist failed) is reconciled
 // against a live gpu-control read.
 func (s *ActiveChatModelService) Status(ctx context.Context) (domain.ActiveChatModelStatus, error) {
-	defaultModel, err := s.endpointModel(ctx)
-	if err != nil && !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
-		return domain.ActiveChatModelStatus{}, err
-	}
 	models, err := s.models.ListChatModels(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, ports.ErrNoDefaultChatModel) {
 		return domain.ActiveChatModelStatus{}, fmt.Errorf("listing chat models: %w", err)
+	}
+	if errors.Is(err, ports.ErrNoDefaultChatModel) {
+		// Tolerated, same as the old endpointModel()'s ErrChatEndpointNotConfigured:
+		// a genuinely normal state for a fresh, not-yet-configured instance.
+		models = nil
 	}
 	// rec is read BEFORE the job snapshot: the opposite order could pair a
 	// "no job" snapshot with a marker a new Switch just wrote and misread it
@@ -398,6 +396,13 @@ func (s *ActiveChatModelService) Status(ctx context.Context) (domain.ActiveChatM
 	if err != nil {
 		return domain.ActiveChatModelStatus{}, fmt.Errorf("reading active chat model: %w", err)
 	}
+	def, haveDefault := domain.DefaultChatModel(models)
+	if !haveDefault {
+		// domain.ResolveActiveChatModel panics without an IsDefault row (see
+		// its own doc comment) -- nothing below may call it.
+		return domain.ActiveChatModelStatus{ActiveModelID: rec.ModelID, LastError: rec.LastError, LastErrorAt: rec.LastErrorAt}, nil
+	}
+	defaultModel := def.Model
 	cfg, gpuOn, gerr := s.gpuConfig(ctx)
 	if gerr != nil {
 		return domain.ActiveChatModelStatus{}, gerr
@@ -409,7 +414,7 @@ func (s *ActiveChatModelService) Status(ctx context.Context) (domain.ActiveChatM
 	if job == nil && gpuOn {
 		var st domain.GPUModeStatus
 		var live bool
-		rec, st, live = s.readLive(ctx, cfg, rec, models, defaultModel)
+		rec, st, live = s.readLive(ctx, cfg, rec, models)
 		if live {
 			serving, detail = st.ChatModel, st.Detail
 		}
@@ -417,10 +422,10 @@ func (s *ActiveChatModelService) Status(ctx context.Context) (domain.ActiveChatM
 		serving, detail = job.lastStatus.ChatModel, job.detail
 	} else if rec.Switching(s.now()) {
 		// GPU mode was turned off mid-switch: nothing left to wait for.
-		rec = s.reconcile(ctx, rec, domain.GPUModeStatus{Detail: "gpu mode is not enabled"}, models, defaultModel)
+		rec = s.reconcile(ctx, rec, domain.GPUModeStatus{Detail: "gpu mode is not enabled"}, models)
 	}
 
-	active, _ := domain.ResolveActiveChatModel(rec.ModelID, models, defaultModel)
+	active, _ := domain.ResolveActiveChatModel(rec.ModelID, models)
 	out := domain.ActiveChatModelStatus{
 		ActiveModelID: rec.ModelID, ActiveModel: active, DefaultModel: defaultModel,
 		ServingModel: serving, LastError: rec.LastError, LastErrorAt: rec.LastErrorAt,
@@ -429,7 +434,7 @@ func (s *ActiveChatModelService) Status(ctx context.Context) (domain.ActiveChatM
 	case job != nil:
 		out.InProgress, out.TargetModelID, out.TargetModel, out.Since, out.Detail = true, job.targetID, job.target, job.since, detail
 	case rec.Switching(s.now()):
-		target, _ := domain.ResolveActiveChatModel(rec.TargetID, models, defaultModel)
+		target, _ := domain.ResolveActiveChatModel(rec.TargetID, models)
 		out.InProgress, out.TargetModelID, out.TargetModel, out.Since, out.Detail = true, rec.TargetID, target, rec.SwitchingSince, detail
 	}
 	return out, nil
@@ -448,7 +453,7 @@ func (s *ActiveChatModelService) snapshotJob() *activeSwitchJob {
 // readLive reads gpu-control (bounded) for Status when no local job runs, and
 // reconciles an orphaned fresh marker with what it reports. live=false means
 // the read failed. The returned rec reflects any reconcile write.
-func (s *ActiveChatModelService) readLive(ctx context.Context, cfg domain.GPUModeSettings, rec domain.ActiveChatModel, models []domain.ChatModel, defaultModel string) (domain.ActiveChatModel, domain.GPUModeStatus, bool) {
+func (s *ActiveChatModelService) readLive(ctx context.Context, cfg domain.GPUModeSettings, rec domain.ActiveChatModel, models []domain.ChatModel) (domain.ActiveChatModel, domain.GPUModeStatus, bool) {
 	rctx, cancel := context.WithTimeout(ctx, activeModelReadTimeout)
 	defer cancel()
 	st, err := s.controller.ChatModel(rctx, cfg)
@@ -459,20 +464,22 @@ func (s *ActiveChatModelService) readLive(ctx context.Context, cfg domain.GPUMod
 	if !rec.Switching(s.now()) || st.InProgress {
 		return rec, st, true
 	}
-	return s.reconcile(ctx, rec, st, models, defaultModel), st, true
+	return s.reconcile(ctx, rec, st, models), st, true
 }
 
 // reconcile settles an orphaned fresh marker once gpu-control is idle: the
 // target is serving in chat mode -> complete, otherwise fail with gpu-
 // control's detail. It re-checks under the lock that no local job started
-// meanwhile, so it can never clear a live switch's marker.
-func (s *ActiveChatModelService) reconcile(ctx context.Context, rec domain.ActiveChatModel, st domain.GPUModeStatus, models []domain.ChatModel, defaultModel string) domain.ActiveChatModel {
+// meanwhile, so it can never clear a live switch's marker. models must
+// contain an IsDefault row (callers already guarantee this -- see Status's
+// own haveDefault guard).
+func (s *ActiveChatModelService) reconcile(ctx context.Context, rec domain.ActiveChatModel, st domain.GPUModeStatus, models []domain.ChatModel) domain.ActiveChatModel {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.job != nil {
 		return rec
 	}
-	target, ok := domain.ResolveActiveChatModel(rec.TargetID, models, defaultModel)
+	target, ok := domain.ResolveActiveChatModel(rec.TargetID, models)
 	if ok && st.ChatModel == target && st.Mode == domain.GPUModeChat {
 		if err := s.complete(ctx, rec.TargetID); err != nil {
 			log.Printf("active chat model: reconciling: %v", err)

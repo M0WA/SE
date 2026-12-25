@@ -704,29 +704,14 @@ type EmbeddingEndpointStore interface {
 	DeleteEmbeddingEndpoint(ctx context.Context, id string) error
 }
 
-// ErrChatEndpointNotConfigured is returned by ChatEndpointStore.GetChatEndpoint
-// when no chat endpoint has ever been saved, and by ChatService.Chat when the
-// saved endpoint exists but is disabled.
-var ErrChatEndpointNotConfigured = errors.New("chat endpoint not configured")
-
-// ChatEndpointStore persists the single admin-configured domain.ChatEndpoint.
-// Unlike EmbeddingEndpointStore, chat only ever has ONE active
-// configuration, so this is Get/Set on one row, not CRUD on a collection.
-type ChatEndpointStore interface {
-	// GetChatEndpoint returns ErrChatEndpointNotConfigured if never saved.
-	GetChatEndpoint(ctx context.Context) (domain.ChatEndpoint, error)
-	// SetChatEndpoint upserts the single chat endpoint row.
-	SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint) error
-}
-
 // ErrChatVisionSettingsNotConfigured is returned by ChatVisionStore.
 // GetChatVisionSettings when nothing has ever been saved.
 var ErrChatVisionSettingsNotConfigured = errors.New("chat vision settings not configured")
 
 // ChatVisionStore persists the single admin-configured
 // domain.ChatVisionSettings -- same single-row Get/Set shape as
-// ChatEndpointStore, for the same reason (one active configuration, not a
-// collection).
+// ChatAudioStore/GPUModeStore below, for the same reason (one active
+// configuration, not a collection).
 type ChatVisionStore interface {
 	// GetChatVisionSettings returns ErrChatVisionSettingsNotConfigured if
 	// never saved.
@@ -849,8 +834,15 @@ var ErrGPUGenerateNotInVisionMode = errors.New("the gpu is not in vision mode")
 // request's tools field entirely, for compatibility with endpoints not
 // configured for tool-calling. The returned ChatMessage's ToolCalls is set
 // only when the model chose to invoke tools instead of answering directly.
+//
+// model is the full domain.ChatModel that will serve this turn -- its own
+// BaseURL/APIKey/Model, with Model/settings already overridden to the
+// resolved EffectiveChatModel's values where applicable (formerly a
+// domain.ChatEndpoint, built via ChatEndpoint.WithEffective; now the caller
+// builds the equivalent per-turn domain.ChatModel directly, since every row
+// -- including the IsDefault one -- owns its own connection).
 type ChatCompleter interface {
-	Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error)
+	Complete(ctx context.Context, model domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error)
 }
 
 // ErrMCPServerNotFound is returned by MCPServerStore's Update and Delete
@@ -859,7 +851,8 @@ type ChatCompleter interface {
 var ErrMCPServerNotFound = errors.New("mcp server not found")
 
 // MCPServerStore persists the admin-configured domain.MCPServer rows -- a
-// list of many, like EmbeddingEndpointStore, unlike single-row ChatEndpointStore.
+// list of many, like EmbeddingEndpointStore, unlike a single-row store such
+// as ChatVisionStore.
 type MCPServerStore interface {
 	ListMCPServers(ctx context.Context) ([]domain.MCPServer, error)
 	CreateMCPServer(ctx context.Context, s domain.MCPServer) error
@@ -996,12 +989,32 @@ type AgentStore interface {
 // ErrAgentNotFound above.
 var ErrChatModelNotFound = errors.New("chat model not found")
 
+// ErrNoDefaultChatModel is returned by ChatModelStore.GetDefaultChatModel
+// when no row is flagged IsDefault=true -- a genuinely normal state for a
+// fresh instance an admin hasn't configured chat on yet (the direct
+// replacement for the former ErrChatEndpointNotConfigured), NOT the same
+// thing as the "exactly one IsDefault row" invariant a CONFIGURED instance
+// must maintain once at least one row exists (see domain.HasExactlyOneDefault,
+// enforced by the REST layer on every write).
+var ErrNoDefaultChatModel = errors.New("no chat model is flagged as the default")
+
 // ChatModelStore persists the admin-configured domain.ChatModel allow-list
-// (the models an administrator may activate) -- a list of many, like AgentStore.
+// (the models an administrator may activate) -- a list of many, like
+// AgentStore. Every row is fully self-contained (own connection, web-search
+// defaults, system prompt, agent); there is no more separate single-row
+// "ChatEndpointStore" to Get/Set alongside this one.
 type ChatModelStore interface {
 	// ListChatModels lists every row (enabled or not), ordered by position
 	// then name.
 	ListChatModels(ctx context.Context) ([]domain.ChatModel, error)
+	// GetDefaultChatModel returns the one row with IsDefault=true, or
+	// ErrNoDefaultChatModel if none is flagged yet. A dedicated lookup,
+	// not just ListChatModels+filter: every chat turn that doesn't name an
+	// explicit model id needs exactly this (the hot path every former
+	// GetChatEndpoint call site now takes), and a full
+	// list-everything-then-scan would also cost a disabled row's data for
+	// no reason.
+	GetDefaultChatModel(ctx context.Context) (domain.ChatModel, error)
 	CreateChatModel(ctx context.Context, m domain.ChatModel) error
 	// UpdateChatModel returns ErrChatModelNotFound if no row with m.ID exists.
 	UpdateChatModel(ctx context.Context, m domain.ChatModel) error
@@ -1016,8 +1029,9 @@ type ChatModelStore interface {
 // the whole turn. A tool name collision across servers is resolved by
 // skipping the later one, never misrouting a call.
 //
-// env carries ADMIN-CONFIGURED configuration (e.g. WebSearchBaseURL) as
-// process environment variables for every spawned stdio server -- never
+// env carries ADMIN-CONFIGURED configuration (e.g. mcp-web's own
+// WEB_SEARCH_BASE_URL, sourced from its own MCPServer row) as process
+// environment variables for every spawned stdio server -- never
 // anything derived from the model's output, so this doesn't reopen the
 // injection surface CallTool's arguments guard against.
 type MCPToolProvider interface {

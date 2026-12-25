@@ -29,14 +29,14 @@ func TestNoWebSystemPromptWording(t *testing.T) {
 }
 
 func TestChatService_WebOff_AppendsNoWebPromptLast(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "global"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "global"}}
 	completer := &fakeChatCompleter{answer: "ok"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "s", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true, Prompt: "server prompt"},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{})
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	res, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "user prompt"})
+	res, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "user prompt", WebSearch: boolPtr(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,18 +58,17 @@ func TestChatService_WebOff_AppendsNoWebPromptLast(t *testing.T) {
 
 func TestChatService_WebOn_OmitsNoWebPrompt(t *testing.T) {
 	cases := []struct {
-		name     string
-		endpoint bool
-		opt      *bool
+		name string
+		opt  *bool
 	}{
-		{"admin default on", true, nil},
-		{"per-question on over admin off", false, boolPtr(true)},
+		{"default on (opts.WebSearch nil)", nil},
+		{"per-question on explicit", boolPtr(true)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: c.endpoint}}
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 			completer := &fakeChatCompleter{answer: "ok"}
-			svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+			svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 			if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: c.opt}); err != nil {
 				t.Fatal(err)
 			}
@@ -80,10 +79,10 @@ func TestChatService_WebOn_OmitsNoWebPrompt(t *testing.T) {
 	}
 }
 
-func TestChatService_PerQuestionOffOverridesAdminOn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}}
+func TestChatService_PerQuestionOffOverridesDefaultOn(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 	if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
@@ -105,24 +104,23 @@ func TestChatService_SubAgentWebOff_AlsoGetsNoWebPrompt(t *testing.T) {
 }
 
 // TestChatService_MCPEnv_CarriesWebEnabled proves every spawned stdio server learns whether Web is
-// on for the turn: SE_WEB_ENABLED=1 when on (admin default or per-question), 0 when off.
+// on for the turn: SE_WEB_ENABLED=1 when on (the default, or an explicit per-question override), 0
+// when explicitly turned off per-question -- there is no more admin-configured default to vary.
 func TestChatService_MCPEnv_CarriesWebEnabled(t *testing.T) {
 	cases := []struct {
-		name     string
-		endpoint bool
-		opt      *bool
-		want     string
+		name string
+		opt  *bool
+		want string
 	}{
-		{"admin default off", false, nil, "0"},
-		{"admin default on", true, nil, "1"},
-		{"per-question on over admin off", false, boolPtr(true), "1"},
-		{"per-question off over admin on", true, boolPtr(false), "0"},
+		{"default on (opts.WebSearch nil)", nil, "1"},
+		{"per-question on explicit", boolPtr(true), "1"},
+		{"per-question off explicit", boolPtr(false), "0"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: c.endpoint}}
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 			completer, servers, provider := mcpEnvTestFixtures()
-			svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 			if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: c.opt}); err != nil {
 				t.Fatal(err)
 			}

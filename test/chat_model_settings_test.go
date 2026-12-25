@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"searchengine/internal/adapters/httpchat"
 	"searchengine/internal/adapters/sqlrepo"
@@ -105,28 +104,29 @@ func setupChatModelSettingsEnv(t *testing.T) chatModelSettingsEnv {
 	t.Cleanup(func() { repo.Close() })
 
 	backend := newStubChatBackend(t)
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{WebSearchEnabled: true,
-		BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true,
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{
+		ID: "default", Name: "Default",
+		BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true, IsDefault: true,
 		SystemPrompt: "global prompt", MaxContextTokens: 100000, CompletionTimeoutSeconds: 30,
-		Sampling:  domain.ChatSampling{Temperature: ptrF(0.3)},
-		UpdatedAt: time.Now().UTC(),
+		Sampling: domain.ChatSampling{Temperature: ptrF(0.3)},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, m := range []domain.ChatModel{
 		{
-			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true,
+			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true, BaseURL: backend.srv.URL,
+			SystemPrompt:     "global prompt",
 			MaxContextTokens: 60, CompletionTimeoutSeconds: 20, SystemPromptAddition: "model specific rules",
 			Sampling: domain.ChatSampling{Temperature: ptrF(0), TopP: ptrF(0.9), TopK: ptrI(0), MaxOutputTokens: ptrI(256)},
 		},
-		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true},
+		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true, BaseURL: backend.srv.URL, SystemPrompt: "global prompt"},
 	} {
 		if err := repo.CreateChatModel(ctx, m); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	svc := application.NewChatService(repo, httpchat.New(), nil, nil, nil, nil, repo, application.VisionConfig{})
+	svc := application.NewChatService(httpchat.New(), nil, nil, nil, nil, repo, application.VisionConfig{})
 	svc.SetActiveChatModelStore(repo)
 
 	return chatModelSettingsEnv{

@@ -40,7 +40,7 @@ type agentRunCompleter struct {
 	tools    [][]domain.ToolDef
 }
 
-func (c *agentRunCompleter) Complete(ctx context.Context, ep domain.ChatEndpoint, msgs []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (c *agentRunCompleter) Complete(ctx context.Context, ep domain.ChatModel, msgs []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	c.mu.Lock()
 	idx := c.calls
 	c.calls++
@@ -153,6 +153,7 @@ func webSearchPtr(v bool) *bool { return &v }
 // prompt and one pinned chat.
 func newAgentRunFixture(t *testing.T) *agentRunFixture {
 	t.Helper()
+	fastModels := &fakeChatModelStore{models: []domain.ChatModel{{ID: "fast", Name: "Fast", Model: "fast-upstream", Enabled: true}}}
 	f := &agentRunFixture{
 		completer: &agentRunCompleter{answer: "sub answer"},
 		provider: &agentRunProvider{tools: []domain.MCPTool{
@@ -160,7 +161,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 			mcpTool("web_search", "search"), mcpTool("list_files", "files"),
 		}},
 		ensurer:  &agentRunEnsurer{},
-		endpoint: &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "default-model"}},
+		endpoint: &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "default-model"}, extra: fastModels},
 		agents: &fakeAgentStore{agents: []domain.Agent{
 			{ID: "a1", Name: "Researcher", SystemPrompt: "You research.", Enabled: true, MCPServerIDs: []string{"agent", "web", "files"}},
 			{ID: "a2", Name: "Coder", SystemPrompt: "You code.", Enabled: true, MCPServerIDs: []string{"agent", "web", "files"}},
@@ -172,9 +173,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 		{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 		{ID: "files", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true},
 	}}
-	svc := application.NewChatService(f.endpoint, f.completer, servers, f.provider, f.agents, nil,
-		&fakeChatModelStore{models: []domain.ChatModel{{ID: "fast", Name: "Fast", Model: "fast-upstream", Enabled: true}}},
-		application.VisionConfig{})
+	svc := application.NewChatService(f.completer, servers, f.provider, f.agents, nil, f.endpoint, application.VisionConfig{})
 	svc.SetChatModelEnsurer(f.ensurer)
 	// The one global active model: sub-runs resolve it through ChatService.
 	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "fast"}})

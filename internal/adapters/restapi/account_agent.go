@@ -324,7 +324,7 @@ func (h *Handler) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 	// sub-run, which must not race the deferred release into a spurious 429.
 	release(ran)
 	switch {
-	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+	case errors.Is(err, ports.ErrNoDefaultChatModel):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
 		http.Error(w, "sub-agent timed out", http.StatusGatewayTimeout)

@@ -118,7 +118,7 @@
   }
 
   // renderAgentSelectOptions populates the agent picker from every enabled agent, keeping
-  // "Default agent" (falls back to ChatEndpoint.DefaultAgentID server-side) first.
+  // "Default agent" (falls back to the active chat model's own DefaultAgentID server-side) first.
   function renderAgentSelectOptions(agents) {
     while (chatAgentSelect.options.length > 1) chatAgentSelect.remove(1);
     for (const a of agents) {

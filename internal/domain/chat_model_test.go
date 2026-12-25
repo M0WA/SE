@@ -21,6 +21,7 @@ func TestNewChatModelID(t *testing.T) {
 
 func TestResolveActiveChatModel(t *testing.T) {
 	models := []domain.ChatModel{
+		{ID: "default-id", IsDefault: true, Model: "dflt"},
 		{ID: "fast", Model: "up/fast", Enabled: true},
 		{ID: "off", Model: "up/off", Enabled: false},
 	}
@@ -34,13 +35,51 @@ func TestResolveActiveChatModel(t *testing.T) {
 		{"missing row falls back", "gone", "dflt", false},
 	}
 	for _, c := range cases {
-		got, ok := domain.ResolveActiveChatModel(c.id, models, "dflt")
+		got, ok := domain.ResolveActiveChatModel(c.id, models)
 		if got != c.want || ok != c.ok {
 			t.Errorf("%s: got (%q,%v), want (%q,%v)", c.name, got, ok, c.want, c.ok)
 		}
 	}
-	if got, ok := domain.ResolveActiveChatModel("fast", nil, "dflt"); got != "dflt" || ok {
-		t.Errorf("nil models: got (%q,%v)", got, ok)
+}
+
+// TestResolveActiveChatModel_PanicsWithoutDefaultRow mirrors
+// TestResolveEffectiveChatModel_PanicsWithoutDefaultRow for
+// ResolveActiveChatModel's own copy of the same invariant.
+func TestResolveActiveChatModel_PanicsWithoutDefaultRow(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected a panic with no IsDefault row in models")
+		}
+	}()
+	domain.ResolveActiveChatModel("fast", []domain.ChatModel{{ID: "fast", Enabled: true}})
+}
+
+func TestHasExactlyOneDefault(t *testing.T) {
+	cases := []struct {
+		name   string
+		models []domain.ChatModel
+		want   bool
+	}{
+		{"nil", nil, false},
+		{"none default", []domain.ChatModel{{ID: "a"}, {ID: "b"}}, false},
+		{"exactly one", []domain.ChatModel{{ID: "a"}, {ID: "b", IsDefault: true}}, true},
+		{"two defaults", []domain.ChatModel{{ID: "a", IsDefault: true}, {ID: "b", IsDefault: true}}, false},
+	}
+	for _, c := range cases {
+		if got := domain.HasExactlyOneDefault(c.models); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDefaultChatModel(t *testing.T) {
+	models := []domain.ChatModel{{ID: "a"}, {ID: "b", IsDefault: true, Model: "b-up"}}
+	got, ok := domain.DefaultChatModel(models)
+	if !ok || got.ID != "b" || got.Model != "b-up" {
+		t.Errorf("got %+v, %v", got, ok)
+	}
+	if _, ok := domain.DefaultChatModel(nil); ok {
+		t.Error("nil models: expected ok=false")
 	}
 }
 

@@ -211,8 +211,8 @@ func TestRepository_ClosedDatabaseErrorBranches(t *testing.T) {
 	})
 
 	t.Run("chat endpoint and settings", func(t *testing.T) {
-		if _, err := repo.GetChatEndpoint(ctx); err == nil {
-			t.Error("GetChatEndpoint: expected an error")
+		if _, err := repo.GetDefaultChatModel(ctx); err == nil {
+			t.Error("GetDefaultChatModel: expected an error")
 		}
 		if _, err := repo.GetChatVisionSettings(ctx); err == nil {
 			t.Error("GetChatVisionSettings: expected an error")

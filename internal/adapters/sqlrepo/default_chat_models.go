@@ -29,9 +29,16 @@ import (
 // recommendation is recorded in this repo, so every backend keeps its own
 // defaults.
 //
-// The built-in "Default" entry (the ChatEndpoint's own Model) is not a row
-// and is never seeded.
+// seedHereticID is flagged IsDefault=true: a brand-new instance has no
+// chat_endpoint row to promote (see Repository.mergeChatEndpointIntoChatModels),
+// so SeedDefaultChatModels is the only other place a fresh deployment's
+// chat_models table ever gets its required IsDefault row from. Picking the
+// first one (rather than inventing a third, unlisted "Default" entry the
+// way the former singleton ChatEndpoint was) keeps every row fully
+// equivalent from the start -- an admin can freely re-point IsDefault at
+// huihui or a later row instead, the same as on any other instance.
 //
+
 // ThinkingSupported: both shipped Qwen3.6 models are reasoning models whose
 // chat template takes enable_thinking -- thinking defaults on for every user
 // on both (domain.ChatModel.Settings ignores ThinkingDefault entirely and
@@ -57,6 +64,8 @@ var defaultChatModels = []domain.ChatModel{
 		Model:    "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16",
 		Enabled:  true,
 		Position: 10,
+
+		IsDefault: true,
 
 		MaxContextTokens: 24576,
 

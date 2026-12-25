@@ -84,22 +84,24 @@ func gpuSt(model string, mode domain.GPUMode, inProgress bool, detail string) do
 const activeChatModelPath = "/admin/api/chat-active-model"
 
 type activeModelFixture struct {
-	h         *restapi.Handler
-	cookie    *http.Cookie
-	store     *fakeActiveChatModelStore
-	endpoints *fakeChatEndpointStore
-	models    *fakeChatModelStore
-	gpu       *fakeGPUModeStore
-	ctl       *activeGPUController
-	svc       *application.ActiveChatModelService
+	h      *restapi.Handler
+	cookie *http.Cookie
+	store  *fakeActiveChatModelStore
+	models *fakeChatModelStore
+	gpu    *fakeGPUModeStore
+	ctl    *activeGPUController
+	svc    *application.ActiveChatModelService
 }
 
 func newActiveModelFixture(t *testing.T) *activeModelFixture {
 	t.Helper()
 	f := &activeModelFixture{
-		store:     &fakeActiveChatModelStore{},
-		endpoints: &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "dflt"}},
+		store: &fakeActiveChatModelStore{},
+		// dflt is the IsDefault row -- the former singleton ChatEndpoint's
+		// Model "dflt", now just another row (see domain.ChatModel's own
+		// doc comment); fast/off are the former allow-list rows.
 		models: &fakeChatModelStore{models: []domain.ChatModel{
+			{ID: "dflt", Name: "Default", Model: "dflt", Enabled: true, IsDefault: true},
 			{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true},
 			{ID: "off", Name: "Off", Model: "off-up", Enabled: false},
 		}},
@@ -110,7 +112,7 @@ func newActiveModelFixture(t *testing.T) *activeModelFixture {
 			setSt:                 gpuSt("dflt", domain.GPUModeChat, true, "switching"),
 		},
 	}
-	f.svc = application.NewActiveChatModelService(f.store, f.models, f.endpoints, f.gpu, f.ctl)
+	f.svc = application.NewActiveChatModelService(f.store, f.models, f.gpu, f.ctl)
 	f.h, f.cookie = adminAuthedHandlerFromConfig(t, restapi.Config{
 		Admin: &fakeAdminRepo{}, Debug: &fakeDebugSearch{}, ChatModels: f.models, ActiveChatModel: f.svc,
 	})
@@ -344,9 +346,12 @@ func TestAdminChatActiveModel_PutFailureStatusCodes(t *testing.T) {
 			t.Errorf("got %d", rec.Code)
 		}
 	})
-	t.Run("503 endpoint not configured", func(t *testing.T) {
+	t.Run("503 no default chat model configured", func(t *testing.T) {
 		f := newActiveModelFixture(t)
-		f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
+		// No row flagged IsDefault -- a genuinely unconfigured instance (see
+		// ports.ErrNoDefaultChatModel's own doc comment), the direct
+		// replacement for the former ErrChatEndpointNotConfigured.
+		f.models.models = []domain.ChatModel{{ID: "fast", Name: "Fast", Model: "fast-up", Enabled: true}}
 		if rec := f.do(http.MethodPut, map[string]string{"model_id": "fast"}); rec.Code != http.StatusServiceUnavailable {
 			t.Errorf("got %d", rec.Code)
 		}
@@ -485,8 +490,10 @@ func TestHandleChat_IgnoresModelIDAndUsesActiveModel(t *testing.T) {
 		{ID: "slow", Name: "Slow", Model: "slow-up", Enabled: true},
 	}}
 	completer := &agentRunCompleter{answer: "ok"}
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "dflt"}},
-		completer, nil, nil, nil, nil, store, application.VisionConfig{})
+	svc := application.NewChatService(
+		completer, nil, nil, nil, nil,
+		&fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "dflt"}, extra: store},
+		application.VisionConfig{})
 	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "fast"}})
 	h, cookie := chatAuthedHandler(t, svc)
 	msgs := []map[string]string{{"role": "user", "content": "hi"}}

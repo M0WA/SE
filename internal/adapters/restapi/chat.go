@@ -51,12 +51,12 @@ const (
 
 type chatRequest struct {
 	Messages []domain.ChatMessage `json:"messages"`
-	// WebSearch, when present, overrides the admin default for this
-	// question: it gates WebGated MCP servers, not a direct search.
-	// Omitted (nil) falls back to domain.ChatEndpoint.WebSearchEnabled.
+	// WebSearch, when present, overrides this turn's Web toggle default
+	// for this question only. Omitted (nil) defaults to on -- see
+	// application.effectiveWebSearch.
 	WebSearch *bool `json:"web_search,omitempty"`
-	// AgentID, when non-empty, overrides domain.ChatEndpoint.DefaultAgentID
-	// for this question; empty means use the endpoint's own default.
+	// AgentID, when non-empty, overrides the serving domain.ChatModel's own
+	// DefaultAgentID for this question; empty means use the model's own default.
 	AgentID string `json:"agent_id,omitempty"`
 	// ChatID, when non-empty, names the pinned PersistedChat this turn
 	// belongs to -- fileAccessTokenFor scopes the turn's file-access token
@@ -352,12 +352,12 @@ func (h *Handler) chatJobOwner(r *http.Request) (owner string, ok bool) {
 	return "s:" + hex.EncodeToString(sum[:]), true
 }
 
-// writeChatTurnUnavailable maps ErrChatEndpointNotConfigured/
-// ErrChatModelSwitching to the synchronous 503 bodies POST /chat has always
-// used, reporting whether err was one of them.
+// writeChatTurnUnavailable maps ErrNoDefaultChatModel/ErrChatModelSwitching
+// to the synchronous 503 bodies POST /chat has always used, reporting
+// whether err was one of them.
 func writeChatTurnUnavailable(w http.ResponseWriter, err error) bool {
 	switch {
-	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+	case errors.Is(err, ports.ErrNoDefaultChatModel):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, ports.ErrChatModelSwitching):
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
@@ -373,7 +373,7 @@ func writeChatTurnUnavailable(w http.ResponseWriter, err error) bool {
 // mapping POST /chat used to apply synchronously, plus status_code.
 func chatJobFailureFor(err error) *chatJobFailure {
 	switch {
-	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+	case errors.Is(err, ports.ErrNoDefaultChatModel):
 		return &chatJobFailure{statusCode: http.StatusServiceUnavailable, fields: map[string]any{"error": err.Error()}}
 	case errors.Is(err, ports.ErrChatModelSwitching):
 		return &chatJobFailure{statusCode: http.StatusServiceUnavailable, fields: map[string]any{
@@ -962,7 +962,7 @@ func (h *Handler) handleChatOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := h.chat.ModelSettings(r.Context())
-	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+	if errors.Is(err, ports.ErrNoDefaultChatModel) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
@@ -1086,7 +1086,7 @@ func (h *Handler) handleChatMCPTools(w http.ResponseWriter, r *http.Request) {
 		UserAgent: h.userAgentForMCPFetch(),
 	}
 	tools, err := h.chat.ListAvailableTools(r.Context(), opts)
-	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+	if errors.Is(err, ports.ErrNoDefaultChatModel) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}

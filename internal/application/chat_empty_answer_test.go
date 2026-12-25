@@ -13,9 +13,9 @@ import (
 // emptyAnswerService builds a ChatService over completer, with a "web" MCP
 // server offering web_search when withTools is true.
 func emptyAnswerService(completer *fakeChatCompleter, withTools bool) *ChatService {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	if !withTools {
-		return NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		return NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 	}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
@@ -24,7 +24,7 @@ func emptyAnswerService(completer *fakeChatCompleter, withTools bool) *ChatServi
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	return NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	return NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 }
 
 var emptyAnswerHistory = []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hello?"}}
@@ -175,7 +175,7 @@ type scriptedCompleter struct {
 	calls int
 }
 
-func (c *scriptedCompleter) Complete(_ context.Context, _ domain.ChatEndpoint, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+func (c *scriptedCompleter) Complete(_ context.Context, _ domain.ChatModel, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
 	i := c.calls
 	if i >= len(c.steps) {
 		i = len(c.steps) - 1
@@ -189,13 +189,13 @@ func (c *scriptedCompleter) Complete(_ context.Context, _ domain.ChatEndpoint, _
 }
 
 func emptyAnswerServiceWith(completer ports.ChatCompleter) *ChatService {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
-	return NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
+	return NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 }
 
 // withToolsService is emptyAnswerService(…, true) for any completer.
 func withToolsService(completer ports.ChatCompleter) *ChatService {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 	}}
@@ -203,7 +203,7 @@ func withToolsService(completer ports.ChatCompleter) *ChatService {
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	return NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+	return NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 }
 
 // A follow-up round that fails is not fatal when the forced final then answers: the user gets the

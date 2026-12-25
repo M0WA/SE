@@ -795,16 +795,10 @@ type modelLister interface {
 	ListModels(ctx context.Context) ([]string, error)
 }
 
-// chatModelProber is the narrow capability httpchat.Client implements
-// beyond ports.ChatCompleter -- querying a model's advertised max context
-// length, not every endpoint exposes this. Same type-assertion convention
-// as modelLister above.
-type chatModelProber interface {
-	ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint) (tokens int, ok bool, err error)
-}
-
-// (See chatModelExactProber in admin_chat_models.go for the exact-match
-// variant used for per-model rows.)
+// (See chatModelExactProber in admin_chat_models.go for the capability
+// httpchat.Client implements to auto-detect a chat model row's advertised
+// max context length -- the only prober this package needs now that every
+// row, including the IsDefault one, owns its own BaseURL/APIKey.)
 
 // embeddingCandidateRequest is a not-yet-saved HTTP endpoint config,
 // probed by handleAdminEmbeddingsModels/handleAdminEmbeddingsTest. ID,
@@ -994,21 +988,6 @@ func validateEmbeddingEndpointRequest(w http.ResponseWriter, req embeddingEndpoi
 	}
 	if req.ChunkSizeTokens < 0 {
 		http.Error(w, "chunk_size_tokens must not be negative", http.StatusBadRequest)
-		return false
-	}
-	return true
-}
-
-// validateChatEndpointRequest mirrors validateEmbeddingEndpointRequest's
-// ChunkSizeTokens check: MaxContextTokens shares the same "0 disables,
-// negative invalid" convention. The model-dependent fields (the Default
-// entry's own values) are checked by validateChatSettingsFields.
-func validateChatEndpointRequest(w http.ResponseWriter, req chatEndpointRequest) bool {
-	if !validateChatSettingsFields(w, req.chatSettingsFields) {
-		return false
-	}
-	if req.WebSearchResultCount < 0 {
-		http.Error(w, "web_search_result_count must not be negative", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -1664,182 +1643,6 @@ func (h *Handler) currentEmbeddingEndpoints(ctx context.Context) []domain.Embedd
 	return endpoints
 }
 
-type chatEndpointRequest struct {
-	BaseURL string `json:"base_url"`
-	APIKey  string `json:"api_key"`
-	Model   string `json:"model"`
-	Enabled bool   `json:"enabled"`
-	// chatSettingsFields (max_context_tokens, completion_timeout_seconds,
-	// temperature, top_p, top_k, max_output_tokens, thinking_supported)
-	// are the built-in Default model entry's own values -- see
-	// domain.ChatEndpoint. MaxContextTokens 0 is auto-detected on save;
-	// CompletionTimeoutSeconds 0 means "use httpchat's own default (600s)".
-	chatSettingsFields
-	WebSearchEnabled bool   `json:"web_search_enabled"`
-	WebSearchBaseURL string `json:"web_search_base_url"`
-	// WebSearchResultCount mirrors domain.ChatEndpoint.WebSearchResultCount
-	// exactly -- see that field's doc comment. 0 is the default (no cap).
-	WebSearchResultCount int `json:"web_search_result_count"`
-	// SystemPrompt mirrors domain.ChatEndpoint.SystemPrompt exactly -- empty
-	// is the default (no persistent prompt injected).
-	SystemPrompt string `json:"system_prompt"`
-	// DefaultAgentID mirrors domain.ChatEndpoint.DefaultAgentID exactly --
-	// empty means no agent specialization. Not cross-checked against
-	// agents, same convention as domain.Agent.MCPServerIDs.
-	DefaultAgentID string `json:"default_agent_id"`
-	// ClearAPIKey is meaningful only to a PATCH: GET never echoes a stored
-	// key, so blank means "left unchanged," this flag means "remove it" --
-	// mirrors embeddingEndpointRequest.ClearAPIKey exactly.
-	ClearAPIKey bool `json:"clear_api_key"`
-}
-
-type chatEndpointResponse struct {
-	BaseURL string `json:"base_url"`
-	// HasAPIKey reports only whether a key is set, never its value -- same
-	// redacted-summary treatment toEmbeddingEndpointResponse already gives.
-	HasAPIKey bool   `json:"has_api_key"`
-	Model     string `json:"model"`
-	Enabled   bool   `json:"enabled"`
-	// chatSettingsFields mirrors chatEndpointRequest's -- the Default
-	// entry's own values; unset sampling is emitted as explicit null.
-	chatSettingsFields
-	WebSearchEnabled bool   `json:"web_search_enabled"`
-	WebSearchBaseURL string `json:"web_search_base_url"`
-	// WebSearchResultCount mirrors chatEndpointRequest.WebSearchResultCount
-	// exactly -- see that field's doc comment.
-	WebSearchResultCount int `json:"web_search_result_count"`
-	// SystemPrompt mirrors domain.ChatEndpoint.SystemPrompt exactly -- see
-	// chatEndpointRequest.SystemPrompt's doc comment.
-	SystemPrompt string `json:"system_prompt"`
-	// DefaultAgentID mirrors chatEndpointRequest.DefaultAgentID exactly --
-	// see that field's doc comment.
-	DefaultAgentID string    `json:"default_agent_id"`
-	UpdatedAt      time.Time `json:"updated_at"`
-}
-
-func toChatEndpointResponse(e domain.ChatEndpoint) chatEndpointResponse {
-	return chatEndpointResponse{
-		BaseURL: e.BaseURL, HasAPIKey: e.APIKey != "", Model: e.Model, Enabled: e.Enabled,
-		chatSettingsFields: chatSettingsFieldsFrom(e.MaxContextTokens, e.CompletionTimeoutSeconds, e.Sampling, e.DefaultModelSettings().Thinking),
-		UpdatedAt:          e.UpdatedAt,
-		WebSearchEnabled:   e.WebSearchEnabled, WebSearchBaseURL: e.WebSearchBaseURL,
-		WebSearchResultCount: e.WebSearchResultCount,
-		SystemPrompt:         e.SystemPrompt,
-		DefaultAgentID:       e.DefaultAgentID,
-	}
-}
-
-// defaultChatEndpointResponse is what GET returns when nothing's been
-// saved -- a settings page GET should never fail just for being unconfigured.
-func defaultChatEndpointResponse() chatEndpointResponse {
-	return chatEndpointResponse{}
-}
-
-// chatModelContextProbeTimeout bounds the best-effort auto-detection call
-// against the model's /models endpoint -- short enough not to stall a
-// save, generous enough for a real round trip.
-const chatModelContextProbeTimeout = 10 * time.Second
-
-// autoDetectMaxContextTokens best-effort probes e's model for its
-// advertised max context length, so a chat endpoint saved with
-// MaxContextTokens unset gets a real value instead of silently meaning
-// "trimming disabled" -- fixes a live incident where an incomplete PATCH
-// (a full replace, not a merge) kept resetting it to 0 unnoticed.
-//
-// Returns 0 whenever detection isn't possible: BaseURL/Model unset,
-// h.chatModelProber nil, the prober doesn't implement probing, or the call
-// errors -- pure best-effort, never a reason to fail the save.
-func (h *Handler) autoDetectMaxContextTokens(ctx context.Context, e domain.ChatEndpoint) int {
-	if e.BaseURL == "" || e.Model == "" || h.chatModelProber == nil {
-		return 0
-	}
-	prober, ok := h.chatModelProber.(chatModelProber)
-	if !ok {
-		return 0
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, chatModelContextProbeTimeout)
-	defer cancel()
-	modelMax, ok, err := prober.ModelMaxContextTokens(probeCtx, e)
-	if err != nil || !ok {
-		return 0
-	}
-	return domain.AutoMaxContextTokens(modelMax)
-}
-
-// handleAdminChatEndpoint is single-row CRUD for the chat endpoint (GET
-// current config, PATCH to upsert), mirroring
-// handleAdminEmbeddingEndpoints' style -- see chatEndpointRequest.ClearAPIKey
-// for the shared "blank means unchanged" convention. MaxContextTokens left
-// unset (<= 0) is auto-detected from the model -- see autoDetectMaxContextTokens.
-func (h *Handler) handleAdminChatEndpoint(w http.ResponseWriter, r *http.Request) {
-	if !requireConfigured(w, h.chatEndpoints != nil, "chat endpoint") {
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		e, err := h.chatEndpoints.GetChatEndpoint(r.Context())
-		if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
-			writeJSON(w, http.StatusOK, defaultChatEndpointResponse())
-			return
-		}
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		writeJSON(w, http.StatusOK, toChatEndpointResponse(e))
-	case http.MethodPatch:
-		h.handleAdminUpdateChatEndpoint(w, r)
-	default:
-		http.Error(w, msgMethodNotAllowed, http.StatusMethodNotAllowed)
-	}
-}
-
-// handleAdminUpdateChatEndpoint is handleAdminChatEndpoint's PATCH branch,
-// split out to keep that function's own cognitive complexity (go:S3776)
-// down.
-func (h *Handler) handleAdminUpdateChatEndpoint(w http.ResponseWriter, r *http.Request) {
-	req, ok := decodeJSON[chatEndpointRequest](w, r)
-	if !ok {
-		return
-	}
-	if !validateChatEndpointRequest(w, req) {
-		return
-	}
-	apiKey := ""
-	existing, err := h.chatEndpoints.GetChatEndpoint(r.Context())
-	if err == nil {
-		apiKey = existing.APIKey
-	} else if !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	apiKey = h.resolveUpdatedAPIKey(apiKey, req.APIKey, req.ClearAPIKey)
-	e := domain.ChatEndpoint{
-		BaseURL: req.BaseURL, APIKey: apiKey, Model: req.Model, Enabled: req.Enabled,
-		MaxContextTokens: req.MaxContextTokens,
-		WebSearchEnabled: req.WebSearchEnabled, WebSearchBaseURL: req.WebSearchBaseURL,
-		WebSearchResultCount:     req.WebSearchResultCount,
-		SystemPrompt:             req.SystemPrompt,
-		DefaultAgentID:           req.DefaultAgentID,
-		CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
-		Sampling:                 req.sampling(),
-		ThinkingSupported:        req.ThinkingSupported,
-		ThinkingDefault:          req.ThinkingSupported,
-	}
-	if e.MaxContextTokens <= 0 {
-		// e.APIKey is the stored (sealed) value; the probe needs plaintext.
-		probe := e
-		probe.APIKey = h.decryptAPIKey(e.APIKey)
-		e.MaxContextTokens = h.autoDetectMaxContextTokens(r.Context(), probe)
-	}
-	e.UpdatedAt = time.Now().UTC()
-	if err := h.chatEndpoints.SetChatEndpoint(r.Context(), e); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, http.StatusOK, toChatEndpointResponse(e))
-}
-
 type chatVisionRequest struct {
 	SimilarityEnabled    bool   `json:"similarity_enabled"`
 	SimilarityProviderID string `json:"similarity_provider_id"`
@@ -1847,7 +1650,7 @@ type chatVisionRequest struct {
 	CaptionBaseURL       string `json:"caption_base_url"`
 	CaptionAPIKey        string `json:"caption_api_key"`
 	CaptionModel         string `json:"caption_model"`
-	// ClearCaptionAPIKey mirrors chatEndpointRequest.ClearAPIKey exactly --
+	// ClearCaptionAPIKey mirrors embeddingEndpointRequest.ClearAPIKey exactly --
 	// see its doc comment for the shared "blank means unchanged" convention.
 	ClearCaptionAPIKey bool `json:"clear_caption_api_key"`
 }
@@ -1857,7 +1660,7 @@ type chatVisionResponse struct {
 	SimilarityProviderID string `json:"similarity_provider_id"`
 	CaptionEnabled       bool   `json:"caption_enabled"`
 	CaptionBaseURL       string `json:"caption_base_url"`
-	// HasCaptionAPIKey mirrors chatEndpointResponse.HasAPIKey exactly --
+	// HasCaptionAPIKey mirrors toEmbeddingEndpointResponse's HasAPIKey exactly --
 	// reports only whether a key is set, never its value.
 	HasCaptionAPIKey bool      `json:"has_caption_api_key"`
 	CaptionModel     string    `json:"caption_model"`
@@ -1873,15 +1676,15 @@ func toChatVisionResponse(v domain.ChatVisionSettings) chatVisionResponse {
 	}
 }
 
-// defaultChatVisionResponse mirrors defaultChatEndpointResponse -- a
-// settings page GET should never fail just for being unconfigured.
+// defaultChatVisionResponse is what GET returns when nothing's been saved --
+// a settings page GET should never fail just for being unconfigured.
 func defaultChatVisionResponse() chatVisionResponse {
 	return chatVisionResponse{}
 }
 
 // handleAdminChatVision is single-row CRUD for the chat vision settings
-// (GET current config, PATCH to upsert), mirroring handleAdminChatEndpoint's
-// style exactly.
+// (GET current config, PATCH to upsert), mirroring
+// handleAdminEmbeddingEndpoints' style exactly.
 func (h *Handler) handleAdminChatVision(w http.ResponseWriter, r *http.Request) {
 	if !requireConfigured(w, h.chatVision != nil, "chat vision settings") {
 		return

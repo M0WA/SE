@@ -55,8 +55,8 @@ func subAgentFixture() (*ChatService, *fakeChatCompleter, *fakeMCPToolProvider, 
 	provider := &fakeMCPToolProvider{tools: []domain.MCPTool{
 		mcpTool("ask_agent", "delegate"), mcpTool("ask_agents", "delegate many"), mcpTool("web_search", "search"),
 	}}
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "default-model"}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, &fakeChatModelStore{models: testModels}, VisionConfig{})
+	models := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "default-model"}, extra: &fakeChatModelStore{models: testModels}}
+	svc := NewChatService(completer, servers, provider, nil, nil, models, VisionConfig{})
 	svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "fast"}})
 	ens := &fakeEnsurer{}
 	svc.SetChatModelEnsurer(ens)

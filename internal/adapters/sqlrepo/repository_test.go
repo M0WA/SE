@@ -1652,9 +1652,9 @@ func assertClearContentOutcome(t *testing.T, repo *sqlrepo.Repository, ctx conte
 }
 
 // TestClearSettings_DeletesEverySettingsTableButNoContentTable proves
-// ClearSettings removes app_settings, chat_endpoint,
-// embedding_http_endpoints, and scheduled_crawls -- but leaves crawled
-// content untouched.
+// ClearSettings removes app_settings, chat_vision_settings/chat_audio_settings/
+// gpu_mode_settings, embedding_http_endpoints, and scheduled_crawls -- but
+// leaves crawled content (and the chat_models allow-list) untouched.
 func TestClearSettings_DeletesEverySettingsTableButNoContentTable(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
@@ -1666,7 +1666,7 @@ func TestClearSettings_DeletesEverySettingsTableButNoContentTable(t *testing.T) 
 	if err := repo.SaveSetting(ctx, ports.SettingsKeyOperational, `{"UserAgent":"gone"}`); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{BaseURL: "http://x", Enabled: true}); err != nil {
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{ID: "m1", Name: "M1", Model: "up", Enabled: true}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if err := repo.CreateEmbeddingEndpoint(ctx, domain.EmbeddingHTTPEndpoint{ID: "e1", Name: "E1", BaseURL: "http://x", Model: "m", Dimensions: 4}); err != nil {
@@ -1684,10 +1684,14 @@ func TestClearSettings_DeletesEverySettingsTableButNoContentTable(t *testing.T) 
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	for _, table := range []string{"app_settings", "chat_endpoint", "embedding_http_endpoints", "scheduled_crawls"} {
+	for _, table := range []string{"app_settings", "embedding_http_endpoints", "scheduled_crawls"} {
 		if counts[table] != 0 {
 			t.Errorf("expected %s empty after ClearSettings, got %d rows", table, counts[table])
 		}
+	}
+	models, err := repo.ListChatModels(ctx)
+	if err != nil || len(models) != 1 {
+		t.Errorf("expected the chat_models allow-list left untouched by ClearSettings, got %+v, %v", models, err)
 	}
 
 	docs, err := repo.ListDocuments(ctx, 10, "")

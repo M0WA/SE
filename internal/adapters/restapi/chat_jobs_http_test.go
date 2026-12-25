@@ -32,7 +32,7 @@ type gatedCompleter struct {
 	err       error
 	panicWith any
 	calls     int
-	endpoints []domain.ChatEndpoint
+	endpoints []domain.ChatModel
 	// ctxErrAtFinish is the turn context's error observed when a released
 	// call returned: nil proves the turn context survived the request's.
 	ctxErrAtFinish []error
@@ -46,7 +46,7 @@ func newGatedCompleter(answer string) *gatedCompleter {
 	}
 }
 
-func (g *gatedCompleter) Complete(ctx context.Context, e domain.ChatEndpoint, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+func (g *gatedCompleter) Complete(ctx context.Context, e domain.ChatModel, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
 	g.mu.Lock()
 	g.calls++
 	g.endpoints = append(g.endpoints, e)
@@ -80,7 +80,7 @@ func (g *gatedCompleter) waitStarted(t *testing.T) {
 	}
 }
 
-func (g *gatedCompleter) lastEndpoint() domain.ChatEndpoint {
+func (g *gatedCompleter) lastEndpoint() domain.ChatModel {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.endpoints[len(g.endpoints)-1]
@@ -102,10 +102,10 @@ type jobsFixture struct {
 	comp  *gatedCompleter
 }
 
-func newJobsFixture(t *testing.T, endpoint domain.ChatEndpoint, comp *gatedCompleter, svcSetup func(*application.ChatService), chatModels ports.ChatModelStore) *jobsFixture {
+func newJobsFixture(t *testing.T, endpoint domain.ChatModel, comp *gatedCompleter, svcSetup func(*application.ChatService), chatModels ports.ChatModelStore) *jobsFixture {
 	t.Helper()
 	endpoint.Enabled = true
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: endpoint}, comp, nil, nil, nil, nil, chatModels, application.VisionConfig{})
+	svc := application.NewChatService(comp, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: endpoint, extra: chatModels}, application.VisionConfig{})
 	if svcSetup != nil {
 		svcSetup(svc)
 	}
@@ -220,7 +220,7 @@ func oneUserMessage() map[string]any {
 func TestChatJobs_AcceptedThenDoneWithChatResponseFields(t *testing.T) {
 	comp := newGatedCompleter("the answer")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m", MaxContextTokens: 100}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m", MaxContextTokens: 100}, comp, nil, nil)
 	rec := f.do(t, f.alice, http.MethodPost, "/chat", oneUserMessage())
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
@@ -254,7 +254,7 @@ func TestChatJobs_AcceptedThenDoneWithChatResponseFields(t *testing.T) {
 
 func TestChatJobs_RunningBodyAndNoStore(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, oneUserMessage())
 	comp.waitStarted(t)
 	rec := f.do(t, f.alice, http.MethodGet, "/chat/jobs/"+id, nil)
@@ -281,7 +281,7 @@ func TestChatJobs_RunningBodyAndNoStore(t *testing.T) {
 func TestChatJobs_ForeignUnknownAndUnauthenticatedAre404Or401(t *testing.T) {
 	comp := newGatedCompleter("x")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, oneUserMessage())
 	f.waitStatus(t, f.alice, id, "done")
 
@@ -321,7 +321,7 @@ func TestChatJobs_ForeignUnknownAndUnauthenticatedAre404Or401(t *testing.T) {
 
 func TestChatJobs_DeleteCancelsRunningTurnAndUpstream(t *testing.T) {
 	comp := newGatedCompleter("never")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("hi"), "chat_id": "chat-a"})
 	comp.waitStarted(t)
 
@@ -365,7 +365,7 @@ func TestChatJobs_DeleteCancelsRunningTurnAndUpstream(t *testing.T) {
 func TestChatJobs_DeleteOnFinishedJobKeepsItsStatus(t *testing.T) {
 	comp := newGatedCompleter("done!")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, oneUserMessage())
 	f.waitStatus(t, f.alice, id, "done")
 	rec := f.do(t, f.alice, http.MethodDelete, "/chat/jobs/"+id, nil)
@@ -381,7 +381,7 @@ func TestChatJobs_DeleteOnFinishedJobKeepsItsStatus(t *testing.T) {
 // (client gone) must not cancel the job.
 func TestChatJobs_TurnSurvivesRequestContextCancel(t *testing.T) {
 	comp := newGatedCompleter("still here")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	data, _ := json.Marshal(oneUserMessage())
 	req := httptest.NewRequest(http.MethodPost, "/chat", bytes.NewReader(data)).WithContext(ctx)
@@ -412,7 +412,7 @@ func TestChatJobs_TurnSurvivesRequestContextCancel(t *testing.T) {
 
 func TestChatJobs_PerUserCapAndRetryAfter(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	var ids []string
 	for i := 0; i < 3; i++ {
 		ids = append(ids, f.start(t, f.alice, oneUserMessage()))
@@ -436,7 +436,7 @@ func TestChatJobs_PerUserCapAndRetryAfter(t *testing.T) {
 
 func TestChatJobs_ChatBusy409ForSamePinnedChat(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("hi"), "chat_id": "chat-a"})
 	comp.waitStarted(t)
 	rec := f.do(t, f.alice, http.MethodPost, "/chat", map[string]any{"messages": userMsgs("again"), "chat_id": "chat-a"})
@@ -455,7 +455,7 @@ func TestChatJobs_ChatBusy409ForSamePinnedChat(t *testing.T) {
 
 func TestChatJobs_RequestIDDeduplicates(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	body := map[string]any{"messages": userMsgs("hi"), "request_id": "req_1-A"}
 	id1 := f.start(t, f.alice, body)
 	comp.waitStarted(t)
@@ -481,7 +481,7 @@ func TestChatJobs_RequestIDDeduplicates(t *testing.T) {
 func TestChatJobs_ValidationIs400(t *testing.T) {
 	comp := newGatedCompleter("x")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	long := strings.Repeat("a", 65)
 	cases := []struct {
 		name string
@@ -518,7 +518,7 @@ func TestChatJobs_ThinkingAndSamplingReachTheCompleter(t *testing.T) {
 		ID: "think", Name: "T", Model: "think-up", Enabled: true, ThinkingSupported: true, ThinkingDefault: true,
 		Sampling: domain.ChatSampling{Temperature: fptrT(0.7), MaxOutputTokens: iptrT(1000)},
 	}}}
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, func(svc *application.ChatService) {
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, func(svc *application.ChatService) {
 		svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "think"}})
 	}, models)
 	id := f.start(t, f.alice, map[string]any{
@@ -544,7 +544,7 @@ func TestChatJobs_ThinkingAndSamplingReachTheCompleter(t *testing.T) {
 func TestChatJobs_ThinkingIgnoredForUnsupportedModel(t *testing.T) {
 	comp := newGatedCompleter("x")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("hi"), "thinking": true})
 	f.waitStatus(t, f.alice, id, "done")
 	if e := comp.lastEndpoint(); e.EnableThinking != nil {
@@ -555,15 +555,15 @@ func TestChatJobs_ThinkingIgnoredForUnsupportedModel(t *testing.T) {
 func TestChatJobs_PreflightAnswersSynchronously(t *testing.T) {
 	t.Run("endpoint disabled is a text 503", func(t *testing.T) {
 		comp := newGatedCompleter("x")
-		svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: false}}, comp, nil, nil, nil, nil, nil, application.VisionConfig{})
+		svc := application.NewChatService(comp, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: false}}, application.VisionConfig{})
 		h, cookie := chatAuthedHandler(t, svc)
 		rec := postChatRaw(t, h, cookie, oneUserMessage())
-		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "not configured") {
+		if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "no chat model is flagged as the default") {
 			t.Errorf("got %d %s", rec.Code, rec.Body.String())
 		}
 	})
 	t.Run("endpoint store error is a 502", func(t *testing.T) {
-		svc := application.NewChatService(&fakeChatEndpointStore{getErr: errors.New("db down")}, newGatedCompleter("x"), nil, nil, nil, nil, nil, application.VisionConfig{})
+		svc := application.NewChatService(newGatedCompleter("x"), nil, nil, nil, nil, &fakeChatEndpointStore{getErr: errors.New("db down")}, application.VisionConfig{})
 		h, cookie := chatAuthedHandler(t, svc)
 		rec := postChatRaw(t, h, cookie, oneUserMessage())
 		if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "db down") {
@@ -572,7 +572,7 @@ func TestChatJobs_PreflightAnswersSynchronously(t *testing.T) {
 	})
 	t.Run("model switch in progress is the gpu_mode_unavailable JSON", func(t *testing.T) {
 		comp := newGatedCompleter("x")
-		svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, nil, nil, nil, nil, &fakeChatModelStore{}, application.VisionConfig{})
+		svc := application.NewChatService(comp, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "m"}, extra: &fakeChatModelStore{}}, application.VisionConfig{})
 		svc.SetActiveChatModelStore(&fakeActiveChatModelStore{rec: domain.ActiveChatModel{SwitchingSince: time.Now()}})
 		svc.SetChatModelEnsurer(fakeEnsurer{})
 		h, cookie := chatAuthedHandler(t, svc)
@@ -602,7 +602,7 @@ func runChatJobErrorShapeCase(t *testing.T, c struct {
 }) {
 	t.Helper()
 	comp := newGatedCompleter("x")
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(comp, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	svc.SetChatModelEnsurer(fakeEnsurer{err: c.err})
 	h, cookie := chatAuthedHandler(t, svc)
 	rec := postChatRaw(t, h, cookie, oneUserMessage())
@@ -652,8 +652,8 @@ func TestChatJobs_ErrorShapes(t *testing.T) {
 				t.Errorf("shape: %v", job)
 			}
 		}},
-		{"endpoint not configured", ports.ErrChatEndpointNotConfigured, 503, func(t *testing.T, job map[string]any) {
-			if job["error"] != ports.ErrChatEndpointNotConfigured.Error() {
+		{"no default chat model configured", ports.ErrNoDefaultChatModel, 503, func(t *testing.T, job map[string]any) {
+			if job["error"] != ports.ErrNoDefaultChatModel.Error() {
 				t.Errorf("shape: %v", job)
 			}
 		}},
@@ -668,7 +668,7 @@ func TestChatJobs_ErrorShapes(t *testing.T) {
 func TestChatJobs_PanicInTurnBecomes500Job(t *testing.T) {
 	comp := newGatedCompleter("x")
 	comp.panicWith = "kaboom"
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, oneUserMessage())
 	job := f.waitStatus(t, f.alice, id, "error")
 	if job["status_code"] != float64(500) || job["error"] != "internal error" {
@@ -699,7 +699,7 @@ func assertRunningJobSummaryShape(t *testing.T, summary map[string]any) {
 
 func TestChatJobs_ListNewestFirstScopedAndFilteredByChat(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	first := f.start(t, f.alice, map[string]any{"messages": userMsgs("hi"), "chat_id": "chat-a"})
 	comp.waitStarted(t)
 	time.Sleep(5 * time.Millisecond)
@@ -739,7 +739,7 @@ func TestChatJobs_ListNewestFirstScopedAndFilteredByChat(t *testing.T) {
 
 func TestChatJobs_PinnedChatSavedAtStartAndAnswerAppended(t *testing.T) {
 	comp := newGatedCompleter("fresh answer")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	msgs := userMsgs("earlier", "earlier answer", "new question")
 	rec := f.do(t, f.alice, http.MethodPost, "/chat", map[string]any{"messages": msgs, "chat_id": "chat-a"})
 	if rec.Code != http.StatusAccepted {
@@ -771,7 +771,7 @@ func TestChatJobs_PinnedChatErrorKeepsUserMessageOnly(t *testing.T) {
 	comp := newGatedCompleter("x")
 	comp.err = errors.New("upstream down")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
 	f.waitStatus(t, f.alice, id, "error")
 	if h := f.chats.history("u1", "chat-a"); len(h) != 3 || h[2].Content != "q" {
@@ -784,7 +784,7 @@ func TestChatJobs_PinnedChatErrorKeepsUserMessageOnly(t *testing.T) {
 
 func TestChatJobs_AppendSkippedWhenHistoryChangedMeanwhile(t *testing.T) {
 	comp := newGatedCompleter("late answer")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	// A concurrent writer (e.g. the page's own PATCH) replaces the history
 	// right before the job's append.
 	f.chats.beforeAppend = func() {
@@ -808,7 +808,7 @@ func TestChatJobs_PinnedChatStoreFailuresNeverFailTheJob(t *testing.T) {
 	t.Run("start save fails: job runs, nothing appended", func(t *testing.T) {
 		comp := newGatedCompleter("ok")
 		close(comp.release)
-		f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+		f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 		f.chats.setErr = errors.New("db down")
 		id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
 		f.waitStatus(t, f.alice, id, "done")
@@ -819,7 +819,7 @@ func TestChatJobs_PinnedChatStoreFailuresNeverFailTheJob(t *testing.T) {
 	t.Run("append error: job still done", func(t *testing.T) {
 		comp := newGatedCompleter("ok")
 		close(comp.release)
-		f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+		f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 		f.chats.appendErr = errors.New("db down")
 		id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
 		f.waitStatus(t, f.alice, id, "done")
@@ -829,7 +829,7 @@ func TestChatJobs_PinnedChatStoreFailuresNeverFailTheJob(t *testing.T) {
 func TestChatJobs_ForeignOrUnknownChatIDIsIgnored(t *testing.T) {
 	comp := newGatedCompleter("ok")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	for _, chatID := range []string{"chat-b", "nope"} {
 		rec := f.do(t, f.alice, http.MethodPost, "/chat", map[string]any{"messages": userMsgs("hi"), "chat_id": chatID})
 		var accepted map[string]any
@@ -850,7 +850,7 @@ func TestChatJobs_ForeignOrUnknownChatIDIsIgnored(t *testing.T) {
 func TestChatJobs_AdminSessionHasItsOwnJobs(t *testing.T) {
 	comp := newGatedCompleter("ok")
 	close(comp.release)
-	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "m"}}, comp, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(comp, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	h, cookie := chatAuthedHandler(t, svc)
 	rec := postChatRaw(t, h, cookie, oneUserMessage())
 	if rec.Code != http.StatusAccepted {
@@ -944,7 +944,7 @@ func assertSamplingRanges(t *testing.T, sampling map[string]any) {
 
 func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{
+	f := newJobsFixture(t, domain.ChatModel{
 		Model: "SECRET-UPSTREAM", BaseURL: "https://secret.example/v1", APIKey: "SECRET-KEY", SystemPrompt: "SECRET-PROMPT",
 		CompletionTimeoutSeconds: 77,
 		ThinkingSupported:        true, ThinkingDefault: true,
@@ -969,7 +969,7 @@ func TestChatOptions_ShapeRangesAndExactKeySet(t *testing.T) {
 
 func TestChatOptions_NullsWhenUnsetAndUnsupportedThinking(t *testing.T) {
 	comp := newGatedCompleter("x")
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	rec, out := optionsGet(t, f, http.MethodGet)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("got %d", rec.Code)
@@ -991,7 +991,7 @@ func TestChatOptions_FollowsTheActiveModel(t *testing.T) {
 		Sampling: domain.ChatSampling{TopP: fptrT(0.9)},
 	}}}
 	active := &fakeActiveChatModelStore{rec: domain.ActiveChatModel{ModelID: "think"}}
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m", Sampling: domain.ChatSampling{TopP: fptrT(0.1)}}, comp, func(svc *application.ChatService) {
+	f := newJobsFixture(t, domain.ChatModel{Model: "m", Sampling: domain.ChatSampling{TopP: fptrT(0.1)}}, comp, func(svc *application.ChatService) {
 		svc.SetActiveChatModelStore(active)
 	}, models)
 	_, out := optionsGet(t, f, http.MethodGet)
@@ -1015,7 +1015,7 @@ func TestChatOptions_ErrorsAndMethods(t *testing.T) {
 		}
 	})
 	t.Run("endpoint disabled", func(t *testing.T) {
-		svc := application.NewChatService(&fakeChatEndpointStore{}, newGatedCompleter("x"), nil, nil, nil, nil, nil, application.VisionConfig{})
+		svc := application.NewChatService(newGatedCompleter("x"), nil, nil, nil, nil, &fakeChatEndpointStore{}, application.VisionConfig{})
 		h, cookie := chatAuthedHandler(t, svc)
 		req := httptest.NewRequest(http.MethodGet, "/chat/options", nil)
 		req.AddCookie(cookie)
@@ -1026,7 +1026,7 @@ func TestChatOptions_ErrorsAndMethods(t *testing.T) {
 		}
 	})
 	t.Run("store error", func(t *testing.T) {
-		svc := application.NewChatService(&fakeChatEndpointStore{getErr: errors.New("db down")}, newGatedCompleter("x"), nil, nil, nil, nil, nil, application.VisionConfig{})
+		svc := application.NewChatService(newGatedCompleter("x"), nil, nil, nil, nil, &fakeChatEndpointStore{getErr: errors.New("db down")}, application.VisionConfig{})
 		h, cookie := chatAuthedHandler(t, svc)
 		req := httptest.NewRequest(http.MethodGet, "/chat/options", nil)
 		req.AddCookie(cookie)
@@ -1037,7 +1037,7 @@ func TestChatOptions_ErrorsAndMethods(t *testing.T) {
 		}
 	})
 	t.Run("head and wrong method", func(t *testing.T) {
-		f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, newGatedCompleter("x"), nil, nil)
+		f := newJobsFixture(t, domain.ChatModel{Model: "m"}, newGatedCompleter("x"), nil, nil)
 		if rec, _ := optionsGet(t, f, http.MethodHead); rec.Code != http.StatusOK || rec.Body.Len() != 0 {
 			t.Errorf("HEAD: %d %q", rec.Code, rec.Body.String())
 		}
@@ -1051,7 +1051,7 @@ func TestChatJobs_DoneBodyCarriesThinkingToItsOwnerOnly(t *testing.T) {
 	comp := newGatedCompleter("the answer")
 	comp.reasoning = "I weighed the options"
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, oneUserMessage())
 	job := f.waitStatus(t, f.alice, id, "done")
 	blocks, ok := job["thinking"].([]any)
@@ -1085,7 +1085,7 @@ func TestChatJobs_DoneBodyCarriesThinkingToItsOwnerOnly(t *testing.T) {
 func TestChatJobs_ThinkingOmittedWhenNone(t *testing.T) {
 	comp := newGatedCompleter("the answer")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	job := f.waitStatus(t, f.alice, f.start(t, f.alice, oneUserMessage()), "done")
 	if _, has := job["thinking"]; has {
 		t.Errorf("thinking must be omitted when empty: %v", job)
@@ -1100,7 +1100,7 @@ func TestChatJobs_ThinkingPersistedOnTheAssistantMessageOnly(t *testing.T) {
 	comp := newGatedCompleter("fresh answer")
 	comp.reasoning = "PRIVATE-REASONING"
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	forged := []map[string]any{
 		{"role": "user", "content": "earlier", "reasoning": "FORGED", "reasoning_content": "FORGED"},
 		{"role": "assistant", "content": "earlier answer", "thinking": []map[string]any{{"round": 1, "text": "FORGED-ECHO"}}},
@@ -1140,7 +1140,7 @@ func TestChatJobs_ThinkingPersistedOnTheAssistantMessageOnly(t *testing.T) {
 func TestChatJobs_EmptyAnswerFlagAndNoPinnedAppend(t *testing.T) {
 	comp := newGatedCompleter("")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	id := f.start(t, f.alice, map[string]any{"messages": userMsgs("earlier", "earlier answer", "q"), "chat_id": "chat-a"})
 	job := f.waitStatus(t, f.alice, id, "done")
 	if job["empty_answer"] != true {
@@ -1164,7 +1164,7 @@ func TestChatJobs_EmptyAnswerFlagAndNoPinnedAppend(t *testing.T) {
 func TestChatJobs_EmptyAnswerFlagOmittedForRealAnswer(t *testing.T) {
 	comp := newGatedCompleter("the answer")
 	close(comp.release)
-	f := newJobsFixture(t, domain.ChatEndpoint{Model: "m"}, comp, nil, nil)
+	f := newJobsFixture(t, domain.ChatModel{Model: "m"}, comp, nil, nil)
 	job := f.waitStatus(t, f.alice, f.start(t, f.alice, oneUserMessage()), "done")
 	if _, has := job["empty_answer"]; has {
 		t.Errorf("empty_answer must be omitted for a real answer: %v", job)

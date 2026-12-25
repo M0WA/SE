@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,7 +19,6 @@ type fakeAdmin struct {
 	mu          sync.Mutex
 	gpuMode     bool // GET /vision/api/mode: 200 vs 404
 	activeCode  int  // GET active-model status override (0 = normal)
-	defaultName string
 	rows        []adminChatModel
 	activeID    string
 	inProgress  int // remaining polls that still report in_progress
@@ -31,23 +31,36 @@ type fakeAdmin struct {
 	loginFails  bool
 }
 
+// upstreamOf resolves id to the matching row's own Model, same as the real
+// server's domain.ResolveActiveChatModel: id="" (a legacy value from before
+// every model became its own row -- see domain.ChatModel's own doc comment)
+// is a permanent alias for whichever row is flagged IsDefault, same as any
+// real row's own id resolves to itself.
 func (f *fakeAdmin) upstreamOf(id string) (string, bool) {
-	if id == "" {
-		return f.defaultName, true
-	}
 	for _, r := range f.rows {
-		if r.ID == id {
+		if r.ID == id || (id == "" && r.IsDefault) {
 			return r.Model, true
 		}
 	}
 	return "", false
 }
 
+// defaultModel returns the Model of whichever row is flagged IsDefault, for
+// statusBody's default_model field (domain.ActiveChatModelStatus.DefaultModel).
+func (f *fakeAdmin) defaultModel() string {
+	for _, r := range f.rows {
+		if r.IsDefault {
+			return r.Model
+		}
+	}
+	return ""
+}
+
 func (f *fakeAdmin) statusBody() map[string]any {
 	serving, _ := f.upstreamOf(f.activeID)
 	inProgress := f.inProgress > 0
 	body := map[string]any{
-		"active_model_id": f.activeID, "default_model": f.defaultName, "serving_model": serving,
+		"active_model_id": f.activeID, "default_model": f.defaultModel(), "serving_model": serving,
 		"in_progress": inProgress, "last_error": f.lastError,
 	}
 	if inProgress {
@@ -176,14 +189,22 @@ func newFake(t *testing.T, f *fakeAdmin) *client {
 	return &client{base: srv.URL, host: "fake", http: srv.Client()}
 }
 
+// standardFake's rows carry IsDefault on "a" (First) -- there is no more
+// separate singleton endpoint/"" sentinel row, so the formerly-"dup" row
+// (same upstream as the endpoint's own default) has no equivalent any more:
+// chat-models' own uniqueness rule means no two rows ever share an upstream
+// model id (see validateChatModelRequest), so that dedup case no longer
+// exists either. activeID starts at "" -- a legacy value (see
+// fakeAdmin.upstreamOf) that still resolves to "a", exercising the same
+// pre-migration-compatible path a real, not-yet-reconciled deployment could
+// still be in.
 func standardFake() *fakeAdmin {
 	return &fakeAdmin{
-		gpuMode: true, defaultName: "default-upstream", activeID: "",
+		gpuMode: true, activeID: "",
 		rows: []adminChatModel{
 			{ID: "b", Name: "Second", Model: "second-upstream", Enabled: true, Position: 20},
 			{ID: "off", Name: "Disabled", Model: "off-upstream", Enabled: false, Position: 5},
-			{ID: "a", Name: "First", Model: "first-upstream", Enabled: true, Position: 10},
-			{ID: "dup", Name: "Dup of default", Model: "default-upstream", Enabled: true, Position: 15},
+			{ID: "a", Name: "First", Model: "first-upstream", Enabled: true, Position: 10, IsDefault: true},
 		},
 	}
 }
@@ -196,7 +217,7 @@ func labels(ts []modelTarget) []string {
 	return out
 }
 
-func TestDiscoverModelsOrdersDefaultFirstThenEnabledByPosition(t *testing.T) {
+func TestDiscoverModelsOrdersEnabledByPositionWithDefaultLabeled(t *testing.T) {
 	f := standardFake()
 	f.activeID = "a"
 	plan, err := newFake(t, f).discoverModels(true)
@@ -207,14 +228,14 @@ func TestDiscoverModelsOrdersDefaultFirstThenEnabledByPosition(t *testing.T) {
 		t.Fatalf("plan = %+v", plan)
 	}
 	got := strings.Join(labels(plan.Targets), "|")
-	want := "Default (default-upstream)|First|Second"
+	want := "First (default)|Second"
 	if got != want {
-		t.Fatalf("targets = %q, want %q (disabled and same-upstream rows skipped)", got, want)
+		t.Fatalf("targets = %q, want %q (the disabled row skipped, the IsDefault row labeled, no separate sentinel entry)", got, want)
 	}
-	if plan.Targets[0].ID != "" || plan.Targets[1].ID != "a" || plan.Targets[2].Upstream != "second-upstream" {
+	if plan.Targets[0].ID != "a" || plan.Targets[1].ID != "b" || plan.Targets[1].Upstream != "second-upstream" {
 		t.Fatalf("targets = %+v", plan.Targets)
 	}
-	if s := plan.summary(); !strings.Contains(s, "3 chat model(s)") || !strings.Contains(s, "(First)") {
+	if s := plan.summary(); !strings.Contains(s, "2 chat model(s)") || !strings.Contains(s, "(First (default))") {
 		t.Fatalf("summary = %q", s)
 	}
 }
@@ -285,7 +306,7 @@ func checkDiscoverModelsUnexpectedStatus(t *testing.T) {
 
 func checkDiscoverModelsNoModels(t *testing.T) {
 	f := standardFake()
-	f.defaultName, f.rows = "", nil
+	f.rows = nil
 	plan, err := newFake(t, f).discoverModels(true)
 	if err != nil || plan.Switching || !strings.Contains(plan.Note, "no chat models") {
 		t.Fatalf("plan = %+v, err = %v", plan, err)
@@ -314,6 +335,9 @@ func TestLabelChecks(t *testing.T) {
 	if modelLabel(adminChatModel{Name: "N", Model: "m"}) != "N" || modelLabel(adminChatModel{Model: "m"}) != "m" {
 		t.Fatal("modelLabel must prefer the name, fall back to the upstream id")
 	}
+	if modelLabel(adminChatModel{Name: "N", IsDefault: true}) != "N (default)" {
+		t.Fatal("modelLabel must append \" (default)\" for the IsDefault row")
+	}
 }
 
 func okLogin() error { return nil }
@@ -331,11 +355,13 @@ func TestRunForModelsVisitsEveryModelAndRestoresTheOriginal(t *testing.T) {
 		visited = append(visited, label)
 		return tally{passed: 2}
 	})
-	if got := strings.Join(visited, "|"); got != "Default (default-upstream)|First|Second" {
+	if got := strings.Join(visited, "|"); got != "First (default)|Second" {
 		t.Fatalf("visited = %q", got)
 	}
-	// 3 x (activate + per-model 2) + 2 row-guard checks + 1 restore.
-	if total.failed != 0 || total.passed != 3+6+2+1 {
+	// 2 targets x (activate + row-guard + per-model 2) + 1 restore -- the
+	// guard check now runs for every target, the IsDefault one included
+	// (there is no more "" sentinel target to skip it for).
+	if total.failed != 0 || total.passed != 2*(1+1+2)+1 {
 		t.Fatalf("total = %+v", total)
 	}
 	f.mu.Lock()
@@ -358,7 +384,7 @@ func TestRunForModelsFailedSwitchCountsOnceAndContinues(t *testing.T) {
 		visited = append(visited, label)
 		return tally{passed: 1}
 	})
-	if got := strings.Join(visited, "|"); got != "Default (default-upstream)|Second" {
+	if got := strings.Join(visited, "|"); got != "Second" {
 		t.Fatalf("visited = %q, the failed model must be skipped and the loop must go on", got)
 	}
 	if total.failed != 1 {
@@ -382,7 +408,7 @@ func TestRunForModelsRestoresAfterAPanic(t *testing.T) {
 			}
 		}()
 		c.runForModels(plan, okLogin, func(label string) tally {
-			if label == "First" {
+			if label == "First (default)" {
 				panic("boom")
 			}
 			return tally{}
@@ -501,11 +527,17 @@ func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
 		t.Fatal("different addition")
 	}
 	body := a.requestBody()
-	if len(body) != 12 {
+	if len(body) != 15 {
 		t.Fatalf("body has %d keys: %v", len(body), body)
 	}
 	raw, _ := json.Marshal(body)
 	if !strings.Contains(string(raw), `"top_p":null`) || !strings.Contains(string(raw), `"temperature":0`) {
+		t.Fatalf("body json = %s", raw)
+	}
+	// Promoted-from-ChatEndpoint fields (see adminChatModel's own doc
+	// comment) must be present too, or a PATCH would reset them.
+	if !strings.Contains(string(raw), `"base_url":""`) ||
+		!strings.Contains(string(raw), `"system_prompt":""`) || !strings.Contains(string(raw), `"default_agent_id":""`) {
 		t.Fatalf("body json = %s", raw)
 	}
 }
@@ -522,24 +554,37 @@ func jsonServer(t *testing.T, path string, status int, body string) *client {
 	return &client{base: srv.URL, host: "fake", http: srv.Client()}
 }
 
-func TestCheckAdminChatEndpointSettings(t *testing.T) {
-	ok := `{"max_context_tokens":24576,"completion_timeout_seconds":240,"temperature":null,"top_p":0.9,"top_k":0,"max_output_tokens":null,"thinking_supported":true,"thinking_default":false}`
+// checkAdminChatEndpointRouteRemoved has its own dedicated test below
+// (TestCheckAdminChatEndpointRouteRemoved) -- the former
+// TestCheckAdminChatEndpointSettings tested the now-removed
+// checkAdminChatEndpointSettings/GET /admin/api/chat-endpoint persistence
+// check, which has no equivalent any more (every row's own settings are
+// already round-tripped by TestCheckAdminChatModelCRUDRoundTripsSettings).
+
+func TestCheckAdminChatEndpointRouteRemoved(t *testing.T) {
 	for _, tc := range []struct {
-		name, body string
-		status     int
-		want       string
+		name        string
+		getStatus   int
+		patchStatus int
+		want        string
 	}{
-		{"ok", ok, 200, ""},
-		{"status", ok, 500, "expected 200"},
-		{"missing timeout", `{"max_context_tokens":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"completion_timeout_seconds\""},
-		{"null timeout", `{"max_context_tokens":1,"completion_timeout_seconds":null,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "must be a number, got null"},
-		{"string sampling", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":"hot","top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "number or null"},
-		{"missing thinking key", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null}`, 200, "no \"thinking_supported\""},
-		{"non-boolean thinking", `{"max_context_tokens":1,"completion_timeout_seconds":1,"temperature":null,"top_p":null,"top_k":null,"max_output_tokens":null,"thinking_supported":"yes","thinking_default":false}`, 200, "must be a boolean"},
-		{"not json", `x`, 200, "invalid character"},
+		{"both 404", 404, 404, ""},
+		{"GET not 404", 200, 404, "expected 404 from the removed GET"},
+		{"PATCH not 404", 404, 200, "expected 404 from the removed PATCH"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := jsonServer(t, pathAdminChatEndpoint, tc.status, tc.body).checkAdminChatEndpointSettings()
+			mux := http.NewServeMux()
+			mux.HandleFunc(pathRemovedChatEndpoint, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					w.WriteHeader(tc.getStatus)
+				} else {
+					w.WriteHeader(tc.patchStatus)
+				}
+			})
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			c := &client{base: srv.URL, host: "fake", http: srv.Client()}
+			err := c.checkAdminChatEndpointRouteRemoved()
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
@@ -612,24 +657,7 @@ type settingsFakeState struct {
 	mu          sync.Mutex
 	rows        map[string]adminChatModel
 	n           int
-	endpoint    map[string]any
 	leakInvalid bool
-}
-
-func (s *settingsFakeState) handleChatEndpoint(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if r.Method == http.MethodGet {
-		_ = json.NewEncoder(w).Encode(s.endpoint)
-		return
-	}
-	var b map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&b)
-	if msg := validateChatModelSettings(b); msg != "" {
-		http.Error(w, msg, http.StatusBadRequest)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(s.endpoint)
 }
 
 func (s *settingsFakeState) handleChatModels(w http.ResponseWriter, r *http.Request) {
@@ -678,8 +706,20 @@ func (s *settingsFakeState) handleChatModelRow(w http.ResponseWriter, r *http.Re
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	var b map[string]any
+	raw, _ := io.ReadAll(r.Body)
+	_ = json.Unmarshal(raw, &b)
+	// Same validation PATCH gets on the real server -- this is what makes
+	// checkInvalidChatModelPatchSettingsRejected's PATCH half of the
+	// validation check meaningful (the former "also on PATCH
+	// /admin/api/chat-endpoint" half, before every row owned its own
+	// settings instead of one singleton endpoint's).
+	if msg := validateChatModelSettings(b); msg != "" && !s.leakInvalid {
+		http.Error(w, msg, http.StatusBadRequest)
+		return
+	}
 	var m adminChatModel
-	_ = json.NewDecoder(r.Body).Decode(&m)
+	_ = json.Unmarshal(raw, &m)
 	m.ID = id
 	s.rows[id] = m
 	_ = json.NewEncoder(w).Encode(m)
@@ -690,10 +730,8 @@ func settingsFake(t *testing.T, leakInvalid bool) *client {
 	state := &settingsFakeState{
 		rows:        map[string]adminChatModel{},
 		leakInvalid: leakInvalid,
-		endpoint:    map[string]any{"model": "up", "max_context_tokens": 100, "completion_timeout_seconds": 5, "temperature": nil, "top_p": nil, "top_k": nil, "max_output_tokens": nil, "thinking_supported": false, "thinking_default": false},
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc(pathAdminChatEndpoint, state.handleChatEndpoint)
 	mux.HandleFunc(pathAdminChatModels, state.handleChatModels)
 	mux.HandleFunc(pathAdminChatModels+"/", state.handleChatModelRow)
 	srv := httptest.NewServer(mux)
@@ -756,7 +794,7 @@ func checkRunForModelsRestoresOnASignal(t *testing.T, original string, wantCode 
 	go func() {
 		defer close(finished)
 		c.runForModels(plan, okLogin, func(label string) tally {
-			if label == "First" {
+			if label == "First (default)" {
 				_ = syscall.Kill(syscall.Getpid(), syscall.SIGINT)
 				select {
 				case code := <-codes:

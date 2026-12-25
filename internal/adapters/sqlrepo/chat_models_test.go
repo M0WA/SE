@@ -194,23 +194,40 @@ func openLegacyChatModelsDB(t *testing.T, endpointContext int) (string, *sql.DB)
 	return dsn, db
 }
 
+// chatModelsByID indexes got by ID, for an assertion that must look up a
+// specific pre-existing row ('a'/'b') without assuming a fixed slice
+// position -- mergeChatEndpointIntoChatModels' own promoted row now sorts
+// in among them, so a plain got[0]/got[1] index is no longer stable.
+func chatModelsByID(got []domain.ChatModel) map[string]domain.ChatModel {
+	byID := make(map[string]domain.ChatModel, len(got))
+	for _, m := range got {
+		byID[m.ID] = m
+	}
+	return byID
+}
+
 func TestMigrateChatModelColumns_UpgradesAndBackfillsContextFromEndpoint(t *testing.T) {
 	dsn, db := openLegacyChatModelsDB(t, 18000)
 	repo := reopenSQLiteTestRepo(t, dsn)
 	ctx := context.Background()
 	got, err := repo.ListChatModels(ctx)
-	if err != nil || len(got) != 2 {
+	// 'a'/'b' pre-existing, plus the chat_endpoint row mergeChatEndpointIntoChatModels
+	// promotes into a 3rd, IsDefault=true row (openLegacyChatModelsDB's
+	// endpointContext >= 0 always seeds one).
+	if err != nil || len(got) != 3 {
 		t.Fatalf("list: %+v, %v", got, err)
 	}
-	for _, m := range got {
+	byID := chatModelsByID(got)
+	for _, id := range []string{"a", "b"} {
+		m := byID[id]
 		if m.MaxContextTokens != 18000 {
-			t.Errorf("%s: expected the endpoint's old budget backfilled, got %d", m.ID, m.MaxContextTokens)
+			t.Errorf("%s: expected the endpoint's old budget backfilled, got %d", id, m.MaxContextTokens)
 		}
 		if m.CompletionTimeoutSeconds != 0 || m.SystemPromptAddition != "" || m.Sampling != (domain.ChatSampling{}) {
-			t.Errorf("%s: other new columns must default to 0/''/NULL, got %+v", m.ID, m)
+			t.Errorf("%s: other new columns must default to 0/''/NULL, got %+v", id, m)
 		}
-		if m.Model == "" || m.Name == "" {
-			t.Errorf("existing fields must be untouched: %+v", m)
+		if m.Model == "" || m.Name == "" || m.IsDefault {
+			t.Errorf("existing fields must be untouched and not promoted to default: %+v", m)
 		}
 	}
 
@@ -224,26 +241,48 @@ func TestMigrateChatModelColumns_UpgradesAndBackfillsContextFromEndpoint(t *test
 	}
 	repo2 := reopenSQLiteTestRepo(t, dsn)
 	got, _ = repo2.ListChatModels(ctx)
-	if got[0].MaxContextTokens != 0 || got[1].MaxContextTokens != 99 {
+	byID = chatModelsByID(got)
+	if byID["a"].MaxContextTokens != 0 || byID["b"].MaxContextTokens != 99 {
 		t.Errorf("second migrate must not re-run the backfill, got %+v", got)
 	}
 }
 
-func TestMigrateChatModelColumns_NoEndpointOrZeroBudgetLeavesRowsAtZero(t *testing.T) {
-	for name, endpointContext := range map[string]int{"no endpoint row/table": -1, "endpoint budget zero": 0} {
-		t.Run(name, func(t *testing.T) {
-			dsn, _ := openLegacyChatModelsDB(t, endpointContext)
-			repo := reopenSQLiteTestRepo(t, dsn)
-			got, err := repo.ListChatModels(context.Background())
-			if err != nil || len(got) != 2 {
-				t.Fatalf("list: %+v, %v", got, err)
-			}
-			for _, m := range got {
-				if m.MaxContextTokens != 0 {
-					t.Errorf("%s: expected 0, got %d", m.ID, m.MaxContextTokens)
-				}
-			}
-		})
+func TestMigrateChatModelColumns_NoChatEndpointTableLeavesRowsAtZero(t *testing.T) {
+	// No chat_endpoint table at all (CreateSchemaSQL no longer creates one,
+	// and this fixture doesn't either): nothing to promote, nothing to
+	// backfill from, so the two pre-existing rows are the only ones left.
+	dsn, _ := openLegacyChatModelsDB(t, -1)
+	repo := reopenSQLiteTestRepo(t, dsn)
+	got, err := repo.ListChatModels(context.Background())
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list: %+v, %v", got, err)
+	}
+	for _, m := range got {
+		if m.MaxContextTokens != 0 || m.IsDefault {
+			t.Errorf("%s: expected 0 and not default, got %+v", m.ID, m)
+		}
+	}
+	if _, err := repo.GetDefaultChatModel(context.Background()); !errors.Is(err, ports.ErrNoDefaultChatModel) {
+		t.Errorf("expected ErrNoDefaultChatModel, got %v", err)
+	}
+}
+
+func TestMigrateChatModelColumns_ZeroEndpointBudgetLeavesExistingRowsAtZeroButStillPromotes(t *testing.T) {
+	// The chat_endpoint row itself exists (max_context_tokens=0): the two
+	// pre-existing rows get nothing backfilled (0 is not > 0), but the row
+	// is still promoted into its own, independent 3rd chat_models row.
+	dsn, _ := openLegacyChatModelsDB(t, 0)
+	repo := reopenSQLiteTestRepo(t, dsn)
+	got, err := repo.ListChatModels(context.Background())
+	if err != nil || len(got) != 3 {
+		t.Fatalf("list: %+v, %v", got, err)
+	}
+	byID := chatModelsByID(got)
+	if byID["a"].MaxContextTokens != 0 || byID["b"].MaxContextTokens != 0 {
+		t.Errorf("pre-existing rows: %+v", got)
+	}
+	if _, err := repo.GetDefaultChatModel(context.Background()); err != nil {
+		t.Errorf("expected the zero-budget endpoint still promoted as default: %v", err)
 	}
 }
 
@@ -324,8 +363,8 @@ func TestMigrate_AddsThinkingAndSamplingColumnsToLegacyChatTables(t *testing.T) 
 	if c, _ = repo.GetChat(ctx, "u1", "c1"); c.Thinking == nil || !*c.Thinking || *c.Sampling.TopK != 3 {
 		t.Errorf("new columns writable: %+v", c)
 	}
-	e, err := repo.GetChatEndpoint(ctx)
-	if err != nil || e.ThinkingSupported || e.ThinkingDefault {
-		t.Errorf("legacy endpoint must default to no thinking switch: %+v %v", e, err)
+	def, err := repo.GetDefaultChatModel(ctx)
+	if err != nil || def.ThinkingSupported || def.ThinkingDefault {
+		t.Errorf("legacy endpoint promoted as default must default to no thinking switch: %+v %v", def, err)
 	}
 }
