@@ -25,17 +25,13 @@ func (r *Repository) ListChats(ctx context.Context, ownerUserID string) ([]domai
 	if err != nil {
 		return nil, fmt.Errorf("querying chats: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.PersistedChat
-	for rows.Next() {
-		c, err := scanChat(rows)
+	return collectRows(rows, func(s scanner) (domain.PersistedChat, error) {
+		c, err := scanChat(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning chat: %w", err)
+			return domain.PersistedChat{}, fmt.Errorf("scanning chat: %w", err)
 		}
-		out = append(out, c)
-	}
-	return out, rows.Err()
+		return c, nil
+	})
 }
 
 // Every history write below (CreateChat, UpdateChat, SetChatHistory,

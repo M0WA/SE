@@ -98,7 +98,7 @@ func (p *pageRankRecomputer) recompute(ctx context.Context) {
 	p.running = true
 	p.mu.Unlock()
 
-	if _, err := application.RunPageRankJobWithStatus(ctx, p.repo, p.settingsStore); err != nil {
+	if _, err := application.RunPageRankJobWithStatus(ctx, p.repo, p.settingsStore); err != nil && !errors.Is(err, ports.ErrPageRankAlreadyRunning) {
 		log.Printf("recomputing pagerank: %v", err)
 	}
 
@@ -111,7 +111,7 @@ func (p *pageRankRecomputer) recompute(ctx context.Context) {
 	p.mu.Unlock()
 
 	if runAgain {
-		if _, err := application.RunPageRankJobWithStatus(ctx, p.repo, p.settingsStore); err != nil {
+		if _, err := application.RunPageRankJobWithStatus(ctx, p.repo, p.settingsStore); err != nil && !errors.Is(err, ports.ErrPageRankAlreadyRunning) {
 			log.Printf("recomputing pagerank: %v", err)
 		}
 	}

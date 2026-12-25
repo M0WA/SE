@@ -77,6 +77,19 @@ func (s *sessionStore) RevokeSession(_ context.Context, token string) error {
 	return nil
 }
 
+// RevokeSessionsForUser deletes every session recorded for userID -- see
+// ports.SessionStore for why this exists alongside RevokeSession.
+func (s *sessionStore) RevokeSessionsForUser(_ context.Context, userID string) error {
+	s.mu.Lock()
+	for token, rec := range s.sessions {
+		if rec.userID == userID {
+			delete(s.sessions, token)
+		}
+	}
+	s.mu.Unlock()
+	return nil
+}
+
 func randomToken() string {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {

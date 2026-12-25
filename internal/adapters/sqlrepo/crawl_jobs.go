@@ -125,17 +125,17 @@ func (r *Repository) Get(ctx context.Context, id string) (domain.CrawlJob, error
 	if err != nil {
 		return domain.CrawlJob{}, fmt.Errorf("querying crawl job pages: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		ev, err := scanCrawlPageEvent(rows)
+	pages, err := collectRows(rows, func(s scanner) (domain.CrawlPageEvent, error) {
+		ev, err := scanCrawlPageEvent(s)
 		if err != nil {
-			return domain.CrawlJob{}, fmt.Errorf("scanning crawl job page: %w", err)
+			return domain.CrawlPageEvent{}, fmt.Errorf("scanning crawl job page: %w", err)
 		}
-		job.Pages = append(job.Pages, ev)
-	}
-	if err := rows.Err(); err != nil {
+		return ev, nil
+	})
+	if err != nil {
 		return domain.CrawlJob{}, err
 	}
+	job.Pages = pages
 	return job, nil
 }
 
@@ -146,21 +146,14 @@ func (r *Repository) List(ctx context.Context) ([]domain.CrawlJobSummary, error)
 	if err != nil {
 		return nil, fmt.Errorf("querying crawl jobs: %w", err)
 	}
-	defer rows.Close()
-
-	out := []domain.CrawlJobSummary{}
-	for rows.Next() {
-		job, err := scanCrawlJob(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning crawl job: %w", err)
-		}
-		out = append(out, domain.CrawlJobSummary{
-			ID: job.ID, Request: job.Request, Status: job.Status,
-			PagesCrawled: job.PagesCrawled, Error: job.Error,
-			CreatedAt: job.CreatedAt, StartedAt: job.StartedAt, FinishedAt: job.FinishedAt,
-		})
+	out, err := collectRows(rows, scanCrawlJobSummary)
+	// Preserve the pre-refactor zero-rows result: an empty, non-nil slice,
+	// since the original loop here started from "out := []domain.CrawlJobSummary{}"
+	// rather than collectRows' own "var out []T" (nil on zero rows).
+	if err == nil && out == nil {
+		out = []domain.CrawlJobSummary{}
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // ListActive returns every Queued/Running job -- cheap and targeted,
@@ -173,21 +166,11 @@ func (r *Repository) ListActive(ctx context.Context) ([]domain.CrawlJobSummary, 
 	if err != nil {
 		return nil, fmt.Errorf("querying active crawl jobs: %w", err)
 	}
-	defer rows.Close()
-
-	out := []domain.CrawlJobSummary{}
-	for rows.Next() {
-		job, err := scanCrawlJob(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning crawl job: %w", err)
-		}
-		out = append(out, domain.CrawlJobSummary{
-			ID: job.ID, Request: job.Request, Status: job.Status,
-			PagesCrawled: job.PagesCrawled, Error: job.Error,
-			CreatedAt: job.CreatedAt, StartedAt: job.StartedAt, FinishedAt: job.FinishedAt,
-		})
+	out, err := collectRows(rows, scanCrawlJobSummary)
+	if err == nil && out == nil {
+		out = []domain.CrawlJobSummary{}
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // PruneCrawlJobs deletes every crawl job beyond the maxRetained most
@@ -243,6 +226,22 @@ func scanCrawlJob(row scanner) (domain.CrawlJob, error) {
 	job.StartedAt = parseNullableCrawledAt(startedAt)
 	job.FinishedAt = parseNullableCrawledAt(finishedAt)
 	return job, nil
+}
+
+// scanCrawlJobSummary scans a crawl_jobs row via scanCrawlJob and narrows it
+// to domain.CrawlJobSummary -- the subset List and ListActive expose (no
+// per-page detail -- see Get for that). Kept as its own named function,
+// rather than an inline closure, since both callers share it verbatim.
+func scanCrawlJobSummary(row scanner) (domain.CrawlJobSummary, error) {
+	job, err := scanCrawlJob(row)
+	if err != nil {
+		return domain.CrawlJobSummary{}, fmt.Errorf("scanning crawl job: %w", err)
+	}
+	return domain.CrawlJobSummary{
+		ID: job.ID, Request: job.Request, Status: job.Status,
+		PagesCrawled: job.PagesCrawled, Error: job.Error,
+		CreatedAt: job.CreatedAt, StartedAt: job.StartedAt, FinishedAt: job.FinishedAt,
+	}, nil
 }
 
 func scanCrawlPageEvent(row scanner) (domain.CrawlPageEvent, error) {

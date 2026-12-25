@@ -23,17 +23,7 @@ func (r *Repository) ListFiles(ctx context.Context, ownerUserID string) ([]domai
 	if err != nil {
 		return nil, fmt.Errorf("querying uploaded files: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.UploadedFile
-	for rows.Next() {
-		f, err := scanUploadedFile(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning uploaded file: %w", err)
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	return collectRows(rows, scanUploadedFileWrapped)
 }
 
 // ListFilesForChat is ListFiles narrowed to one chat -- see
@@ -44,17 +34,18 @@ func (r *Repository) ListFilesForChat(ctx context.Context, ownerUserID, chatID s
 	if err != nil {
 		return nil, fmt.Errorf("querying uploaded files for chat: %w", err)
 	}
-	defer rows.Close()
+	return collectRows(rows, scanUploadedFileWrapped)
+}
 
-	var out []domain.UploadedFile
-	for rows.Next() {
-		f, err := scanUploadedFile(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scanning uploaded file: %w", err)
-		}
-		out = append(out, f)
+// scanUploadedFileWrapped is scanUploadedFile wrapped to collectRows' scan
+// signature, adding the "scanning uploaded file" context both ListFiles and
+// ListFilesForChat gave a scan error.
+func scanUploadedFileWrapped(s scanner) (domain.UploadedFile, error) {
+	f, err := scanUploadedFile(s)
+	if err != nil {
+		return domain.UploadedFile{}, fmt.Errorf("scanning uploaded file: %w", err)
 	}
-	return out, rows.Err()
+	return f, nil
 }
 
 // SaveFile inserts a new file owned by ownerUserID, attached to chatID,

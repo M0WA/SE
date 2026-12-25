@@ -189,6 +189,30 @@ func TestAllDialects_SeedContentDedupLockSQLNonEmpty(t *testing.T) {
 	}
 }
 
+func TestAllDialects_SeedPageRankLockSQLNonEmpty(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		if sqlrepo.NewDialect(driver).SeedPageRankLockSQL() == "" {
+			t.Errorf("expected a seed-pagerank-lock statement for %s", driver)
+		}
+	}
+}
+
+func TestAllDialects_CreateSchemaSQLIncludesPageRankLock(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		stmts := sqlrepo.NewDialect(driver).CreateSchemaSQL()
+		found := false
+		for _, stmt := range stmts {
+			if strings.Contains(stmt, "pagerank_lock") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected a pagerank_lock table statement for %s", driver)
+		}
+	}
+}
+
 func TestAllDialects_CreateSchemaSQLIncludesDocumentAliases(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
 		stmts := sqlrepo.NewDialect(driver).CreateSchemaSQL()

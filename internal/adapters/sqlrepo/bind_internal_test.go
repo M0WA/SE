@@ -113,6 +113,7 @@ func TestDialectSQLIsStableUnderRewrite(t *testing.T) {
 			d.UpsertDocumentSQL(), d.UpsertDocumentEmbeddingSQL(), d.UpsertSettingSQL(),
 			d.UpsertDocumentAliasSQL(), d.UpsertChatEndpointSQL(), d.UpsertChatVisionSettingsSQL(), d.UpsertChatAudioSettingsSQL(),
 			d.UpsertGPUModeSettingsSQL(), d.UpsertActiveChatModelSQL(), d.SeedContentDedupLockSQL(),
+			d.SeedPageRankLockSQL(),
 		}, d.CreateSchemaSQL()...)
 		for _, s := range stmts {
 			if got := b.bind(s); got != s {

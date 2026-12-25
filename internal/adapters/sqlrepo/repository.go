@@ -174,6 +174,9 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if _, err := r.db.ExecContext(ctx, r.dialect.SeedContentDedupLockSQL()); err != nil {
 		return fmt.Errorf("seeding content dedup lock: %w", err)
 	}
+	if _, err := r.db.ExecContext(ctx, r.dialect.SeedPageRankLockSQL()); err != nil {
+		return fmt.Errorf("seeding pagerank lock: %w", err)
+	}
 	if err := r.migrateDocumentColumns(ctx); err != nil {
 		return err
 	}
@@ -2298,7 +2301,7 @@ func (r *Repository) DeleteDocument(ctx context.Context, docID string) error {
 		return ports.ErrDocumentNotFound
 	}
 
-	for _, table := range []string{"postings", "document_versions"} {
+	for _, table := range []string{"postings", "document_versions", "document_embeddings"} {
 		stmt := `DELETE FROM ` + table + ` WHERE doc_id = ?`
 		if _, err := tx.ExecContext(ctx, stmt, docID); err != nil {
 			return fmt.Errorf("deleting %s for %s: %w", table, docID, err)
@@ -2434,6 +2437,36 @@ func (r *Repository) ReleaseContentDedupLock(ctx context.Context) error {
 	updateSQL := `UPDATE content_dedup_lock SET in_progress = ? WHERE id = 1`
 	if _, err := r.db.ExecContext(ctx, updateSQL, false); err != nil {
 		return fmt.Errorf("releasing content dedup lock: %w", err)
+	}
+	return nil
+}
+
+// TryAcquirePageRankLock claims pagerank_lock's single sentinel row via the
+// same conditional-UPDATE pattern as TryAcquireContentDedupLock -- atomic
+// across processes, guarding the identical hazard shape (a read-then-
+// batch-write over the same corpus) for PageRank's cmd/crawl scheduler and
+// admin-server's "recompute now" button. See ports.PageRankRepository's
+// doc comment.
+func (r *Repository) TryAcquirePageRankLock(ctx context.Context) (bool, error) {
+	updateSQL := `UPDATE pagerank_lock SET in_progress = ? WHERE id = 1 AND in_progress = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, true, false)
+	if err != nil {
+		return false, fmt.Errorf("acquiring pagerank lock: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("checking pagerank lock acquisition: %w", err)
+	}
+	return n > 0, nil
+}
+
+// ReleasePageRankLock clears pagerank_lock's sentinel row unconditionally
+// -- always safe to call (including from a defer after a failed acquire),
+// since setting an already-false flag to false again is a no-op.
+func (r *Repository) ReleasePageRankLock(ctx context.Context) error {
+	updateSQL := `UPDATE pagerank_lock SET in_progress = ? WHERE id = 1`
+	if _, err := r.db.ExecContext(ctx, updateSQL, false); err != nil {
+		return fmt.Errorf("releasing pagerank lock: %w", err)
 	}
 	return nil
 }
@@ -3287,17 +3320,13 @@ func (r *Repository) ListScheduledCrawls(ctx context.Context) ([]domain.Schedule
 	if err != nil {
 		return nil, fmt.Errorf("querying scheduled crawls: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.ScheduledCrawl
-	for rows.Next() {
-		s, err := scanScheduledCrawl(rows)
+	return collectRows(rows, func(s scanner) (domain.ScheduledCrawl, error) {
+		sc, err := scanScheduledCrawl(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning scheduled crawl: %w", err)
+			return domain.ScheduledCrawl{}, fmt.Errorf("scanning scheduled crawl: %w", err)
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return sc, nil
+	})
 }
 
 // UpdateScheduledCrawl replaces s's editable fields (everything but
@@ -3371,17 +3400,13 @@ func (r *Repository) DueScheduledCrawls(ctx context.Context, now time.Time) ([]d
 	if err != nil {
 		return nil, fmt.Errorf("querying due scheduled crawls: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.ScheduledCrawl
-	for rows.Next() {
-		s, err := scanScheduledCrawl(rows)
+	return collectRows(rows, func(s scanner) (domain.ScheduledCrawl, error) {
+		sc, err := scanScheduledCrawl(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning scheduled crawl: %w", err)
+			return domain.ScheduledCrawl{}, fmt.Errorf("scanning scheduled crawl: %w", err)
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return sc, nil
+	})
 }
 
 // MarkScheduledCrawlRun records a schedule's trigger or finish --
@@ -3524,17 +3549,13 @@ func (r *Repository) ListEmbeddingEndpoints(ctx context.Context) ([]domain.Embed
 	if err != nil {
 		return nil, fmt.Errorf("querying embedding endpoints: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.EmbeddingHTTPEndpoint
-	for rows.Next() {
-		e, err := scanEmbeddingEndpoint(rows)
+	return collectRows(rows, func(s scanner) (domain.EmbeddingHTTPEndpoint, error) {
+		e, err := scanEmbeddingEndpoint(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning embedding endpoint: %w", err)
+			return domain.EmbeddingHTTPEndpoint{}, fmt.Errorf("scanning embedding endpoint: %w", err)
 		}
-		out = append(out, e)
-	}
-	return out, rows.Err()
+		return e, nil
+	})
 }
 
 // UpdateEmbeddingEndpoint replaces e's editable fields (everything but
@@ -3801,17 +3822,13 @@ func (r *Repository) ListMCPServers(ctx context.Context) ([]domain.MCPServer, er
 	if err != nil {
 		return nil, fmt.Errorf("querying mcp servers: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.MCPServer
-	for rows.Next() {
-		s, err := scanMCPServer(rows)
+	return collectRows(rows, func(s scanner) (domain.MCPServer, error) {
+		m, err := scanMCPServer(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning mcp server: %w", err)
+			return domain.MCPServer{}, fmt.Errorf("scanning mcp server: %w", err)
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return m, nil
+	})
 }
 
 // CreateMCPServer inserts a new admin-configured MCP server (see
@@ -3905,17 +3922,13 @@ func (r *Repository) ListUserMCPServers(ctx context.Context, userID string) ([]d
 	if err != nil {
 		return nil, fmt.Errorf("querying user mcp servers: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.MCPServer
-	for rows.Next() {
-		s, err := scanUserMCPServer(rows)
+	return collectRows(rows, func(s scanner) (domain.MCPServer, error) {
+		m, err := scanUserMCPServer(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning user mcp server: %w", err)
+			return domain.MCPServer{}, fmt.Errorf("scanning user mcp server: %w", err)
 		}
-		out = append(out, s)
-	}
-	return out, rows.Err()
+		return m, nil
+	})
 }
 
 // CreateUserMCPServer inserts a new self-service server owned by userID.
@@ -3988,17 +4001,13 @@ func (r *Repository) ListAgents(ctx context.Context) ([]domain.Agent, error) {
 	if err != nil {
 		return nil, fmt.Errorf("querying agents: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.Agent
-	for rows.Next() {
-		a, err := scanAgent(rows)
+	return collectRows(rows, func(s scanner) (domain.Agent, error) {
+		a, err := scanAgent(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning agent: %w", err)
+			return domain.Agent{}, fmt.Errorf("scanning agent: %w", err)
 		}
-		out = append(out, a)
-	}
-	return out, rows.Err()
+		return a, nil
+	})
 }
 
 // CreateAgent inserts a new admin-configured agent (see domain.Agent).
@@ -4086,6 +4095,30 @@ func parseNullableCrawledAt(ns sql.NullString) *time.Time {
 // scanScheduledCrawl works for either a single-row Get or a multi-row List.
 type scanner interface {
 	Scan(dest ...interface{}) error
+}
+
+// collectRows is the query+scan+append loop shared by every List* method in
+// this package: it closes rows, scans each one with scan, and returns the
+// collected slice plus rows.Err(). scan is responsible for any error
+// wrapping it wants -- collectRows returns a scan error exactly as scan
+// returned it (so every caller's existing wrapped message/errors.Is
+// compatibility is preserved) and discards whatever was collected so far,
+// same as every pre-existing call site did on a scan error. On an iteration
+// error surfaced only via rows.Err() (rows.Next() returned false because of
+// it, not because rows were exhausted), it returns the slice collected up
+// to that point alongside rows.Err(), again matching every pre-existing
+// "return out, rows.Err()" call site.
+func collectRows[T any](rows *sql.Rows, scan func(scanner) (T, error)) ([]T, error) {
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		v, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }
 
 func scanScheduledCrawl(row scanner) (domain.ScheduledCrawl, error) {

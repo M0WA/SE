@@ -122,6 +122,58 @@ func TestSession_RevokeUnknownTokenIsNotAnError(t *testing.T) {
 	}
 }
 
+// TestSession_RevokeSessionsForUserInvalidatesOnlyThatUsersSessions proves
+// RevokeSessionsForUser (the admin-demote/admin-delete path's counterpart
+// to RevokeSession) deletes every session for the given userID while
+// leaving a different user's session, and an admin session (userID ""),
+// untouched.
+func TestSession_RevokeSessionsForUserInvalidatesOnlyThatUsersSessions(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.CreateSession(ctx, "tok-target-1", time.Now().Add(time.Hour), domain.RoleUser, "user_target"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.CreateSession(ctx, "tok-target-2", time.Now().Add(time.Hour), domain.RoleAdmin, "user_target"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.CreateSession(ctx, "tok-other", time.Now().Add(time.Hour), domain.RoleUser, "user_other"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.CreateSession(ctx, "tok-admin", time.Now().Add(time.Hour), domain.RoleAdmin, ""); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if err := repo.RevokeSessionsForUser(ctx, "user_target"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, tok := range []string{"tok-target-1", "tok-target-2"} {
+		if valid, _, _, err := repo.ValidSession(ctx, tok); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		} else if valid {
+			t.Errorf("expected %q to be revoked", tok)
+		}
+	}
+	for _, tok := range []string{"tok-other", "tok-admin"} {
+		if valid, _, _, err := repo.ValidSession(ctx, tok); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		} else if !valid {
+			t.Errorf("expected %q to remain valid", tok)
+		}
+	}
+}
+
+// TestSession_RevokeSessionsForUserUnknownUserIsNotAnError mirrors
+// TestSession_RevokeUnknownTokenIsNotAnError: revoking a userID with no
+// live sessions (already logged out, or never logged in) is normal, not a
+// fault.
+func TestSession_RevokeSessionsForUserUnknownUserIsNotAnError(t *testing.T) {
+	repo := newTestRepo(t)
+	if err := repo.RevokeSessionsForUser(context.Background(), "never-logged-in"); err != nil {
+		t.Errorf("unexpected error revoking an unknown user: %v", err)
+	}
+}
+
 // TestSession_CreateOpportunisticallyPrunesExpiredSessions verifies
 // CreateSession's side-effecting cleanup: creating a new session also
 // deletes any other session that has already expired, bounding the

@@ -73,6 +73,7 @@ paths:
   # ---------------------------------------------------------------- search
   /search:
     get:
+      operationId: search
       tags: [search]
       summary: Run a hybrid search
       description: >-
@@ -138,6 +139,7 @@ paths:
 
   /search/api/index:
     get:
+      operationId: searchIndex
       tags: [search]
       summary: Hybrid search over this instance's own index, for chat tools
       description: >-
@@ -176,6 +178,7 @@ paths:
 
   /search/api/vision-similarity:
     post:
+      operationId: searchVisionSimilarity
       tags: [search]
       summary: Embed an image and find visually/semantically similar indexed documents
       description: >-
@@ -210,6 +213,7 @@ paths:
 
   /chat:
     post:
+      operationId: startChat
       tags: [search]
       summary: Start one chat turn as a background job
       description: >-
@@ -342,6 +346,7 @@ paths:
 
   /chat/jobs:
     get:
+      operationId: listChatJobs
       tags: [search]
       summary: List the caller's own chat jobs still held by the server
       description: >-
@@ -376,6 +381,7 @@ paths:
         description: The job_id returned by POST /chat.
         schema: { type: string }
     get:
+      operationId: getChatJob
       tags: [search]
       summary: Poll one chat job
       description: >-
@@ -396,6 +402,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
     delete:
+      operationId: cancelChatJob
       tags: [search]
       summary: Cancel one chat job (Stop)
       description: >-
@@ -426,6 +433,7 @@ paths:
         description: The job_id returned by POST /chat.
         schema: { type: string }
     post:
+      operationId: approveChatJob
       tags: [search]
       summary: Approve or deny a chat job's currently pending tool call
       description: >-
@@ -471,6 +479,7 @@ paths:
 
   /chat/options:
     get:
+      operationId: getChatOptions
       tags: [search]
       summary: What a chat may tune on the active chat model
       description: >-
@@ -501,6 +510,7 @@ paths:
 
   /agents:
     get:
+      operationId: listChatAgents
       tags: [search]
       summary: List every enabled agent for the chat page's own picker
       description: >-
@@ -527,6 +537,7 @@ paths:
 
   /vision/api/mode:
     get:
+      operationId: getVisionMode
       tags: [search]
       summary: Get the current GPU mode (Vision) status
       description: >-
@@ -549,6 +560,7 @@ paths:
         "405": { $ref: "#/components/responses/BadRequest" }
         "502": { $ref: "#/components/responses/BadGateway" }
     post:
+      operationId: setVisionMode
       tags: [search]
       summary: Switch the GPU between chat and Vision (image/video generation) mode
       description: >-
@@ -600,6 +612,7 @@ paths:
 
   /vision/api/generate:
     post:
+      operationId: submitVisionGeneration
       tags: [search]
       summary: Submit a new text-to-video generation job
       description: >-
@@ -703,6 +716,7 @@ paths:
 
   /vision/api/result:
     get:
+      operationId: getVisionResult
       tags: [search]
       summary: Poll a previously submitted generation job
       description: >-
@@ -728,6 +742,7 @@ paths:
 
   /vision/api/asset:
     get:
+      operationId: getVisionAsset
       tags: [search]
       summary: Stream a finished generation's own video bytes
       description: >-
@@ -758,6 +773,7 @@ paths:
   # ------------------------------------------------------------------ auth
   /login:
     post:
+      operationId: login
       tags: [auth]
       summary: Sign in
       security: []
@@ -796,6 +812,7 @@ paths:
             text/plain: { schema: { type: string } }
   /logout:
     post:
+      operationId: logout
       tags: [auth]
       summary: Sign out
       description: Revokes the session named by the `se_session` cookie, if any.
@@ -807,8 +824,10 @@ paths:
               schema:
                 type: object
                 properties: { ok: { type: boolean } }
+        "405": { $ref: "#/components/responses/BadRequest" }
   /session:
     get:
+      operationId: getSession
       tags: [auth]
       summary: Who the current session is
       description: >-
@@ -827,6 +846,7 @@ paths:
   # --------------------------------------------------------------- account
   /account/api:
     get:
+      operationId: getAccount
       tags: [account]
       summary: Get the current session's own account
       description: >-
@@ -842,6 +862,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateAccount
       tags: [account]
       summary: Change the current session's own password and/or personal chat prompt
       description: >-
@@ -867,6 +888,7 @@ paths:
 
   /account/api/mcp-servers:
     get:
+      operationId: listAccountMcpServers
       tags: [account]
       summary: List the current session's own MCP servers
       description: >-
@@ -887,6 +909,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createAccountMcpServer
       tags: [account]
       summary: Create one of the current session's own MCP servers
       description: >-
@@ -912,6 +935,7 @@ paths:
 
   /account/api/mcp-servers/{id}:
     get:
+      operationId: getAccountMcpServer
       tags: [account]
       summary: Get one of the current session's own MCP servers
       description: >-
@@ -933,6 +957,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateAccountMcpServer
       tags: [account]
       summary: Replace one of the current session's own MCP server's editable fields
       description: >-
@@ -960,6 +985,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteAccountMcpServer
       tags: [account]
       summary: Delete one of the current session's own MCP server's configuration
       parameters:
@@ -985,6 +1011,7 @@ paths:
         description: A self-service MCP server's own id, created with kind="relay".
         schema: { type: string }
     get:
+      operationId: openMcpRelayStream
       tags: [search]
       summary: MCP Streamable-HTTP endpoint for a relay server (chat-service side)
       description: >-
@@ -1015,6 +1042,7 @@ paths:
             text/plain: { schema: { type: string } }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: sendMcpRelayMessage
       tags: [search]
       summary: MCP Streamable-HTTP endpoint for a relay server (chat-service side)
       description: See the GET operation on this same path -- POST carries the JSON-RPC request body (initialize, tools/list, tools/call, ...).
@@ -1029,6 +1057,7 @@ paths:
 
   /mcp-relay/{id}/next-job:
     get:
+      operationId: getMcpRelayNextJob
       tags: [search]
       summary: Host-agent long-poll -- "give me the next tool call to run"
       description: >-
@@ -1068,6 +1097,7 @@ paths:
 
   /mcp-relay/{id}/jobs/{jobID}/result:
     post:
+      operationId: submitMcpRelayJobResult
       tags: [search]
       summary: Host-agent result delivery for one tool call
       description: >-
@@ -1110,6 +1140,7 @@ paths:
 
   /account/api/agent/run:
     post:
+      operationId: runSubAgentTurn
       tags: [account]
       summary: Run one depth-1 sub-agent turn (cmd/mcp-agent callback)
       description: >-
@@ -1184,6 +1215,7 @@ paths:
 
   /account/api/chats:
     get:
+      operationId: listAccountChats
       tags: [account]
       summary: List the current session's own pinned (persistent) chats
       description: >-
@@ -1202,6 +1234,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createAccountChat
       tags: [account]
       summary: Pin a new chat
       description: >-
@@ -1226,6 +1259,7 @@ paths:
 
   /account/api/chats/{id}:
     patch:
+      operationId: updateAccountChat
       tags: [account]
       summary: Replace one of the current session's own pinned chat's editable fields
       description: >-
@@ -1263,6 +1297,7 @@ paths:
         "413": { $ref: "#/components/responses/PayloadTooLarge" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteAccountChat
       tags: [account]
       summary: Unpin (delete) one of the current session's own chats
       description: >-
@@ -1286,6 +1321,7 @@ paths:
 
   /account/api/files:
     get:
+      operationId: listAccountFiles
       tags: [account]
       summary: List the current session's own uploaded files
       description: >-
@@ -1318,6 +1354,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: uploadAccountFile
       tags: [account]
       summary: Upload a new file
       description: >-
@@ -1356,6 +1393,7 @@ paths:
 
   /account/api/files/{id}:
     get:
+      operationId: downloadAccountFile
       tags: [account]
       summary: Download one of the current session's own files
       description: >-
@@ -1378,6 +1416,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteAccountFile
       tags: [account]
       summary: Delete one of the current session's own files
       parameters:
@@ -1398,6 +1437,7 @@ paths:
   # ----------------------------------------------------------------- admin
   /admin/api/stats:
     get:
+      operationId: getIndexStats
       tags: [admin]
       summary: Corpus-wide index stats
       responses:
@@ -1411,10 +1451,13 @@ paths:
                   driver: { type: string, example: postgres }
                   total_docs: { type: integer }
                   avg_doc_len: { type: number }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/vocabulary:
     get:
+      operationId: listVocabulary
       tags: [admin]
       summary: A page of the vocabulary, sortable and optionally filtered
       parameters:
@@ -1460,10 +1503,13 @@ paths:
                   terms:
                     type: array
                     items: { $ref: "#/components/schemas/TermStat" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/postings:
     get:
+      operationId: listPostings
       tags: [admin]
       summary: Every page containing one term, with a match excerpt
       parameters:
@@ -1496,6 +1542,7 @@ paths:
 
   /admin/api/documents:
     get:
+      operationId: listDocuments
       tags: [admin]
       summary: List indexed documents, optionally narrowed to one domain
       parameters:
@@ -1513,8 +1560,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Document" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteDocumentsByDomain
       tags: [admin]
       summary: Remove every document in one domain
       description: >-
@@ -1540,6 +1590,7 @@ paths:
 
   /admin/api/documents/overview:
     get:
+      operationId: getDocumentsOverview
       tags: [admin]
       summary: Summary panels for the admin Overview page
       description: >-
@@ -1590,10 +1641,13 @@ paths:
                       properties:
                         stored_versions: { type: integer }
                         doc_count: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/overview/metrics:
     get:
+      operationId: getOverviewMetrics
       tags: [admin]
       summary: Operational health + trend panels for the admin Overview page
       description: >-
@@ -1610,10 +1664,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/OverviewMetrics" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/documents/{id}:
     get:
+      operationId: getDocument
       tags: [admin]
       summary: One indexed document's full metadata and text
       parameters:
@@ -1636,6 +1693,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteDocument
       tags: [admin]
       summary: Remove one document
       parameters:
@@ -1654,6 +1712,7 @@ paths:
 
   /admin/api/documents/{id}/versions:
     get:
+      operationId: listDocumentVersions
       tags: [admin]
       summary: A document's superseded prior versions
       parameters:
@@ -1675,10 +1734,13 @@ paths:
                     title: { type: string }
                     doc_length: { type: integer }
                     crawled_at: { type: string, format: date-time }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/domains:
     get:
+      operationId: searchDomains
       tags: [admin]
       summary: Search crawled domains by name
       description: >-
@@ -1701,10 +1763,13 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/DomainSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/search:
     get:
+      operationId: debugSearchQuery
       tags: [admin]
       summary: "Debug a query: unblended BM25/semantic scores and their full breakdown"
       parameters:
@@ -1735,6 +1800,7 @@ paths:
 
   /admin/api/settings:
     get:
+      operationId: getSettings
       tags: [admin]
       summary: Current tuning + operational settings
       responses:
@@ -1743,8 +1809,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Settings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: replaceSettings
       tags: [admin]
       summary: Replace tuning + operational settings
       requestBody:
@@ -1758,10 +1827,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Settings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/overrides:
     get:
+      operationId: getOverrides
       tags: [admin]
       summary: Current ranking overrides (blocked/boosted terms and domains)
       responses:
@@ -1770,8 +1842,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Overrides" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: replaceOverrides
       tags: [admin]
       summary: Replace ranking overrides
       requestBody:
@@ -1785,10 +1860,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Overrides" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/pagerank:
     get:
+      operationId: getPagerank
       tags: [admin]
       summary: PageRank distribution and algorithm configuration
       responses:
@@ -1797,27 +1875,37 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PageRankStats" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/pagerank/recompute:
     post:
+      operationId: recomputePagerank
       tags: [admin]
       summary: Force an immediate PageRank recomputation
       description: >-
         Runs synchronously (unlike the bulk document delete, which is
         fire-and-forget) -- an admin clicking "force recalculation" is
         waiting to see this specific run's result, not just whether it
-        errored.
+        errored. Guarded by a DB-backed lock shared with cmd/crawl's own
+        periodic recompute, the same mutual-exclusion shape as
+        /admin/api/content-dedup/recompute: a concurrent run (this
+        instance's own scheduler, or another admin-server instance) holding
+        the lock is reported as 409, not run twice against the same corpus.
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PageRankRecomputeResult" }
+        "409":
+          description: A recompute is already running (triggered by this or another process).
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/embeddings/recompute:
     get:
+      operationId: getEmbeddingsRecomputeStatus
       tags: [admin]
       summary: Embedding recompute status and corpus size
       responses:
@@ -1826,8 +1914,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/EmbeddingRecomputeStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: startEmbeddingsRecompute
       tags: [admin]
       summary: Start a full-corpus embedding recompute in the background
       description: >-
@@ -1852,6 +1943,7 @@ paths:
 
   /admin/api/search-index:
     get:
+      operationId: getSearchIndexStatus
       tags: [admin]
       summary: Search index tokenizer status and the last/current rebuild run
       description: >-
@@ -1865,6 +1957,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SearchIndexStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "500":
           description: The outdated-document count query failed.
           content:
@@ -1873,6 +1967,7 @@ paths:
 
   /admin/api/search-index/rebuild:
     post:
+      operationId: rebuildSearchIndex
       tags: [admin]
       summary: Rebuild the search index with the current tokenizer in the background
       description: >-
@@ -1901,6 +1996,7 @@ paths:
 
   /admin/api/search-index/cancel:
     post:
+      operationId: cancelSearchIndexRebuild
       tags: [admin]
       summary: Ask the running search index rebuild to stop
       description: >-
@@ -1924,6 +2020,7 @@ paths:
 
   /admin/api/content-dedup:
     get:
+      operationId: getContentDedupStatus
       tags: [admin]
       summary: Content-dedup recompute status
       responses:
@@ -1932,10 +2029,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ContentDedupStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/content-dedup/recompute:
     post:
+      operationId: recomputeContentDedup
       tags: [admin]
       summary: Start a full-corpus content-dedup pass in the background
       description: >-
@@ -1958,6 +2058,7 @@ paths:
 
   /admin/api/content-dedup/alias-groups:
     get:
+      operationId: listContentDedupAliasGroups
       tags: [admin]
       summary: List merged canonical documents and their alias URLs
       description: >-
@@ -1977,10 +2078,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AliasGroupsResponse" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/chat-endpoint:
     get:
+      operationId: getChatEndpointConfig
       tags: [admin]
       summary: Get the current chat endpoint config
       description: >-
@@ -1995,8 +2099,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatEndpoint" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateChatEndpointConfig
       tags: [admin]
       summary: Upsert the chat endpoint config
       description: >-
@@ -2032,6 +2139,7 @@ paths:
 
   /admin/api/chat-vision:
     get:
+      operationId: getChatVisionConfig
       tags: [admin]
       summary: Get the current chat vision settings
       description: >-
@@ -2048,8 +2156,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatVisionSettings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateChatVisionConfig
       tags: [admin]
       summary: Upsert the chat vision settings
       description: >-
@@ -2075,6 +2186,7 @@ paths:
 
   /admin/api/chat-audio:
     get:
+      operationId: getChatAudioConfig
       tags: [admin]
       summary: Get the current chat audio settings
       description: >-
@@ -2091,8 +2203,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ChatAudioSettings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateChatAudioConfig
       tags: [admin]
       summary: Upsert the chat audio settings
       description: >-
@@ -2119,6 +2234,7 @@ paths:
 
   /admin/api/gpu-mode:
     get:
+      operationId: getGpuModeConfig
       tags: [admin]
       summary: Get the current GPU mode (Vision) settings
       description: >-
@@ -2135,8 +2251,11 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/GPUModeSettings" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateGpuModeConfig
       tags: [admin]
       summary: Upsert the GPU mode (Vision) settings
       description: >-
@@ -2162,6 +2281,7 @@ paths:
 
   /admin/api/mcp-servers:
     get:
+      operationId: listMcpServers
       tags: [admin]
       summary: List every configured MCP server
       description: >-
@@ -2180,8 +2300,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/MCPServer" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createMcpServer
       tags: [admin]
       summary: Create an MCP server
       description: >-
@@ -2212,6 +2335,7 @@ paths:
 
   /admin/api/mcp-servers/{id}:
     get:
+      operationId: getMcpServer
       tags: [admin]
       summary: Get one MCP server's full config
       parameters:
@@ -2228,6 +2352,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateMcpServer
       tags: [admin]
       summary: Replace an MCP server's editable fields
       description: >-
@@ -2260,6 +2385,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteMcpServer
       tags: [admin]
       summary: Delete an MCP server's configuration
       parameters:
@@ -2278,6 +2404,7 @@ paths:
 
   /admin/api/mcp-servers/test:
     post:
+      operationId: testMcpServer
       tags: [admin]
       summary: Connect to a candidate MCP server config and list its tools
       description: >-
@@ -2305,6 +2432,7 @@ paths:
 
   /admin/api/chat-models:
     get:
+      operationId: listChatModels
       tags: [admin]
       summary: List every selectable chat model (enabled or not)
       description: >-
@@ -2323,9 +2451,12 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ChatModel" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createChatModel
       tags: [admin]
       summary: Add a selectable chat model
       description: >-
@@ -2360,6 +2491,7 @@ paths:
 
   /admin/api/chat-models/{id}:
     patch:
+      operationId: updateChatModel
       tags: [admin]
       summary: Replace a selectable chat model's editable fields
       description: >-
@@ -2394,6 +2526,7 @@ paths:
         "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteChatModel
       tags: [admin]
       summary: Remove a selectable chat model
       description: >-
@@ -2413,6 +2546,7 @@ paths:
 
   /admin/api/chat-active-model:
     get:
+      operationId: getActiveChatModel
       tags: [admin]
       summary: Read the instance's active chat model and switch status
       description: >-
@@ -2435,6 +2569,7 @@ paths:
         "500": { description: "The store failed.", content: { text/plain: { schema: { type: string } } } }
         "503": { $ref: "#/components/responses/NotConfigured" }
     put:
+      operationId: setActiveChatModel
       tags: [admin]
       summary: Set the instance's active chat model
       description: >-
@@ -2494,6 +2629,7 @@ paths:
 
   /admin/api/agents:
     get:
+      operationId: listAgents
       tags: [admin]
       summary: List every configured agent
       description: >-
@@ -2510,8 +2646,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Agent" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createAgent
       tags: [admin]
       summary: Create an agent
       description: >-
@@ -2535,6 +2674,7 @@ paths:
 
   /admin/api/agents/{id}:
     get:
+      operationId: getAgent
       tags: [admin]
       summary: Get one agent's full config
       parameters:
@@ -2551,6 +2691,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateAgent
       tags: [admin]
       summary: Replace an agent's editable fields
       description: >-
@@ -2576,6 +2717,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteAgent
       tags: [admin]
       summary: Delete an agent's configuration
       parameters:
@@ -2594,6 +2736,7 @@ paths:
 
   /admin/api/users:
     get:
+      operationId: listUsers
       tags: [admin]
       summary: List every account
       description: >-
@@ -2613,6 +2756,7 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createUser
       tags: [admin]
       summary: Create an account
       description: >-
@@ -2642,6 +2786,7 @@ paths:
 
   /admin/api/users/{id}:
     get:
+      operationId: getUser
       tags: [admin]
       summary: Get one regular-user account
       description: Backs the admin-only per-user edit subpage (/admin/users/{id}). Never includes a password or password hash.
@@ -2661,6 +2806,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateUser
       tags: [admin]
       summary: Reset an account's password, admin flag, and/or custom prompt
       description: >-
@@ -2693,6 +2839,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteUser
       tags: [admin]
       summary: Delete an account
       description: >-
@@ -2719,6 +2866,7 @@ paths:
 
   /admin/api/embeddings/models:
     post:
+      operationId: listEmbeddingModels
       tags: [admin]
       summary: List the models a candidate HTTP endpoint config reports
       description: >-
@@ -2743,6 +2891,7 @@ paths:
 
   /admin/api/embeddings/test:
     post:
+      operationId: testEmbeddingEndpoint
       tags: [admin]
       summary: Test connectivity against a candidate HTTP endpoint config
       description: >-
@@ -2769,6 +2918,7 @@ paths:
 
   /admin/api/embeddings/endpoints:
     get:
+      operationId: listEmbeddingEndpoints
       tags: [admin]
       summary: List every configured HTTP embedding endpoint
       description: >-
@@ -2787,8 +2937,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/EmbeddingHTTPEndpoint" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createEmbeddingEndpoint
       tags: [admin]
       summary: Create an HTTP embedding endpoint
       description: >-
@@ -2814,6 +2967,7 @@ paths:
 
   /admin/api/embeddings/endpoints/{id}:
     get:
+      operationId: getEmbeddingEndpoint
       tags: [admin]
       summary: Get one HTTP embedding endpoint's full config
       description: Backs the admin endpoint edit subpage's initial load.
@@ -2831,6 +2985,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateEmbeddingEndpoint
       tags: [admin]
       summary: Replace an HTTP embedding endpoint's editable fields
       description: >-
@@ -2859,6 +3014,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteEmbeddingEndpoint
       tags: [admin]
       summary: Delete an HTTP embedding endpoint's configuration
       description: >-
@@ -2882,6 +3038,7 @@ paths:
 
   /admin/api/database:
     get:
+      operationId: getDatabaseDiagnostics
       tags: [admin]
       summary: Database connection, pool, and per-table row-count diagnostics
       responses:
@@ -2890,10 +3047,13 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/DatabaseDiagnostics" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/database/clear-content:
     post:
+      operationId: clearDatabaseContent
       tags: [admin]
       summary: Permanently delete every crawled document and what is derived from it
       description: >-
@@ -2911,10 +3071,13 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { cleared: { type: boolean } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/database/clear-settings:
     post:
+      operationId: clearDatabaseSettings
       tags: [admin]
       summary: Permanently delete every settings row
       description: >-
@@ -2930,10 +3093,13 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { cleared: { type: boolean } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/crawl/jobs:
     get:
+      operationId: listCrawlJobs
       tags: [admin]
       summary: List every crawl job (most recent first)
       responses:
@@ -2944,8 +3110,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/CrawlJobSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: clearCrawlJobs
       tags: [admin]
       summary: Clear every already-ended crawl job
       description: >-
@@ -2959,10 +3128,13 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { removed: { type: integer } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/crawl/jobs/{id}:
     get:
+      operationId: getCrawlJob
       tags: [admin]
       summary: One crawl job's full detail, including every page event
       parameters:
@@ -2981,6 +3153,7 @@ paths:
 
   /admin/api/crawl/jobs/{id}/cancel:
     post:
+      operationId: cancelCrawlJob
       tags: [admin]
       summary: Cancel a queued or running crawl job
       description: >-
@@ -3004,6 +3177,7 @@ paths:
 
   /admin/api/document-jobs:
     get:
+      operationId: listDocumentJobs
       tags: [admin]
       summary: List every Document-upload job (most recent first)
       responses:
@@ -3014,8 +3188,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/DocumentJob" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createDocumentUploadJob
       tags: [admin]
       summary: Index a file directly (browser upload)
       description: >-
@@ -3056,6 +3233,7 @@ paths:
 
   /admin/api/document-jobs/import-s3:
     post:
+      operationId: importDocumentJobFromS3
       tags: [admin]
       summary: Index a file fetched from an S3(-compatible) bucket
       description: >-
@@ -3105,6 +3283,7 @@ paths:
 
   /admin/api/document-jobs/{id}:
     get:
+      operationId: getDocumentJob
       tags: [admin]
       summary: One Document-upload job's metadata
       parameters:
@@ -3121,6 +3300,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteDocumentJob
       tags: [admin]
       summary: Remove a Document-upload job
       description: >-
@@ -3143,6 +3323,7 @@ paths:
 
   /admin/api/schedules:
     get:
+      operationId: listSchedules
       tags: [admin]
       summary: List every crawl (one-off and recurring)
       description: >-
@@ -3160,8 +3341,11 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/ScheduledCrawl" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     post:
+      operationId: createSchedule
       tags: [admin]
       summary: Create a crawl (one-off or recurring)
       description: >-
@@ -3184,6 +3368,7 @@ paths:
 
   /admin/api/schedules/{id}:
     get:
+      operationId: getSchedule
       tags: [admin]
       summary: Get one crawl's full options
       description: Backs the admin schedule-detail/edit subpage's initial load.
@@ -3201,6 +3386,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     patch:
+      operationId: updateSchedule
       tags: [admin]
       summary: Replace a crawl's editable fields
       description: >-
@@ -3229,6 +3415,7 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/NotConfigured" }
     delete:
+      operationId: deleteSchedule
       tags: [admin]
       summary: Delete a crawl
       parameters:
@@ -3247,6 +3434,7 @@ paths:
 
   /admin/api/schedules/{id}/run:
     post:
+      operationId: runSchedule
       tags: [admin]
       summary: Run a crawl now, outside its normal schedule
       description: >-
@@ -3277,6 +3465,7 @@ paths:
 
   /admin/api/schedules/{id}/toggle:
     post:
+      operationId: toggleSchedule
       tags: [admin]
       summary: Pause or resume a schedule without rescheduling it
       description: >-
@@ -3316,6 +3505,7 @@ paths:
   # started -- DELETE /jobs is the one write, clearing ended job history.
   /jobs:
     get:
+      operationId: listCrawlServerJobs
       tags: [crawl-internal]
       summary: List every crawl job tracked by this crawl-server
       security: [{}, { internalToken: [] }]
@@ -3327,7 +3517,9 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/CrawlJobSummary" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
     delete:
+      operationId: clearCrawlServerJobs
       tags: [crawl-internal]
       summary: Clear every already-ended crawl job
       description: >-
@@ -3342,8 +3534,10 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { removed: { type: integer } } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /jobs/{id}:
     get:
+      operationId: getCrawlServerJob
       tags: [crawl-internal]
       summary: One crawl job's full detail
       security: [{}, { internalToken: [] }]
@@ -3362,6 +3556,7 @@ paths:
 
   /jobs/{id}/cancel:
     post:
+      operationId: cancelCrawlServerJob
       tags: [crawl-internal]
       summary: Cancel a queued or running crawl job
       description: >-
@@ -3386,6 +3581,7 @@ paths:
   # ---------------------------------------------------------------- health
   /healthz:
     get:
+      operationId: healthCheck
       tags: [health]
       summary: Liveness check
       description: >-
@@ -3401,6 +3597,7 @@ paths:
               schema:
                 type: object
                 properties: { status: { type: string, example: ok } }
+        "405": { $ref: "#/components/responses/BadRequest" }
         "503":
           description: Unhealthy (DB unreachable)
           content:

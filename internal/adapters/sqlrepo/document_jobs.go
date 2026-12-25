@@ -86,17 +86,20 @@ func (r *Repository) ListDocumentJobs(ctx context.Context) ([]domain.DocumentJob
 	if err != nil {
 		return nil, fmt.Errorf("querying document jobs: %w", err)
 	}
-	defer rows.Close()
-
-	out := []domain.DocumentJob{}
-	for rows.Next() {
-		job, err := scanDocumentJob(rows)
+	out, err := collectRows(rows, func(s scanner) (domain.DocumentJob, error) {
+		job, err := scanDocumentJob(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning document job: %w", err)
+			return domain.DocumentJob{}, fmt.Errorf("scanning document job: %w", err)
 		}
-		out = append(out, job)
+		return job, nil
+	})
+	// Preserve the pre-refactor zero-rows result: an empty, non-nil slice,
+	// since the original loop here started from "out := []domain.DocumentJob{}"
+	// rather than collectRows' own "var out []T" (nil on zero rows).
+	if err == nil && out == nil {
+		out = []domain.DocumentJob{}
 	}
-	return out, rows.Err()
+	return out, err
 }
 
 // DeleteDocumentJob removes the job row, plus -- if it finished indexing

@@ -25,8 +25,22 @@ const headerInternalToken = "X-Internal-Token"
 // requestTimeout bounds a plain status call -- short, since it never
 // waits on the switch itself (POST /gpu/api/mode returns as soon as
 // cmd/gpu-control accepts the request, not once the switch finishes --
-// see that package's own Controller.Switch doc comment).
+// see that package's own Controller.Switch doc comment). This is the
+// *http.Client HTTPClient defaults to, and it must never be reused for
+// ViewAsset (see viewAssetTimeout below) -- http.Client.Timeout bounds
+// the whole request including reading the response body, and ViewAsset
+// streams a generated video/image's full body well after Do() returns
+// (internal/adapters/restapi/vision_mode.go's handleVisionGenerateView
+// does io.Copy(w, body) there), so a client built for this short budget
+// would silently truncate any transfer slower than it. Mirrors
+// httpchat's own requestTimeout/maxHTTPClientTimeout split, which fixed
+// the identical class of bug there.
 const requestTimeout = 10 * time.Second
+
+// viewAssetTimeout bounds ViewAsset's own request-scoped client --
+// generous (minutes, not seconds), since it streams a real generated
+// video/image body through rather than a quick bounded JSON round trip.
+const viewAssetTimeout = 10 * time.Minute
 
 // maxResponseBytes caps how much of the HTTP response body is ever read
 // -- a safety bound against a misbehaving endpoint, not a real limit in
@@ -36,6 +50,13 @@ const maxResponseBytes = 1 << 16
 // Client calls cmd/gpu-control's HTTP API. Implements ports.GPUModeController.
 type Client struct {
 	HTTPClient *http.Client
+	// ViewAssetHTTPClient, when set, is used by ViewAsset instead of its
+	// own generous-timeout default -- lets a test exercise ViewAsset's
+	// own request (e.g. injecting a failing transport) without picking
+	// up HTTPClient's short Status/Switch timeout. Left nil in normal use;
+	// HTTPClient is never used as its fallback -- see requestTimeout's doc
+	// comment for why that reuse is exactly the bug this field avoids.
+	ViewAssetHTTPClient *http.Client
 }
 
 // New returns a Client with a sane default timeout/transport when
@@ -53,6 +74,17 @@ func (c *Client) httpClient() *http.Client {
 		return c.HTTPClient
 	}
 	return defaultHTTPClient()
+}
+
+// viewAssetHTTPClient returns ViewAssetHTTPClient when set, else a fresh
+// client of its own with viewAssetTimeout -- deliberately never falling
+// back to HTTPClient/defaultHTTPClient, which are scoped to the short
+// Status/Switch/ChatModel/SetChatModel budget.
+func (c *Client) viewAssetHTTPClient() *http.Client {
+	if c.ViewAssetHTTPClient != nil {
+		return c.ViewAssetHTTPClient
+	}
+	return &http.Client{Timeout: viewAssetTimeout, Transport: netguard.ConfiguredEndpointTransport()}
 }
 
 // checkEndpointURL rejects a ControlBaseURL-derived URL that

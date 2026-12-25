@@ -151,6 +151,9 @@ func TestRepository_ClosedDatabaseErrorBranches(t *testing.T) {
 		if err := repo.RevokeSession(ctx, "tok"); err == nil {
 			t.Error("RevokeSession: expected an error")
 		}
+		if err := repo.RevokeSessionsForUser(ctx, "user1"); err == nil {
+			t.Error("RevokeSessionsForUser: expected an error")
+		}
 	})
 
 	t.Run("users", func(t *testing.T) {
@@ -381,6 +384,12 @@ func TestRepository_ClosedDatabaseErrorBranches(t *testing.T) {
 		}
 		if err := repo.ReleaseContentDedupLock(ctx); err == nil {
 			t.Error("ReleaseContentDedupLock: expected an error")
+		}
+		if _, err := repo.TryAcquirePageRankLock(ctx); err == nil {
+			t.Error("TryAcquirePageRankLock: expected an error")
+		}
+		if err := repo.ReleasePageRankLock(ctx); err == nil {
+			t.Error("ReleasePageRankLock: expected an error")
 		}
 		if _, _, err := repo.ListDocumentAliasGroups(ctx, 10, 0); err == nil {
 			t.Error("ListDocumentAliasGroups: expected an error")

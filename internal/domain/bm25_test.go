@@ -93,6 +93,23 @@ func TestBM25TermScores_SumsToBM25ScoreDocument(t *testing.T) {
 	}
 }
 
+// TestBM25TermScores_MismatchedLengthsPanics verifies the parallel-slice
+// invariant is enforced rather than silently producing wrong zero-value
+// entries (postingsPerTerm shorter than terms) or an index-out-of-range
+// panic from inside the loop (postingsPerTerm longer than terms).
+func TestBM25TermScores_MismatchedLengthsPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected a panic for mismatched terms/postingsPerTerm lengths")
+		}
+	}()
+	terms := []string{"cats", "dogs"}
+	stats := []domain.PostingStats{
+		{TermFreq: 2, DocLength: 100, DocFreq: 10, TotalDocs: 1000, AvgDocLen: 100},
+	}
+	domain.BM25TermScores(terms, stats, domain.DefaultBM25K1, domain.DefaultBM25B)
+}
+
 // TestBM25TermScores_SortedByDescendingScore verifies the strongest
 // contributor leads, since the admin UI renders these bars top-to-bottom.
 func TestBM25TermScores_SortedByDescendingScore(t *testing.T) {

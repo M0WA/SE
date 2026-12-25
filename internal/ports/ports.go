@@ -170,9 +170,19 @@ type SQLRepository interface {
 	RecordDocumentAlias(ctx context.Context, aliasURL, canonicalID, reason string) error
 }
 
+// ErrPageRankAlreadyRunning is returned when TryAcquirePageRankLock lost
+// the race to another process's already-running call -- callers treat
+// this as expected, not an error. Mirrors ErrContentDedupAlreadyRunning.
+var ErrPageRankAlreadyRunning = errors.New("pagerank recompute is already running")
+
 // PageRankRepository is the narrow port RunPageRankJob needs: load the
 // current link graph, then write back each document's fresh score.
-// cmd/crawl (periodic ticker + one run after each crawl) is the only caller.
+// cmd/crawl's own scheduler and admin-server's "recompute now" button can
+// both call this against the same DB -- TryAcquirePageRankLock/
+// ReleasePageRankLock exist to keep them from running at once, the same
+// hazard ports.ContentDedupRepository's own lock guards (a read-then-
+// batch-write over the same corpus, so two interleaved runs can each write
+// back a stale snapshot's scores over the other's).
 type PageRankRepository interface {
 	// LinkGraph loads the whole crawled link graph as an adjacency map in
 	// one query; a link to a never-crawled URL is simply omitted.
@@ -185,6 +195,15 @@ type PageRankRepository interface {
 	// links(to_id) scan can pick up a target that's since been indexed.
 	// Best-effort from RunPageRankJob's side -- see its own call site.
 	ResolvePendingLinks(ctx context.Context) (int, error)
+	// TryAcquirePageRankLock atomically claims the single DB-backed
+	// pagerank-recompute lock, returning true if this call got it. Pair
+	// with ReleasePageRankLock, deferred right after a successful acquire.
+	// See ports.ContentDedupRepository.TryAcquireContentDedupLock's doc
+	// comment for the identical race this mirrors.
+	TryAcquirePageRankLock(ctx context.Context) (bool, error)
+	// ReleasePageRankLock clears the lock. Idempotent: releasing an
+	// already-released lock is a no-op, not an error.
+	ReleasePageRankLock(ctx context.Context) error
 }
 
 // ErrContentDedupAlreadyRunning is returned when
@@ -277,6 +296,16 @@ type SessionStore interface {
 	// RevokeSession deletes a session outright (a sign-out). Revoking an
 	// unknown or already-expired token is not an error.
 	RevokeSession(ctx context.Context, token string) error
+	// RevokeSessionsForUser deletes every session belonging to userID --
+	// the admin-demote/admin-delete path's counterpart to RevokeSession.
+	// A session's role/userID is snapshotted at login time and never
+	// re-checked against the live users row per request (ValidSession only
+	// checks token+expiry), so an admin revoking another account's admin
+	// bit or deleting it outright must also kill that account's existing
+	// live sessions here, or a session minted before the change keeps
+	// acting under its old role/identity until it naturally expires.
+	// Revoking a user with no live sessions is not an error.
+	RevokeSessionsForUser(ctx context.Context, userID string) error
 }
 
 // ErrUserNotFound is returned by UserStore's GetUser/GetUserByUsername/

@@ -41,6 +41,13 @@ func TestHelperMCPServer(t *testing.T) {
 		func(ctx context.Context, req *mcp.CallToolRequest, args echoArgs) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "boom"}}}, nil, nil
 		})
+	type getEnvArgs struct {
+		Key string `json:"key" jsonschema:"environment variable name to look up in this process's own environment"`
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "get_env", Description: "Returns this process's own value of the named environment variable (empty if unset)."},
+		func(ctx context.Context, req *mcp.CallToolRequest, args getEnvArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: os.Getenv(args.Key)}}}, nil, nil
+		})
 
 	// os.Exit skips the go test summary line, which would otherwise
 	// corrupt the JSON-RPC stream on stdout.
@@ -68,8 +75,8 @@ func TestProvider_Open_StdioTool_CallSucceeds(t *testing.T) {
 	})
 	t.Cleanup(session.Close)
 
-	if len(tools) != 2 {
-		t.Fatalf("expected 2 discovered tools, got %+v", tools)
+	if len(tools) != 3 {
+		t.Fatalf("expected 3 discovered tools, got %+v", tools)
 	}
 	var found bool
 	for _, tool := range tools {
@@ -90,6 +97,36 @@ func TestProvider_Open_StdioTool_CallSucceeds(t *testing.T) {
 	}
 	if out != "hi|hello-env" {
 		t.Errorf("expected the echoed message plus the env var value, got %q", out)
+	}
+}
+
+// TestProvider_Open_StdioProcess_DoesNotInheritParentEnv proves the fix for
+// a real secret-leak bug: connect's "stdio" branch used to build the
+// child's environment with os.Environ() (this whole test process's own
+// environment) plus the admin-configured env map appended on top, so a
+// spawned stdio MCP server inherited everything this process happened to
+// have set -- including, in production, DB_DSN and
+// SETTINGS_ENCRYPTION_KEY. A variable set here via t.Setenv (this test
+// process's own environment, standing in for a parent-only secret the
+// child has no business seeing) must never reach the spawned process.
+func TestProvider_Open_StdioProcess_DoesNotInheritParentEnv(t *testing.T) {
+	t.Setenv("MCP_TEST_PARENT_ONLY_SECRET", "leaked-secret-value")
+
+	command, args := stdioServerCommand()
+	server := domain.MCPServer{ID: "s1", Name: "helper", Transport: "stdio", Command: command, Args: args, Enabled: true}
+
+	p := mcpclient.New()
+	session, _ := p.Open(context.Background(), []domain.MCPServer{server}, map[string]string{
+		"MCP_TEST_STDIO_HELPER": "1",
+	})
+	t.Cleanup(session.Close)
+
+	out, err := session.CallTool(context.Background(), "get_env", `{"key":"MCP_TEST_PARENT_ONLY_SECRET"}`)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if out != "" {
+		t.Errorf("expected the spawned process to NOT inherit this test process's own MCP_TEST_PARENT_ONLY_SECRET, got %q", out)
 	}
 }
 

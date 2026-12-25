@@ -391,9 +391,12 @@ func (e *Embedder) EmbedImage(ctx context.Context, base64Data, mimeType string) 
 // since base64's output alphabet -- A-Za-z0-9+/= -- never contains a byte
 // that needs JSON escaping) into one
 // io.MultiReader sent as the request body with no Content-Length (chunked
-// transfer encoding). A single attempt only -- see EmbedImageStream's own
-// interface doc comment for why there's no retry-on-429 here, unlike
-// Embed/EmbedImage's embedWithRetry.
+// transfer encoding). The pipe is force-closed on ctx cancellation or any
+// request failure so the background copy goroutine's blocked pw.Write can
+// never leak -- see the goroutine's own comment below for why that's
+// needed. A single attempt only -- see EmbedImageStream's own interface
+// doc comment for why there's no retry-on-429 here, unlike Embed/
+// EmbedImage's embedWithRetry.
 // streamPayloadPlaceholder marks where EmbedImageStream splices the base64
 // stream into the marshaled request. Its characters are never escaped by
 // encoding/json, and a collision with the model/mime type is rejected.
@@ -429,7 +432,9 @@ func (e *Embedder) EmbedImageStream(ctx context.Context, r io.Reader, mimeType s
 	jsonPrefix, jsonSuffix, _ := strings.Cut(string(reqJSON), streamPayloadPlaceholder)
 
 	pr, pw := io.Pipe()
+	copyDone := make(chan struct{})
 	go func() {
+		defer close(copyDone)
 		enc := base64.NewEncoder(base64.StdEncoding, pw)
 		_, copyErr := io.Copy(enc, r)
 		if closeErr := enc.Close(); copyErr == nil {
@@ -437,9 +442,33 @@ func (e *Embedder) EmbedImageStream(ctx context.Context, r io.Reader, mimeType s
 		}
 		pw.CloseWithError(copyErr)
 	}()
+	// The request body built below (an io.MultiReader) is a plain io.Reader,
+	// not an io.Closer, so net/http wraps it in a no-op Closer: on ctx
+	// cancellation or any write-side transport failure (timeout, connection
+	// reset), that no-op Close never reaches pr, and the goroutine above is
+	// left blocked forever on pw.Write (io.Pipe's Write blocks until a
+	// matching Read occurs or the read end is closed). Force pr closed as
+	// soon as ctx ends, so a blocked or future Write always returns --
+	// CloseWithError is a no-op once the copy has already finished (and
+	// closed the pipe) on its own, so this never races the normal-success
+	// path.
+	go func() {
+		select {
+		case <-ctx.Done():
+			pr.CloseWithError(ctx.Err())
+		case <-copyDone:
+		}
+	}()
 	body := io.MultiReader(strings.NewReader(jsonPrefix), pr, strings.NewReader(jsonSuffix))
 
 	vec, _, err := e.sendEmbedRequest(ctx, body)
+	if err != nil {
+		// Covers a failure that isn't itself ctx cancellation -- a
+		// transport error, or checkEndpointURL rejecting the URL before the
+		// body is ever read -- same reasoning as the ctx-watching goroutine
+		// above, just triggered by the request's own outcome.
+		pr.CloseWithError(err)
+	}
 	return vec, err
 }
 

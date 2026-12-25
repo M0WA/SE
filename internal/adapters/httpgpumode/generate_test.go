@@ -206,7 +206,7 @@ func TestViewAsset_Success(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	c := &httpgpumode.Client{ViewAssetHTTPClient: srv.Client()}
 	ct, body, err := c.ViewAsset(context.Background(), cfgFor(srv.URL), "/gpu/api/view?filename=out.mp4")
 	if err != nil {
 		t.Fatalf("ViewAsset: %v", err)
@@ -241,7 +241,7 @@ func TestViewAsset_NonOKStatusIsError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	c := &httpgpumode.Client{ViewAssetHTTPClient: srv.Client()}
 	_, _, err := c.ViewAsset(context.Background(), cfgFor(srv.URL), "/gpu/api/view?filename=out.mp4")
 	if err == nil {
 		t.Fatal("expected an error for a non-200 response")
@@ -301,7 +301,7 @@ func TestGenerateResult_ReadingResponseBodyFails(t *testing.T) {
 }
 
 func TestViewAsset_ExpiredContextIsError(t *testing.T) {
-	c := &httpgpumode.Client{HTTPClient: http.DefaultClient}
+	c := &httpgpumode.Client{ViewAssetHTTPClient: http.DefaultClient}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer cancel()
 	if _, _, err := c.ViewAsset(ctx, domain.GPUModeSettings{ControlBaseURL: "http://127.0.0.1", ControlAPIKey: "x"}, "/gpu/api/view?filename=out.mp4"); err == nil {
@@ -315,8 +315,49 @@ func TestViewAsset_ReadingErrorBodyFails(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &httpgpumode.Client{HTTPClient: &http.Client{Transport: erroringBodyTransport{base: srv.Client().Transport}}}
+	c := &httpgpumode.Client{ViewAssetHTTPClient: &http.Client{Transport: erroringBodyTransport{base: srv.Client().Transport}}}
 	if _, _, err := c.ViewAsset(context.Background(), cfgFor(srv.URL), "/gpu/api/view?filename=out.mp4"); err == nil {
 		t.Fatal("expected an error for a non-200 response whose body also fails to read")
+	}
+}
+
+// TestViewAsset_DoesNotShareHTTPClientShortTimeout proves the fix for the
+// bug this package used to have: ViewAsset must never reuse HTTPClient
+// (scoped to the short Status/Switch/ChatModel/SetChatModel budget) for
+// its own streamed body read. HTTPClient here is set to a timeout far
+// shorter than the server's deliberate delay in writing its body --
+// before the fix, ViewAsset shared that client and this read would fail
+// (http.Client.Timeout bounds the whole request, including reading the
+// response body after Do() returns); with ViewAssetHTTPClient left nil,
+// ViewAsset must fall back to its own generous-timeout default instead
+// and read the full body successfully.
+func TestViewAsset_DoesNotShareHTTPClientShortTimeout(t *testing.T) {
+	const bodyDelay = 300 * time.Millisecond
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(bodyDelay)
+		_, _ = w.Write([]byte("video-bytes"))
+	}))
+	defer srv.Close()
+
+	c := &httpgpumode.Client{HTTPClient: &http.Client{Timeout: bodyDelay / 10}}
+	ct, body, err := c.ViewAsset(context.Background(), cfgFor(srv.URL), "/gpu/api/view?filename=out.mp4")
+	if err != nil {
+		t.Fatalf("ViewAsset: %v", err)
+	}
+	defer body.Close()
+	if ct != "video/mp4" {
+		t.Fatalf("expected video/mp4, got %q", ct)
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		t.Fatalf("reading the slow streamed body: %v (ViewAsset must not share HTTPClient's short timeout)", err)
+	}
+	if string(data) != "video-bytes" {
+		t.Fatalf("expected the upstream body streamed through, got %q", data)
 	}
 }

@@ -197,23 +197,57 @@ func (h *Handler) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	existing, isDemotion := applyUserUpdateRequest(existing, req, passwordHash)
+	if isDemotion {
+		if err := h.refuseIfLastAdmin(w, r); err != nil {
+			return
+		}
+	}
+	err = h.users.UpdateUser(r.Context(), existing)
+	if !h.revokeSessionsAfterDemotion(w, r, id, isDemotion, err) {
+		return
+	}
+	respondOrNotFound(w, err, ports.ErrUserNotFound, msgUserNotFound, toUserResponse(existing))
+}
+
+// applyUserUpdateRequest copies every field req actually sets onto existing
+// (username is never editable, so it's left alone) and reports whether this
+// update is a demotion (an existing admin losing IsAdmin) -- computed from
+// existing's PRE-update value, before IsAdmin itself is overwritten below.
+func applyUserUpdateRequest(existing domain.User, req updateUserRequest, passwordHash string) (domain.User, bool) {
 	if req.Password != nil {
 		existing.PasswordHash = passwordHash
 	}
 	if req.CustomPrompt != nil {
 		existing.CustomPrompt = *req.CustomPrompt
 	}
-	if req.IsAdmin != nil && existing.IsAdmin && !*req.IsAdmin {
-		if err := h.refuseIfLastAdmin(w, r); err != nil {
-			return
-		}
-	}
+	isDemotion := req.IsAdmin != nil && existing.IsAdmin && !*req.IsAdmin
 	if req.IsAdmin != nil {
 		existing.IsAdmin = *req.IsAdmin
 	}
 	existing.UpdatedAt = time.Now().UTC()
-	err = h.users.UpdateUser(r.Context(), existing)
-	respondOrNotFound(w, err, ports.ErrUserNotFound, msgUserNotFound, toUserResponse(existing))
+	return existing, isDemotion
+}
+
+// revokeSessionsAfterDemotion revokes userID's live sessions once its
+// UpdateUser call has actually succeeded as a demotion -- split out of
+// handleAdminUpdateUser to keep that handler's own cognitive complexity
+// down. A demoted admin's existing sessions were minted with role=admin,
+// snapshotted at login and never re-checked against the live users row per
+// request (see ports.SessionStore) -- revoke them now so a session opened
+// before the demotion can't keep acting as an admin until it naturally
+// expires. Returns false (having already written the response) only on a
+// revoke failure; true otherwise, including every case that isn't actually
+// a successful demotion.
+func (h *Handler) revokeSessionsAfterDemotion(w http.ResponseWriter, r *http.Request, userID string, isDemotion bool, updateErr error) bool {
+	if updateErr != nil || !isDemotion {
+		return true
+	}
+	if err := h.sessions.RevokeSessionsForUser(r.Context(), userID); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return false
+	}
+	return true
 }
 
 func (h *Handler) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
@@ -236,6 +270,17 @@ func (h *Handler) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	err = h.users.DeleteUser(r.Context(), id)
+	// Unconditionally revoke the deleted user's sessions, admin or not --
+	// a session's userID is only ever resolved against the users row at
+	// login (see ports.SessionStore), so a still-live session for a
+	// deleted account would otherwise keep authenticating requests for a
+	// user row that no longer exists.
+	if err == nil {
+		if revokeErr := h.sessions.RevokeSessionsForUser(r.Context(), id); revokeErr != nil {
+			http.Error(w, revokeErr.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
 	respondOrNotFound(w, err, ports.ErrUserNotFound, msgUserNotFound, map[string]bool{"ok": true})
 }
 

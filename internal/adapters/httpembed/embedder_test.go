@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1730,5 +1732,84 @@ func TestEmbedder_EmbedImageStreamDoesNotRetryOn429(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Errorf("expected exactly 1 attempt (no retry), got %d", calls)
+	}
+}
+
+// infiniteReader always succeeds with a full buffer of data and never
+// returns EOF -- used by TestEmbedder_EmbedImageStreamDoesNotLeakGoroutine...
+// below to keep EmbedImageStream's background base64-copy goroutine
+// perpetually feeding its io.Pipe, so the only thing that can ever stop it
+// is the pipe itself being force-closed, never the source reader running
+// dry on its own.
+type infiniteReader struct{}
+
+func (infiniteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
+}
+
+// TestEmbedder_EmbedImageStreamDoesNotLeakGoroutineOnContextCancellation
+// proves the fix for a real goroutine leak: EmbedImageStream's background
+// copy goroutine writes base64 bytes into an io.Pipe whose read end (pr) is
+// handed to net/http as a plain io.Reader request body -- net/http wraps a
+// non-io.Closer body in a no-op Closer, so on ctx cancellation the real pr
+// is never closed by the stdlib, and the goroutine's blocked pw.Write would
+// never return without EmbedImageStream itself forcing the pipe closed.
+//
+// The server here reads a little of the body (so the transfer is genuinely
+// underway, not just refused instantly) and then hangs without responding,
+// so ctx's short deadline is what ends the call -- the exact "cancelled
+// mid-transfer" scenario the leak needs. There's no goroutine-leak-detector
+// dependency in this package, so the proof is a bounded poll of
+// runtime.NumGoroutine() back down to its pre-call baseline: without the
+// fix, this loop times out instead.
+func TestEmbedder_EmbedImageStreamDoesNotLeakGoroutineOnContextCancellation(t *testing.T) {
+	// unblockServer releases the handler goroutine once this test is done
+	// with it -- a plain in-process httptest connection doesn't reliably
+	// get torn down just because the *client's* ctx expired, so waiting on
+	// r.Context().Done() instead would leave the handler goroutine blocked
+	// indefinitely too, polluting this test's own goroutine count with a
+	// leak that has nothing to do with EmbedImageStream. closeOnce guards
+	// against the deferred cleanup double-closing it after an early return
+	// (e.g. a failed assertion above).
+	unblockServer := make(chan struct{})
+	var closeOnce sync.Once
+	unblock := func() { closeOnce.Do(func() { close(unblockServer) }) }
+	defer unblock()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		buf := make([]byte, 16)
+		_, _ = io.ReadFull(r.Body, buf)
+		<-unblockServer // hang -- never responds -- until the test releases it
+	}))
+	defer srv.Close()
+
+	// Let any goroutines from earlier subtests/the runtime settle before
+	// taking the baseline, so a slow-to-exit unrelated goroutine doesn't
+	// make this flaky.
+	runtime.GC()
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 1})
+	if _, err := e.EmbedImageStream(ctx, infiniteReader{}, "image/png"); err == nil {
+		t.Fatal("expected an error from the cancelled context")
+	}
+
+	unblock() // the handler goroutine itself is not what's under test here
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if runtime.NumGoroutine() <= before {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutine count did not return to its pre-call baseline (%d), still %d after 5s -- EmbedImageStream's background copy goroutine leaked", before, runtime.NumGoroutine())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

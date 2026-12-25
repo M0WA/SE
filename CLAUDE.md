@@ -27,9 +27,6 @@ change without a matching spec update as incomplete work. Validate after editing
 npx --yes @redocly/cli@latest lint openapi.yaml
 ```
 
-(Missing `operationId` / missing 4xx-on-GET warnings are expected and fine to leave;
-an actual error is not.)
-
 ## Keep nginx's routing config in sync
 
 `packaging/nginx/searchengine.conf` (+ its `README.md`) is the tracked source of

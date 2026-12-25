@@ -77,6 +77,47 @@ type fakePageRankRepo struct {
 	resolvePendingErr error
 	resolvePendingN   int
 	resolveCalls      int
+
+	mu sync.Mutex
+	// lockBusy simulates another process already holding the lock --
+	// zero-value false (the default every existing test implicitly relies
+	// on) means TryAcquirePageRankLock succeeds. Mirrors
+	// fakeContentDedupRepo's own field of the same name.
+	lockBusy bool
+	// lockHeld additionally tracks real acquire/release state (unlike
+	// fakeContentDedupRepo's simpler lockBusy-only fake), guarded by mu so
+	// a true concurrent-goroutines test can prove only one caller ever
+	// acquires it at a time.
+	lockHeld     bool
+	acquireErr   error
+	releaseErr   error
+	acquireCalls int
+	releaseCalls int
+}
+
+func (r *fakePageRankRepo) TryAcquirePageRankLock(context.Context) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.acquireCalls++
+	if r.acquireErr != nil {
+		return false, r.acquireErr
+	}
+	if r.lockBusy || r.lockHeld {
+		return false, nil
+	}
+	r.lockHeld = true
+	return true, nil
+}
+
+func (r *fakePageRankRepo) ReleasePageRankLock(context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.releaseCalls++
+	if r.releaseErr != nil {
+		return r.releaseErr
+	}
+	r.lockHeld = false
+	return nil
 }
 
 func (r *fakePageRankRepo) LinkGraph(context.Context) (map[string][]string, error) {
@@ -314,5 +355,142 @@ func TestLoadPageRankStatus_UndecodableValueReturnsZeroValue(t *testing.T) {
 	status := application.LoadPageRankStatus(context.Background(), settings)
 	if status.InProgress || !status.LastRunAt.IsZero() {
 		t.Errorf("expected the zero value on undecodable stored JSON, got %+v", status)
+	}
+}
+
+// TestRunPageRankJobWithStatus_AlreadyRunningSkipsEntirely proves the
+// atomic lock, not just the display-only InProgress flag, gates a run: when
+// another process already holds it, this call must not touch
+// LinkGraph/UpdatePageRanks at all, and must not perturb the persisted
+// status (a concurrent run's own status writes are what's authoritative).
+// Mirrors TestRunContentDedupJobWithStatus_AlreadyRunningSkipsEntirely.
+func TestRunPageRankJobWithStatus_AlreadyRunningSkipsEntirely(t *testing.T) {
+	repo := &fakePageRankRepo{
+		lockBusy: true,
+		graph:    map[string][]string{"a": {"b"}, "b": {"a"}},
+	}
+	settings := newFakeSettingsStore()
+
+	_, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings)
+	if !errors.Is(err, ports.ErrPageRankAlreadyRunning) {
+		t.Fatalf("expected ErrPageRankAlreadyRunning, got %v", err)
+	}
+	if repo.updateCalls != 0 {
+		t.Errorf("expected no UpdatePageRanks calls when the lock is already held, got %d", repo.updateCalls)
+	}
+	if len(settings.saveCalls) != 0 {
+		t.Errorf("expected no status writes when the lock is already held, got %d", len(settings.saveCalls))
+	}
+	if repo.releaseCalls != 0 {
+		t.Errorf("expected no release call for a lock this call never acquired, got %d", repo.releaseCalls)
+	}
+}
+
+// TestRunPageRankJobWithStatus_ReleasesLockOnSuccess proves the lock is
+// always released after a run, not just leaked until the next restart.
+func TestRunPageRankJobWithStatus_ReleasesLockOnSuccess(t *testing.T) {
+	repo := &fakePageRankRepo{graph: map[string][]string{"a": {"b"}, "b": {"a"}}}
+	settings := newFakeSettingsStore()
+
+	if _, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if repo.acquireCalls != 1 {
+		t.Errorf("expected exactly one acquire attempt, got %d", repo.acquireCalls)
+	}
+	if repo.releaseCalls != 1 {
+		t.Errorf("expected the lock to be released after a successful run, got %d release calls", repo.releaseCalls)
+	}
+}
+
+// TestRunPageRankJobWithStatus_ReleasesLockOnError proves the lock is
+// released even when the run itself fails, so one failed run can't wedge
+// every future run behind a lock nothing will ever clear.
+func TestRunPageRankJobWithStatus_ReleasesLockOnError(t *testing.T) {
+	repo := &fakePageRankRepo{linkGraphErr: errors.New("db unavailable")}
+	settings := newFakeSettingsStore()
+
+	if _, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings); err == nil {
+		t.Fatal("expected an error to propagate")
+	}
+	if repo.releaseCalls != 1 {
+		t.Errorf("expected the lock to be released after a failed run, got %d release calls", repo.releaseCalls)
+	}
+}
+
+func TestRunPageRankJobWithStatus_AcquireLockErrorPropagates(t *testing.T) {
+	repo := &fakePageRankRepo{acquireErr: errors.New("db unavailable")}
+	settings := newFakeSettingsStore()
+
+	_, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings)
+	if err == nil {
+		t.Fatal("expected the lock acquisition error to propagate")
+	}
+	if repo.releaseCalls != 0 {
+		t.Errorf("expected no release call for a lock this call never acquired, got %d", repo.releaseCalls)
+	}
+}
+
+// TestRunPageRankJobWithStatus_ReleaseErrorDoesNotFailTheRun proves a
+// failure to release the lock afterward (logged, per
+// RunPageRankJobWithStatus's deferred cleanup) never turns an otherwise-
+// successful run into an error -- the lock row will simply time out or be
+// cleared by the next process that notices, not something worth failing
+// the caller's own result over.
+func TestRunPageRankJobWithStatus_ReleaseErrorDoesNotFailTheRun(t *testing.T) {
+	repo := &fakePageRankRepo{graph: map[string][]string{"a": {"b"}}, releaseErr: errors.New("db unavailable")}
+	settings := newFakeSettingsStore()
+
+	if _, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings); err != nil {
+		t.Fatalf("expected a release error not to fail the run, got %v", err)
+	}
+}
+
+// TestRunPageRankJobWithStatus_ConcurrentCallsOnlyOneRuns proves two
+// concurrent RunPageRankJobWithStatus calls sharing the same lock-backed
+// repo never both run the recompute: exactly one must get the lock and
+// call UpdatePageRanks, the other must lose the race and come back with
+// ErrPageRankAlreadyRunning. Unlike the lockBusy-simulation tests above,
+// this exercises the fake's real mutex-guarded acquire/release state
+// under actual goroutine concurrency -- the same guarantee
+// TryAcquirePageRankLock's real conditional-UPDATE gives across processes.
+func TestRunPageRankJobWithStatus_ConcurrentCallsOnlyOneRuns(t *testing.T) {
+	repo := &fakePageRankRepo{
+		graph: map[string][]string{"a": {"b"}, "b": {"a"}},
+		// linkGraphDelay widens the window the second call can race into,
+		// so the test isn't relying on both calls happening to start at
+		// the exact same instant to exercise the lock.
+		linkGraphDelay: 20 * time.Millisecond,
+	}
+	settings := newFakeSettingsStore()
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	wg.Add(2)
+	for i := range errs {
+		go func(i int) {
+			defer wg.Done()
+			_, err := application.RunPageRankJobWithStatus(context.Background(), repo, settings)
+			errs[i] = err
+		}(i)
+	}
+	wg.Wait()
+
+	var succeeded, busy int
+	for _, err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ports.ErrPageRankAlreadyRunning):
+			busy++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if succeeded != 1 || busy != 1 {
+		t.Fatalf("expected exactly one success and one ErrPageRankAlreadyRunning, got %d successes and %d busy (errs=%v)", succeeded, busy, errs)
+	}
+	if repo.updateCalls != 1 {
+		t.Errorf("expected UpdatePageRanks called exactly once across both concurrent calls, got %d", repo.updateCalls)
 	}
 }

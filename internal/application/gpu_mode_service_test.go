@@ -731,6 +731,138 @@ func TestGPUModeService_GenerateResult_AllowsMatchingOwner(t *testing.T) {
 	}
 }
 
+// TestGPUModeService_GenerateResult_EvictsTerminalJobAfterTTL proves a
+// job generateJobs stops accumulating once it's done and nobody's
+// polling it anymore -- the regression this guards against is
+// generateJobs growing without bound over a long-running process's
+// lifetime, since nothing used to ever delete an entry.
+func TestGPUModeService_GenerateResult_EvictsTerminalJobAfterTTL(t *testing.T) {
+	controller := &fakeGPUModeController{
+		generateJobID:  "job-1",
+		generateResult: domain.GPUGenerateResult{Status: "done", ViewURL: "/gpu/api/view?filename=out.mp4"},
+	}
+	s := newTestGPUModeService(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, controller)
+	current := time.Now()
+	s.now = func() time.Time { return current }
+
+	jobID, err := s.Generate(context.Background(), "user1", "chat1", domain.VisionGenerateOptions{Prompt: "a cat"})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, err := s.GenerateResult(context.Background(), "user1", jobID); err != nil {
+		t.Fatalf("GenerateResult: %v", err)
+	}
+	s.mu.Lock()
+	rec, ok := s.generateJobs[jobID]
+	s.mu.Unlock()
+	if !ok || !rec.terminal {
+		t.Fatalf("expected the done job to be marked terminal, got %+v ok=%v", rec, ok)
+	}
+
+	// Just short of the terminal TTL, the record must still be there --
+	// a client re-checking a finished job's status shortly after must
+	// still get a working ownership check.
+	current = current.Add(gpuModeGenerateJobTerminalTTL - time.Second)
+	controller.generateJobID = "job-2"
+	if _, err := s.Generate(context.Background(), "user2", "chat2", domain.VisionGenerateOptions{Prompt: "a dog"}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	s.mu.Lock()
+	_, stillThere := s.generateJobs[jobID]
+	s.mu.Unlock()
+	if !stillThere {
+		t.Fatal("expected the finished job to survive just short of its TTL")
+	}
+
+	// Past the terminal TTL since it was last polled, the next sweep
+	// (triggered here by a second, unrelated Generate call) must drop it.
+	current = current.Add(2 * time.Second)
+	controller.generateJobID = "job-3"
+	if _, err := s.Generate(context.Background(), "user3", "chat3", domain.VisionGenerateOptions{Prompt: "a bird"}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	s.mu.Lock()
+	_, stillThere = s.generateJobs[jobID]
+	count := len(s.generateJobs)
+	s.mu.Unlock()
+	if stillThere {
+		t.Fatal("expected the finished, long-idle job to have been evicted")
+	}
+	if count != 2 {
+		t.Fatalf("expected generateJobs to hold only the two still-live jobs, got %d", count)
+	}
+}
+
+// TestGPUModeService_GenerateResult_MarksFailedJobTerminal proves a
+// "failed" job (not just a "done" one) is also marked terminal, so it's
+// bounded by the shorter terminal TTL rather than leaking as if it were
+// still pending.
+func TestGPUModeService_GenerateResult_MarksFailedJobTerminal(t *testing.T) {
+	controller := &fakeGPUModeController{
+		generateJobID:  "job-1",
+		generateResult: domain.GPUGenerateResult{Status: "failed", Error: "comfyui blew up"},
+	}
+	s := newTestGPUModeService(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, controller)
+
+	jobID, err := s.Generate(context.Background(), "user1", "chat1", domain.VisionGenerateOptions{Prompt: "a cat"})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if _, err := s.GenerateResult(context.Background(), "user1", jobID); err != nil {
+		t.Fatalf("GenerateResult: %v", err)
+	}
+	s.mu.Lock()
+	rec, ok := s.generateJobs[jobID]
+	s.mu.Unlock()
+	if !ok || !rec.terminal {
+		t.Fatalf("expected the failed job to be marked terminal, got %+v ok=%v", rec, ok)
+	}
+}
+
+// TestGPUModeService_Generate_EvictsAbandonedPendingJobAfterTTL proves a
+// job nobody ever polls even once (so it never reaches "terminal") is
+// still bounded, just via the much longer abandoned-job TTL -- otherwise
+// a client that submits a job and never checks on it would leak an entry
+// forever.
+func TestGPUModeService_Generate_EvictsAbandonedPendingJobAfterTTL(t *testing.T) {
+	controller := &fakeGPUModeController{generateJobID: "job-1"}
+	s := newTestGPUModeService(&fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true}}, controller)
+	current := time.Now()
+	s.now = func() time.Time { return current }
+
+	jobID, err := s.Generate(context.Background(), "user1", "chat1", domain.VisionGenerateOptions{Prompt: "a cat"})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+
+	// Still well short of being "abandoned", even though it's already
+	// past the much shorter terminal TTL -- it never reached terminal.
+	current = current.Add(gpuModeGenerateJobTerminalTTL + time.Hour)
+	controller.generateJobID = "job-2"
+	if _, err := s.Generate(context.Background(), "user2", "chat2", domain.VisionGenerateOptions{Prompt: "a dog"}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	s.mu.Lock()
+	_, stillThere := s.generateJobs[jobID]
+	s.mu.Unlock()
+	if !stillThere {
+		t.Fatal("expected a never-polled, still-pending job to survive the shorter terminal TTL")
+	}
+
+	// Past the abandoned-job TTL, it finally gets swept.
+	current = current.Add(gpuModeGenerateJobAbandonedTTL)
+	controller.generateJobID = "job-3"
+	if _, err := s.Generate(context.Background(), "user3", "chat3", domain.VisionGenerateOptions{Prompt: "a bird"}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	s.mu.Lock()
+	_, stillThere = s.generateJobs[jobID]
+	s.mu.Unlock()
+	if stillThere {
+		t.Fatal("expected the never-polled, long-abandoned job to have been evicted")
+	}
+}
+
 func TestGPUModeService_ViewAsset_NotEnabled(t *testing.T) {
 	s := newTestGPUModeService(&fakeGPUModeStore{notConfig: true}, &fakeGPUModeController{})
 	if _, _, err := s.ViewAsset(context.Background(), "/gpu/api/view?filename=out.mp4"); !errors.Is(err, ErrGPUModeNotEnabled) {

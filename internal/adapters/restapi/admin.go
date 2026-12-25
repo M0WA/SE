@@ -2565,12 +2565,19 @@ type adminPageRankRecomputeResponse struct {
 
 // handleAdminPageRankRecompute runs a full recompute synchronously
 // (unlike bulk delete's fire-and-forget) and reports documents scored,
-// iterations, final delta, duration -- the admin is waiting for this result.
+// iterations, final delta, duration -- the admin is waiting for this
+// result. A concurrent run (cmd/crawl's own scheduler, or another
+// admin-server instance) holding the DB-backed pagerank lock is reported
+// as 409, not 500 -- same convention as content-dedup's recompute endpoint.
 func (h *Handler) handleAdminPageRankRecompute(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) || !requireConfigured(w, h.pageRank != nil, "pagerank") {
 		return
 	}
 	result, err := application.RunPageRankJobWithStatus(r.Context(), h.pageRank, h.settingsStore)
+	if errors.Is(err, ports.ErrPageRankAlreadyRunning) {
+		http.Error(w, "a pagerank recompute is already running", http.StatusConflict)
+		return
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

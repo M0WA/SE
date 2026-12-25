@@ -19,17 +19,13 @@ func (r *Repository) ListUsers(ctx context.Context) ([]domain.User, error) {
 	if err != nil {
 		return nil, fmt.Errorf("querying users: %w", err)
 	}
-	defer rows.Close()
-
-	var out []domain.User
-	for rows.Next() {
-		u, err := scanUser(rows)
+	return collectRows(rows, func(s scanner) (domain.User, error) {
+		u, err := scanUser(s)
 		if err != nil {
-			return nil, fmt.Errorf("scanning user: %w", err)
+			return domain.User{}, fmt.Errorf("scanning user: %w", err)
 		}
-		out = append(out, u)
-	}
-	return out, rows.Err()
+		return u, nil
+	})
 }
 
 // GetUser returns ports.ErrUserNotFound if no row with id exists.
@@ -91,12 +87,42 @@ func (r *Repository) UpdateUser(ctx context.Context, u domain.User) error {
 }
 
 // DeleteUser returns ports.ErrUserNotFound if no row with id exists.
+// user_mcp_servers, uploaded_files, and chats all declare user_id
+// REFERENCES users(id) ON DELETE CASCADE (see dialect.go), but this
+// package never runs "PRAGMA foreign_keys = ON" for SQLite (the
+// default local/CI dialect), so SQLite never enforces that cascade --
+// only Postgres does (confirmed -- rows silently survived user deletion
+// under sqlite without this). Explicit delete, in a transaction, keeps
+// behavior identical across dialects -- same pattern as DeleteChat's own
+// doc comment for uploaded_files. user_mcp_servers and uploaded_files are
+// deleted directly by user_id (not via DeleteUserMCPServer/DeleteChat) so
+// there's a single cleanup path here rather than two slightly different
+// ones that could drift; the explicit deletes are harmless redundant
+// no-ops on Postgres, where the FK cascade already handles them.
 func (r *Repository) DeleteUser(ctx context.Context, id string) error {
-	res, err := r.db.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning user delete transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM user_mcp_servers WHERE user_id = ?`, id); err != nil {
+		return fmt.Errorf("deleting user mcp servers for user (%s): %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM uploaded_files WHERE user_id = ?`, id); err != nil {
+		return fmt.Errorf("deleting uploaded files for user (%s): %w", id, err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chats WHERE user_id = ?`, id); err != nil {
+		return fmt.Errorf("deleting chats for user (%s): %w", id, err)
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("deleting user (%s): %w", id, err)
 	}
-	return requireRowsAffected(res, id, ports.ErrUserNotFound)
+	if err := requireRowsAffected(res, id, ports.ErrUserNotFound); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func scanUser(row scanner) (domain.User, error) {

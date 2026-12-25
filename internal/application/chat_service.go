@@ -359,28 +359,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	var session ports.MCPSession
 	var discoveredTools []domain.MCPTool
 	if s.mcpTools != nil && len(activeServers) > 0 {
-		env := map[string]string{"WEB_SEARCH_BASE_URL": endpoint.WebSearchBaseURL}
-		if endpoint.WebSearchResultCount > 0 {
-			env["WEB_SEARCH_RESULT_COUNT"] = strconv.Itoa(endpoint.WebSearchResultCount)
-		}
-		if opts.UserAgent != "" {
-			env["WEB_FETCH_USER_AGENT"] = opts.UserAgent
-		}
-		if opts.FileAccessToken != "" {
-			env["SE_FILES_API_TOKEN"] = opts.FileAccessToken
-		}
-		if opts.AgentAccessToken != "" && !opts.SubAgent {
-			env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
-		}
-		// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn
-		// (see noWebSystemPrompt). cmd/mcp-sandbox reads it to confine its network to package
-		// installs when Web is off; a server that doesn't know it simply ignores it.
-		env["SE_WEB_ENABLED"] = "0"
-		if useWebSearch {
-			env["SE_WEB_ENABLED"] = "1"
-		}
-		s.addVisionEnv(ctx, env)
-		s.addAudioEnv(ctx, env)
+		env := s.buildMCPEnv(ctx, endpoint, opts, useWebSearch)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
 		if opts.SubAgent {
@@ -390,55 +369,10 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 
 	messages := history
 
-	// Leading system messages, in order: (1) the endpoint's persistent
-	// system prompt; (2) the active model's SystemPromptAddition (when not
-	// blank); (3) the sub-agent prompt; (4) opts.UserCustomPrompt; (5) the
-	// active agent's own SystemPrompt (its Description is never sent); (6)
-	// each active server's own Prompt, as its own separate message, so it
-	// reaches the model before the first completion call; (7) when the Web
-	// toggle is off, the fixed noWebSystemPrompt, last. Built as one
-	// ordered slice so trimToBudget has a single well-defined leading run
-	// to keep intact. endpoint already carries the active model's own
-	// MaxContextTokens (see applyActiveModel).
+	// endpoint already carries the active model's own MaxContextTokens (see
+	// applyActiveModel).
 	tokenUsage := TokenUsage{MaxContextTokens: eff.Settings.MaxContextTokens}
-	var leading []domain.ChatMessage
-	if endpoint.SystemPrompt != "" {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: endpoint.SystemPrompt}
-		leading = append(leading, msg)
-		tokenUsage.GlobalPromptTokens = estimateTokens([]domain.ChatMessage{msg})
-	}
-	if strings.TrimSpace(eff.Settings.SystemPromptAddition) != "" {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: eff.Settings.SystemPromptAddition}
-		leading = append(leading, msg)
-		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
-	}
-	if opts.SubAgent {
-		leading = append(leading, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: subAgentSystemPrompt})
-	}
-	if opts.UserCustomPrompt != "" {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: opts.UserCustomPrompt}
-		leading = append(leading, msg)
-		tokenUsage.UserPromptTokens = estimateTokens([]domain.ChatMessage{msg})
-	}
-	if agent.SystemPrompt != "" {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: agent.SystemPrompt}
-		leading = append(leading, msg)
-		tokenUsage.AgentPromptTokens = estimateTokens([]domain.ChatMessage{msg})
-	}
-	for _, srv := range activeServers {
-		if srv.Prompt != "" {
-			msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: srv.Prompt}
-			leading = append(leading, msg)
-			tokenUsage.ToolPromptTokens += estimateTokens([]domain.ChatMessage{msg})
-		}
-	}
-	// Last on purpose: see noWebSystemPrompt. Counted as a global prompt, it is
-	// built in and not admin- or user-editable.
-	if !useWebSearch {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: noWebSystemPrompt}
-		leading = append(leading, msg)
-		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
-	}
+	leading := buildLeadingMessages(endpoint, eff, agent, activeServers, opts, useWebSearch, &tokenUsage)
 	if len(leading) > 0 {
 		withLeading := make([]domain.ChatMessage, 0, len(leading)+len(messages))
 		withLeading = append(withLeading, leading...)
@@ -616,6 +550,95 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	}
 
 	return ChatResult{Answer: answer, EmptyAnswer: emptyAnswer, ContextTrimmed: contextTrimmed, ToolResults: toolResults, Thinking: recorder.blocks, TokenUsage: tokenUsage}, nil
+}
+
+// buildMCPEnv assembles the environment handed to every stdio MCP server
+// spawned for this turn (WEB_SEARCH_BASE_URL/WEB_FETCH_USER_AGENT/
+// SE_FILES_API_TOKEN/SE_AGENT_API_TOKEN/SE_WEB_ENABLED, plus vision/audio's
+// own vars via addVisionEnv/addAudioEnv). Extracted out of Chat, which was
+// growing too many inline concerns (see this repo's own Cognitive
+// complexity guidance), as a self-contained chunk: it only reads from
+// endpoint/opts/useWebSearch and writes a fresh map, nothing else in Chat's
+// state.
+func (s *ChatService) buildMCPEnv(ctx context.Context, endpoint domain.ChatEndpoint, opts ChatOptions, useWebSearch bool) map[string]string {
+	env := map[string]string{"WEB_SEARCH_BASE_URL": endpoint.WebSearchBaseURL}
+	if endpoint.WebSearchResultCount > 0 {
+		env["WEB_SEARCH_RESULT_COUNT"] = strconv.Itoa(endpoint.WebSearchResultCount)
+	}
+	if opts.UserAgent != "" {
+		env["WEB_FETCH_USER_AGENT"] = opts.UserAgent
+	}
+	if opts.FileAccessToken != "" {
+		env["SE_FILES_API_TOKEN"] = opts.FileAccessToken
+	}
+	if opts.AgentAccessToken != "" && !opts.SubAgent {
+		env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
+	}
+	// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn
+	// (see noWebSystemPrompt). cmd/mcp-sandbox reads it to confine its network to package
+	// installs when Web is off; a server that doesn't know it simply ignores it.
+	env["SE_WEB_ENABLED"] = "0"
+	if useWebSearch {
+		env["SE_WEB_ENABLED"] = "1"
+	}
+	s.addVisionEnv(ctx, env)
+	s.addAudioEnv(ctx, env)
+	return env
+}
+
+// buildLeadingMessages assembles the turn's leading system messages, in
+// order: (1) the endpoint's persistent system prompt; (2) the active
+// model's SystemPromptAddition (when not blank); (3) the sub-agent prompt;
+// (4) opts.UserCustomPrompt; (5) the active agent's own SystemPrompt (its
+// Description is never sent); (6) each active server's own Prompt, as its
+// own separate message, so it reaches the model before the first completion
+// call; (7) when the Web toggle is off, the fixed noWebSystemPrompt, last.
+// Built as one ordered slice so trimToBudget has a single well-defined
+// leading run to keep intact. Extracted out of Chat as a self-contained
+// chunk (see buildMCPEnv's doc comment for why): it only reads its
+// parameters and accumulates into tokenUsage, which Chat still owns and
+// passes in by pointer so the rest of the turn keeps seeing the running
+// total.
+func buildLeadingMessages(endpoint domain.ChatEndpoint, eff domain.EffectiveChatModel, agent domain.Agent, activeServers []domain.MCPServer, opts ChatOptions, useWebSearch bool, tokenUsage *TokenUsage) []domain.ChatMessage {
+	var leading []domain.ChatMessage
+	if endpoint.SystemPrompt != "" {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: endpoint.SystemPrompt}
+		leading = append(leading, msg)
+		tokenUsage.GlobalPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	if strings.TrimSpace(eff.Settings.SystemPromptAddition) != "" {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: eff.Settings.SystemPromptAddition}
+		leading = append(leading, msg)
+		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
+	}
+	if opts.SubAgent {
+		leading = append(leading, domain.ChatMessage{Role: domain.ChatRoleSystem, Content: subAgentSystemPrompt})
+	}
+	if opts.UserCustomPrompt != "" {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: opts.UserCustomPrompt}
+		leading = append(leading, msg)
+		tokenUsage.UserPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	if agent.SystemPrompt != "" {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: agent.SystemPrompt}
+		leading = append(leading, msg)
+		tokenUsage.AgentPromptTokens = estimateTokens([]domain.ChatMessage{msg})
+	}
+	for _, srv := range activeServers {
+		if srv.Prompt != "" {
+			msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: srv.Prompt}
+			leading = append(leading, msg)
+			tokenUsage.ToolPromptTokens += estimateTokens([]domain.ChatMessage{msg})
+		}
+	}
+	// Last on purpose: see noWebSystemPrompt. Counted as a global prompt, it is
+	// built in and not admin- or user-editable.
+	if !useWebSearch {
+		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: noWebSystemPrompt}
+		leading = append(leading, msg)
+		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
+	}
+	return leading
 }
 
 // Preflight reports, without any network call to the GPU host or the chat
