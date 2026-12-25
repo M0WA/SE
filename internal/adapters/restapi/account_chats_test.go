@@ -470,3 +470,56 @@ func TestHandleAccountChats_TokenUsageOmittedThenSurfaced(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleAccountChats_ToolSettingsRoundTripThroughCreateListPatchAndClears
+// proves tool_settings follows the same full-replace/null-clears convention
+// as Sampling (see pinnedChatRequest.ToolSettings' own doc comment): it
+// round-trips through create/list, an absent field on PATCH clears it to
+// null (not "leave whatever was saved alone"), and PATCH can set it again.
+func TestHandleAccountChats_ToolSettingsRoundTripThroughCreateListPatchAndClears(t *testing.T) {
+	userStore := &fakeUserStore{users: []domain.User{{ID: "u1", Username: "alice", PasswordHash: testUserPasswordHash}}}
+	h, cookie := chatsAuthedHandler(t, userStore, &fakeChatStore{}, userStore.users[0])
+
+	rec := chatsDo(h, cookie, http.MethodPost, "/account/api/chats", map[string]interface{}{
+		"title": "tools",
+		"tool_settings": map[string]interface{}{
+			"relay1/run_shell": map[string]interface{}{"enabled": false, "network_enabled": true},
+		},
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+	if !strings.Contains(rec.Body.String(), `"relay1/run_shell":{"enabled":false,"network_enabled":true}`) {
+		t.Errorf("create response: %s", rec.Body.String())
+	}
+
+	list := chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	if !strings.Contains(list, `"relay1/run_shell":{"enabled":false,"network_enabled":true}`) {
+		t.Errorf("list must carry it: %s", list)
+	}
+
+	// PATCH is a full replace: absent == null clears it, same as sampling.
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{"title": "tools"})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"tool_settings":null`) {
+		t.Errorf("patch must clear: %d %s", rec.Code, rec.Body.String())
+	}
+	list = chatsDo(h, cookie, http.MethodGet, "/account/api/chats", nil).Body.String()
+	if !strings.Contains(list, `"tool_settings":null`) {
+		t.Errorf("cleared in the store: %s", list)
+	}
+
+	// PATCH can set it again, with a different tool.
+	rec = chatsDo(h, cookie, http.MethodPatch, "/account/api/chats/"+created.ID, map[string]interface{}{
+		"title": "tools",
+		"tool_settings": map[string]interface{}{
+			"sandbox/run_python": map[string]interface{}{"enabled": true, "network_enabled": false},
+		},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"sandbox/run_python":{"enabled":true,"network_enabled":false}`) {
+		t.Errorf("patch set: %d %s", rec.Code, rec.Body.String())
+	}
+}

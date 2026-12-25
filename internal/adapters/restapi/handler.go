@@ -653,6 +653,7 @@ func (h *Handler) RoutesSearch() http.Handler {
 	mux.HandleFunc("/index.js", h.handleIndexJS)
 	mux.HandleFunc("/search", h.requireAuthAPIOrInternalKey(h.handleSearch))
 	mux.HandleFunc("POST /chat", h.requireAuthAPI(h.handleChat))
+	mux.HandleFunc("GET /chat/mcp-tools", h.requireAuthAPI(h.handleChatMCPTools))
 	mux.HandleFunc("/chat/options", h.requireAuthAPI(h.handleChatOptions))
 	mux.HandleFunc("/chat/jobs", h.requireAuthAPI(h.handleChatJobList))
 	mux.HandleFunc("GET /chat/jobs/{id}", h.requireAuthAPI(h.handleChatJobGet))

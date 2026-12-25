@@ -41,6 +41,56 @@ type pinnedChatRequest struct {
 	// model-dependent default to fall back to, so a request omitting it
 	// isn't "unset," it's "use the ordinary default."
 	WebSearch *bool `json:"web_search"`
+	// ToolSettings is this chat's own per-tool enable/network-access
+	// choices, keyed "<serverID>/<toolName>" -- matches
+	// domain.PersistedChat.ToolSettings exactly (see ChatToolSetting's own
+	// doc comment for the key shape and the default-on rule). Every other
+	// field on this request is a full replace on PATCH (Title/History
+	// resent whole, Sampling null-clears -- see its own comment above), so
+	// ToolSettings follows the exact same convention for consistency and
+	// simplicity: a null/absent top-level tool_settings clears every
+	// override back to the implicit default-on state, same as Sampling;
+	// there's no separate "keep whatever was saved" signal distinct from
+	// "resend it." A per-tool entry absent from a non-nil map (the normal
+	// case: a client only ever sends entries a user actually changed away
+	// from default) still means default-on for that tool, per
+	// ChatToolSetting's own doc comment -- that per-entry default is
+	// unrelated to this top-level null/absent choice.
+	ToolSettings map[string]chatToolSettingWire `json:"tool_settings"`
+}
+
+// chatToolSettingWire is one entry of pinnedChatRequest/Response's
+// tool_settings map -- the wire shape of domain.ChatToolSetting.
+type chatToolSettingWire struct {
+	Enabled        bool `json:"enabled"`
+	NetworkEnabled bool `json:"network_enabled"`
+}
+
+// toolSettingsValue is the request's tool_settings as the domain value (nil
+// for a null/absent top-level field -- see ToolSettings' own doc comment).
+func (r pinnedChatRequest) toolSettingsValue() map[string]domain.ChatToolSetting {
+	if r.ToolSettings == nil {
+		return nil
+	}
+	out := make(map[string]domain.ChatToolSetting, len(r.ToolSettings))
+	for k, v := range r.ToolSettings {
+		out[k] = domain.ChatToolSetting{Enabled: v.Enabled, NetworkEnabled: v.NetworkEnabled}
+	}
+	return out
+}
+
+// toToolSettingsResponse converts domain.PersistedChat.ToolSettings to its
+// wire shape, nil staying nil (emitted as an explicit JSON null, same
+// treatment as Sampling).
+func toToolSettingsResponse(m map[string]domain.ChatToolSetting) map[string]chatToolSettingWire {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]chatToolSettingWire, len(m))
+	for k, v := range m {
+		out[k] = chatToolSettingWire{Enabled: v.Enabled, NetworkEnabled: v.NetworkEnabled}
+	}
+	return out
 }
 
 // samplingValue is the request's sampling as the domain value (zero for null).
@@ -69,8 +119,11 @@ type pinnedChatResponse struct {
 	Thinking  *bool                `json:"thinking"`
 	Sampling  *domain.ChatSampling `json:"sampling"`
 	WebSearch bool                 `json:"web_search"`
-	CreatedAt string               `json:"created_at"`
-	UpdatedAt string               `json:"updated_at"`
+	// ToolSettings mirrors the request field of the same name -- see its
+	// own doc comment on pinnedChatRequest.
+	ToolSettings map[string]chatToolSettingWire `json:"tool_settings"`
+	CreatedAt    string                         `json:"created_at"`
+	UpdatedAt    string                         `json:"updated_at"`
 	// TokenUsage is the most recent completed turn's context-window
 	// breakdown, omitted entirely when the chat has none yet (never
 	// completed a turn, or was saved before this field existed) -- the
@@ -95,9 +148,10 @@ func toPinnedChatResponse(c domain.PersistedChat) pinnedChatResponse {
 	return pinnedChatResponse{
 		ID: c.ID, Title: c.Title, AgentID: c.AgentID, History: history,
 		Thinking: c.Thinking, Sampling: sampling, WebSearch: c.WebSearch,
-		CreatedAt:  c.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:  c.UpdatedAt.UTC().Format(time.RFC3339),
-		TokenUsage: tokenUsage,
+		ToolSettings: toToolSettingsResponse(c.ToolSettings),
+		CreatedAt:    c.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:    c.UpdatedAt.UTC().Format(time.RFC3339),
+		TokenUsage:   tokenUsage,
 	}
 }
 
@@ -168,6 +222,7 @@ func (h *Handler) handleAccountChats(w http.ResponseWriter, r *http.Request) {
 			OwnerUserID: userID, Title: req.Title, AgentID: req.AgentID,
 			History:  domain.SanitizeHistoryExtras(req.History),
 			Thinking: req.Thinking, Sampling: req.samplingValue(), WebSearch: req.webSearchValue(),
+			ToolSettings: req.toolSettingsValue(),
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -201,6 +256,7 @@ func (h *Handler) handleAccountUpdateChat(w http.ResponseWriter, r *http.Request
 		ID: r.PathValue("id"), OwnerUserID: userID,
 		Title: req.Title, AgentID: req.AgentID, History: domain.SanitizeHistoryExtras(req.History),
 		Thinking: req.Thinking, Sampling: req.samplingValue(), WebSearch: req.webSearchValue(),
+		ToolSettings: req.toolSettingsValue(),
 	}
 	err := h.chats.UpdateChat(r.Context(), c)
 	respondOrNotFound(w, err, ports.ErrChatNotFound, accountChatNotFound, toPinnedChatResponse(c))

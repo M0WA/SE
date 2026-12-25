@@ -14,7 +14,7 @@ Every row is private to your account. Transport is always `http` -- no `stdio` o
 
 ## Adding a "direct" server
 
-The default Kind. Give it a name, a base URL (an HTTP MCP endpoint you control or trust), an optional API key, and a prompt telling the model when to use it. Enabled is checked by default -- uncheck it to turn the server off without deleting it, the same as the admin catalog's Enabled flag. Check "Gated by web search" to only offer it when the chat page's Web toggle is on -- same convention as the shared catalog.
+The default Kind. Give it a name, a base URL (an HTTP MCP endpoint you control or trust), an optional API key, and a prompt telling the model when to use it. Enabled is checked by default -- uncheck it to turn the server off without deleting it, the same as the admin catalog's Enabled flag. There's no web-search gating checkbox here -- a signed-in chat turns any individual tool of this server on or off for itself instead, in the chat page's own Tools settings (see [Search & Chat](search-chat.md)).
 
 ## Adding a "relay" server (for local-mcp-agent)
 

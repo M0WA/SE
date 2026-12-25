@@ -148,7 +148,7 @@ func (h *Handler) handleAccountCreateMCPServer(w http.ResponseWriter, r *http.Re
 		ID: id, Name: req.Name,
 		Transport: "http", BaseURL: req.BaseURL,
 		APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
-		Prompt: req.Prompt, WebGated: req.WebGated,
+		Prompt:          req.Prompt,
 		RequireApproval: req.RequireApproval, Kind: kind,
 	}
 	if kind == domain.MCPServerKindRelay {
@@ -242,7 +242,7 @@ func (h *Handler) handleAccountUpdateMCPServer(w http.ResponseWriter, r *http.Re
 	s := domain.MCPServer{
 		ID: id, Name: req.Name, Transport: "http", BaseURL: baseURL,
 		APIKey: apiKey, Enabled: req.Enabled,
-		Prompt: req.Prompt, WebGated: req.WebGated,
+		Prompt:          req.Prompt,
 		RequireApproval: req.RequireApproval, Kind: kind,
 	}
 	if kind == domain.MCPServerKindRelay && s.APIKey == "" {

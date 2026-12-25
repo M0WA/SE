@@ -24,17 +24,17 @@ type agentServerState struct {
 	ready bool // an enabled mcp-agent row exists
 }
 
-// ensureAgentServer runs as admin and records whether an enabled,
-// non-gated stdio row running the mcp-agent binary exists (searchengine-admin
-// seeds one on start when the binary is installed). Without one the
-// user-phase checks skip; nothing is created here.
+// ensureAgentServer runs as admin and records whether an enabled stdio row
+// running the mcp-agent binary exists (searchengine-admin seeds one on start
+// when the binary is installed). Without one the user-phase checks skip;
+// nothing is created here.
 func (c *client) ensureAgentServer() error {
 	var servers []mcpServerResponse
 	if _, err := c.getJSON(pathAdminMCPServers, &servers); err != nil {
 		return err
 	}
 	for _, s := range servers {
-		if s.Enabled && s.Transport == "stdio" && strings.Contains(s.Command, "mcp-agent") && !s.WebGated {
+		if s.Enabled && s.Transport == "stdio" && strings.Contains(s.Command, "mcp-agent") {
 			c.agentServer.ready = true
 			return nil
 		}

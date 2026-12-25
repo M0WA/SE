@@ -4209,6 +4209,196 @@ test('pinTab and loadPersistedChats carry thinking and sampling', async () => {
   assert.deepEqual(tabs[1].sampling, {});
 });
 
+// --- per-tool settings (tool_settings) --------------------------------------------------------
+
+test('toolSettingKey/sanitizeToolSettings/hasToolSettings tolerate junk and keep only well-typed entries', () => {
+  const { toolSettingKey, sanitizeToolSettings, hasToolSettings } = loadFixture();
+  assert.equal(toolSettingKey('srv', 'tool'), 'srv/tool');
+  assert.deepEqual(sanitizeToolSettings(null), {});
+  assert.deepEqual(sanitizeToolSettings('x'), {});
+  assert.deepEqual(sanitizeToolSettings([1]), {});
+  assert.deepEqual(sanitizeToolSettings({
+    'srv/a': { enabled: false, network_enabled: 'nope' },
+    'srv/b': { enabled: true },
+    'srv/c': 'junk',
+    'srv/d': { network_enabled: true },
+    'srv/e': null,
+  }), {
+    'srv/a': { enabled: false, network_enabled: true },
+    'srv/b': { enabled: true, network_enabled: true },
+  });
+  assert.equal(hasToolSettings({}), false);
+  assert.equal(hasToolSettings(null), false);
+  assert.equal(hasToolSettings({ 'srv/a': { enabled: false, network_enabled: true } }), true);
+});
+
+test('setToolSetting drops an entry back to default-on, otherwise stores the explicit override', () => {
+  const { setToolSetting, toolSettingValue, activeTab } = loadFixture();
+  const tab = activeTab();
+  assert.deepEqual(toolSettingValue(tab, 'srv/tool'), { enabled: true, networkEnabled: true }, 'an absent key means fully on');
+  setToolSetting(tab, 'srv/tool', 'enabled', false);
+  assert.deepEqual(tab.toolSettings, { 'srv/tool': { enabled: false, network_enabled: true } });
+  assert.deepEqual(toolSettingValue(tab, 'srv/tool'), { enabled: false, networkEnabled: true });
+  setToolSetting(tab, 'srv/tool', 'enabled', true);
+  assert.deepEqual(tab.toolSettings, {}, 'back at the implicit default the entry is dropped entirely');
+  setToolSetting(tab, 'srv/tool', 'network_enabled', false);
+  assert.deepEqual(tab.toolSettings, { 'srv/tool': { enabled: true, network_enabled: false } });
+});
+
+test('loadMCPTools fetches /chat/mcp-tools once per page load and tolerates a failure', async () => {
+  const { loadMCPTools } = loadFixture();
+  let calls = 0;
+  global.fetch = async (url) => {
+    if (url !== '/chat/mcp-tools') return jsonResponse({});
+    calls++;
+    return jsonResponse([{ server_id: 's1', server_name: 'S', tool_name: 't', network_relevant: false }]);
+  };
+  const first = await loadMCPTools();
+  const second = await loadMCPTools();
+  assert.deepEqual(first, [{ server_id: 's1', server_name: 'S', tool_name: 't', network_relevant: false }]);
+  assert.deepEqual(second, first);
+  assert.equal(calls, 1, 'cached after the first call');
+});
+
+test('loadMCPTools returns an empty list on a non-ok response or a thrown fetch', async () => {
+  const { loadMCPTools } = loadFixture();
+  global.fetch = async (url) => (url === '/chat/mcp-tools' ? jsonResponse('nope', 500) : jsonResponse({}));
+  assert.deepEqual(await loadMCPTools(), []);
+
+  teardownDOM();
+  const { loadMCPTools: loadMCPTools2 } = loadFixture();
+  global.fetch = async (url) => { if (url === '/chat/mcp-tools') throw new Error('network down'); return jsonResponse({}); };
+  assert.deepEqual(await loadMCPTools2(), []);
+});
+
+test('renderToolSettingsInputs renders one row per tool, a Network checkbox only when network_relevant, and reflects default-on', async () => {
+  let mcpToolsCalls = 0;
+  mockChatJobFetch({
+    other: (url) => {
+      if (url === '/session') return jsonResponse({ role: 'user' });
+      if (url === '/account/api/chats') return jsonResponse([]);
+      if (url === '/chat/mcp-tools') {
+        mcpToolsCalls++;
+        return jsonResponse([
+          { server_id: 's1', server_name: 'Sandbox', tool_name: 'run_python', network_relevant: true },
+          { server_id: 's2', server_name: 'Notes', tool_name: 'search', network_relevant: false },
+        ]);
+      }
+      return undefined;
+    },
+  });
+  const { loadSession, newChatTab } = loadFixture();
+  await loadSession();
+  await until(() => document.getElementById('chat-tool-settings').querySelectorAll('.chat-tool-setting-row').length === 2);
+  const rows = document.getElementById('chat-tool-settings').querySelectorAll('.chat-tool-setting-row');
+  assert.match(rows[0].querySelector('.chat-tool-setting-label').textContent, /Sandbox \/ run_python/);
+  assert.equal(rows[0].querySelectorAll('input[type=checkbox]').length, 2, 'network-relevant tool gets Enabled + Network access');
+  assert.equal(rows[0].querySelectorAll('input[type=checkbox]')[0].checked, true, 'default-on with no explicit setting');
+  assert.equal(rows[0].querySelectorAll('input[type=checkbox]')[1].checked, true);
+  assert.match(rows[1].querySelector('.chat-tool-setting-label').textContent, /Notes \/ search/);
+  assert.equal(rows[1].querySelectorAll('input[type=checkbox]').length, 1, 'network-irrelevant tool has no Network checkbox at all');
+
+  // Switching tabs re-renders against the (already cached) catalog without a second fetch.
+  newChatTab();
+  await until(() => document.getElementById('chat-tool-settings').querySelectorAll('.chat-tool-setting-row').length === 2);
+  assert.equal(mcpToolsCalls, 1, 'the catalog is fetched at most once per page load');
+});
+
+test('renderToolSettingsInputs shows a placeholder and skips the fetch for a signed-out visitor', async () => {
+  let mcpToolsCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/chat/mcp-tools') mcpToolsCalls++;
+    return jsonResponse({});
+  };
+  const { renderActiveTab } = loadFixture();
+  renderActiveTab();
+  await tick();
+  assert.equal(mcpToolsCalls, 0);
+  assert.equal(document.getElementById('chat-tool-settings').children.length, 0);
+});
+
+test('renderToolSettingsRows shows a placeholder message when no MCP tools are available', async () => {
+  mockChatJobFetch({
+    other: (url) => {
+      if (url === '/session') return jsonResponse({ role: 'user' });
+      if (url === '/account/api/chats') return jsonResponse([]);
+      if (url === '/chat/mcp-tools') return jsonResponse([]);
+      return undefined;
+    },
+  });
+  const { loadSession } = loadFixture();
+  await loadSession();
+  await until(() => document.getElementById('chat-tool-settings').children.length === 1);
+  assert.equal(document.getElementById('chat-tool-settings').querySelector('.chat-tool-settings-empty').textContent,
+    'No MCP tools are available to this chat.');
+});
+
+test('toggling a tool\'s Enabled/Network checkboxes updates the active tab and saves (debounced) with the chat', async () => {
+  const mock = mockChatJobFetch({
+    other: (url) => {
+      if (url === '/session') return jsonResponse({ role: 'user' });
+      if (url === '/account/api/chats') return jsonResponse([{ id: 'c1', title: 'T', history: [] }]);
+      if (url === '/chat/mcp-tools') {
+        return jsonResponse([{ server_id: 's1', server_name: 'Sandbox', tool_name: 'run_python', network_relevant: true }]);
+      }
+      return undefined;
+    },
+  });
+  const { loadSession, chatJobConfig, activeTab } = loadFixture();
+  chatJobConfig.settingsSyncMs = 1;
+  await loadSession();
+  await until(() => document.getElementById('chat-tool-settings').querySelectorAll('.chat-tool-setting-row').length === 1);
+  const row = document.getElementById('chat-tool-settings').querySelector('.chat-tool-setting-row');
+  const [enabledBox, networkBox] = row.querySelectorAll('input[type=checkbox]');
+
+  enabledBox.checked = false;
+  enabledBox.dispatchEvent(new window.Event('change'));
+  assert.deepEqual(activeTab().toolSettings, { 's1/run_python': { enabled: false, network_enabled: true } });
+  await until(() => mock.calls.some((c) => c.method === 'PATCH' && JSON.parse(c.body).tool_settings));
+  let body = JSON.parse(mock.calls.filter((c) => c.method === 'PATCH').pop().body);
+  assert.deepEqual(body.tool_settings, { 's1/run_python': { enabled: false, network_enabled: true } });
+
+  networkBox.checked = false;
+  networkBox.dispatchEvent(new window.Event('change'));
+  assert.deepEqual(activeTab().toolSettings, { 's1/run_python': { enabled: false, network_enabled: false } });
+  await until(() => JSON.parse(mock.calls.filter((c) => c.method === 'PATCH').pop().body).tool_settings['s1/run_python'].network_enabled === false);
+});
+
+test('tool_settings appear in the pinned-chat PATCH body, and null-clear back at the implicit defaults', async () => {
+  const mock = mockChatJobFetch();
+  const { resyncPersistedChat, activeTab } = loadFixture();
+  const tab = pinned(activeTab());
+  tab.toolSettings = { 's1/t': { enabled: false, network_enabled: true } };
+  await resyncPersistedChat(tab);
+  let body = JSON.parse(mock.calls.find((c) => c.method === 'PATCH').body);
+  assert.deepEqual(body.tool_settings, { 's1/t': { enabled: false, network_enabled: true } });
+
+  tab.toolSettings = {};
+  await resyncPersistedChat(tab);
+  body = JSON.parse(mock.calls.filter((c) => c.method === 'PATCH').pop().body);
+  assert.equal(body.tool_settings, null);
+});
+
+test('tool settings are copied by fork (independently) and carried through export and import', () => {
+  const { activeTab, forkActiveTab, serializeTab, deserializeTab, importTabFromJSON, setToolSetting } = loadFixture();
+  const source = activeTab();
+  source.toolSettings = { 's1/t': { enabled: false, network_enabled: true } };
+  const fork = forkActiveTab();
+  assert.deepEqual(fork.toolSettings, { 's1/t': { enabled: false, network_enabled: true } });
+  setToolSetting(fork, 's1/t', 'enabled', true);
+  assert.deepEqual(fork.toolSettings, {}, 'the fork\'s own edit drops its own entry');
+  assert.deepEqual(source.toolSettings, { 's1/t': { enabled: false, network_enabled: true } }, 'the source tab is untouched');
+
+  const json = serializeTab({
+    title: 't', history: [], agentId: '', thinking: null, sampling: {},
+    toolSettings: { 's1/t': { enabled: false, network_enabled: true } },
+  });
+  assert.deepEqual(JSON.parse(json).tool_settings, { 's1/t': { enabled: false, network_enabled: true } });
+  assert.deepEqual(deserializeTab(json).toolSettings, { 's1/t': { enabled: false, network_enabled: true } });
+  assert.deepEqual(importTabFromJSON(json).toolSettings, { 's1/t': { enabled: false, network_enabled: true } });
+  assert.deepEqual(deserializeTab(JSON.stringify({ history: [], tool_settings: 'x' })).toolSettings, {});
+});
+
 // --- sampling panel ---------------------------------------------------------------------------
 
 test('the sampling inputs show the model defaults as placeholders and the ceiling in the hint', async () => {

@@ -31,8 +31,7 @@ func TestSeedDefaultMCPServers_CreatesTheAgentRow(t *testing.T) {
 		"vision": sqlrepo.DefaultVisionMCPCommand, "audio": sqlrepo.DefaultAudioMCPCommand,
 	}
 	for _, s := range got {
-		// Only audio is Web-gated: vision is Web-aware itself.
-		if want[s.Name] != s.Command || s.Transport != "stdio" || !s.Enabled || s.WebGated != (s.Name == "audio") || len(s.Args) != 0 {
+		if want[s.Name] != s.Command || s.Transport != "stdio" || !s.Enabled || len(s.Args) != 0 {
 			t.Errorf("unexpected row %+v", s)
 		}
 		delete(want, s.Name)

@@ -251,6 +251,26 @@ func (r *Repository) addColumnIfMissing(ctx context.Context, table string, exist
 	return nil
 }
 
+// dropColumnIfPresent removes name from table via ALTER TABLE ... DROP
+// COLUMN, unless existing (r.existingColumns) already lacks it --
+// addColumnIfMissing's mirror for a field that's retired rather than
+// added/renamed (see migrateMCPServerColumns' web_gated/network_gated
+// removal, the first column-removal migration in this package). Tolerates
+// the same two-processes-migrate-at-once race addColumnIfMissing does,
+// just the opposite direction: both see the column present, both DROP it,
+// the loser gets a column-doesn't-exist error though the column is gone
+// either way -- isColumnMissingError covers that phrasing across all
+// three dialects.
+func (r *Repository) dropColumnIfPresent(ctx context.Context, table string, existing map[string]bool, name string) error {
+	if !existing[name] {
+		return nil
+	}
+	if _, err := r.db.ExecContext(ctx, "ALTER TABLE "+table+" DROP COLUMN "+name); err != nil && !isColumnMissingError(err) {
+		return fmt.Errorf("dropping %s column: %w", name, err)
+	}
+	return nil
+}
+
 // migrateScheduledCrawlColumns adds per-crawl override columns to a
 // scheduled_crawls table predating them (CREATE TABLE IF NOT EXISTS only
 // shapes a fresh table). A pre-existing row defaults to 0/false/"" for
@@ -357,26 +377,33 @@ func (r *Repository) migrateScheduledCrawlColumns(ctx context.Context) error {
 // (domain.EmbeddingHTTPEndpoint.ChunkSizeTokens/TokenizeURL) to a table
 // predating them, defaulting to "disabled" (0 / "") to match a
 // pre-existing endpoint's previous unchunked behavior.
-// migrateMCPServerColumns adds require_approval and network_gated (see
+// migrateMCPServerColumns adds require_approval and kind (see
 // domain.MCPServer's own doc comments) to an mcp_servers table predating
-// them -- false preserves a pre-existing server's old behavior exactly (no
-// approval gate, Args unaffected by the Web toggle). Also renames the
-// pre-existing gated_by_web_search column to web_gated (no data carried
-// over -- downward compatibility doesn't matter here; every pre-existing
-// server's web_gated starts false, the column's own default, same as a
-// server created fresh).
+// them -- false/'direct' preserves a pre-existing server's old behavior
+// exactly (no approval gate, EffectiveKind's own blank-means-direct
+// default). Also DROPs web_gated/network_gated from a table that still
+// has either -- the first column-removal migration in this package
+// (every other migrate*Columns function here only ever adds): the
+// per-server Web-toggle gating they implemented is fully replaced by
+// per-chat, per-tool settings (domain.ChatToolSetting,
+// PersistedChat.ToolSettings, see migrateChatColumns' tool_settings
+// column) rather than kept as an outer ceiling. No data is carried over
+// into ToolSettings -- downward compatibility doesn't matter here, and a
+// chat with no recorded setting for a tool defaults to fully enabled
+// anyway, the same effective behavior web_gated/network_gated's own false
+// default gave every pre-existing server.
 func (r *Repository) migrateMCPServerColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "mcp_servers")
 	if err != nil {
 		return err
 	}
+	if err := r.dropColumnIfPresent(ctx, "mcp_servers", existing, "web_gated"); err != nil {
+		return err
+	}
+	if err := r.dropColumnIfPresent(ctx, "mcp_servers", existing, "network_gated"); err != nil {
+		return err
+	}
 	if err := r.addColumnIfMissing(ctx, "mcp_servers", existing, "require_approval", "require_approval BOOLEAN NOT NULL DEFAULT false"); err != nil {
-		return err
-	}
-	if err := r.addColumnIfMissing(ctx, "mcp_servers", existing, "web_gated", "web_gated BOOLEAN NOT NULL DEFAULT false"); err != nil {
-		return err
-	}
-	if err := r.addColumnIfMissing(ctx, "mcp_servers", existing, "network_gated", "network_gated BOOLEAN NOT NULL DEFAULT false"); err != nil {
 		return err
 	}
 	// kind lets an admin-configured row be a "relay" too, same as
@@ -390,19 +417,19 @@ func (r *Repository) migrateMCPServerColumns(ctx context.Context) error {
 // user_mcp_servers table predating them. kind defaults to
 // domain.MCPServerKindDirect: every row created before Kind existed was,
 // by definition, what that value now means (an owner-typed BaseURL,
-// reached directly) -- see domain.MCPServer.EffectiveKind. Also adds
-// web_gated (renamed from gated_by_web_search -- see
-// migrateMCPServerColumns' own doc comment, same no-data-carried-over
-// treatment).
+// reached directly) -- see domain.MCPServer.EffectiveKind. Also DROPs
+// web_gated from a table that still has it -- see migrateMCPServerColumns'
+// own doc comment for why (user_mcp_servers never had network_gated, a
+// stdio-only concept this self-service table never carried).
 func (r *Repository) migrateUserMCPServerColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "user_mcp_servers")
 	if err != nil {
 		return err
 	}
-	if err := r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "require_approval", "require_approval BOOLEAN NOT NULL DEFAULT false"); err != nil {
+	if err := r.dropColumnIfPresent(ctx, "user_mcp_servers", existing, "web_gated"); err != nil {
 		return err
 	}
-	if err := r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "web_gated", "web_gated BOOLEAN NOT NULL DEFAULT false"); err != nil {
+	if err := r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "require_approval", "require_approval BOOLEAN NOT NULL DEFAULT false"); err != nil {
 		return err
 	}
 	return r.addColumnIfMissing(ctx, "user_mcp_servers", existing, "kind", "kind TEXT NOT NULL DEFAULT 'direct'")
@@ -502,7 +529,14 @@ func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	// never nullable -- there's no "follow the model" concept for it, so a
 	// pre-existing row defaults true, matching the Web checkbox's own
 	// default in index.html.
-	return r.addColumnIfMissing(ctx, "chats", existing, "web_search", "web_search BOOLEAN NOT NULL DEFAULT true")
+	if err := r.addColumnIfMissing(ctx, "chats", existing, "web_search", "web_search BOOLEAN NOT NULL DEFAULT true"); err != nil {
+		return err
+	}
+	// tool_settings is domain.PersistedChat.ToolSettings, JSON-encoded the
+	// same nullable-text-column way sampling is -- NULL for a pre-existing
+	// row, same as every tool's implicit fully-enabled default for a
+	// brand-new chat (see ChatToolSetting's own doc comment).
+	return r.addColumnIfMissing(ctx, "chats", existing, "tool_settings", "tool_settings TEXT NULL")
 }
 
 // migrateChatModelColumns adds the model-dependent columns (see
@@ -751,6 +785,19 @@ func isAlreadyExistsError(err error) bool {
 		strings.Contains(msg, "duplicate key value violates unique constraint") ||
 		strings.Contains(msg, "Duplicate column name") ||
 		strings.Contains(msg, "duplicate column name") // SQLite
+}
+
+// isColumnMissingError reports whether err is the benign race
+// dropColumnIfPresent tolerates: two of search/admin/crawl both see a
+// column present and both DROP it, and the loser gets a
+// column-doesn't-exist error though it's gone either way. Covers
+// Postgres's/MySQL's/SQLite's phrasings for ALTER TABLE ... DROP COLUMN
+// against a column that's already gone.
+func isColumnMissingError(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "no such column") || // SQLite
+		strings.Contains(msg, "does not exist") || // Postgres
+		strings.Contains(msg, "check that it exists") // MySQL ("Can't DROP COLUMN ...")
 }
 
 // isForeignKeyViolationError reports whether err is a foreign key
@@ -3812,7 +3859,7 @@ func scanGPUModeSettings(row scanner) (domain.GPUModeSettings, error) {
 	return v, nil
 }
 
-const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, web_gated, require_approval, network_gated, kind"
+const mcpServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, require_approval, kind"
 
 // ListMCPServers lists every configured server, ordered by name for a
 // stable, human-friendly admin table order (mirrors the old chat_hooks
@@ -3838,8 +3885,8 @@ func (r *Repository) CreateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated, s.EffectiveKind()); err != nil {
+	insertSQL := `INSERT INTO mcp_servers (` + mcpServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, insertSQL, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.RequireApproval, s.EffectiveKind()); err != nil {
 		return fmt.Errorf("creating mcp server: %w", err)
 	}
 	return nil
@@ -3853,8 +3900,8 @@ func (r *Repository) UpdateMCPServer(ctx context.Context, s domain.MCPServer) er
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, web_gated = ?, require_approval = ?, network_gated = ?, kind = ? WHERE id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.NetworkGated, s.EffectiveKind(), s.ID)
+	updateSQL := `UPDATE mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, require_approval = ?, kind = ? WHERE id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.RequireApproval, s.EffectiveKind(), s.ID)
 	if err != nil {
 		return fmt.Errorf("updating mcp server (%s): %w", s.ID, err)
 	}
@@ -3874,7 +3921,7 @@ func (r *Repository) DeleteMCPServer(ctx context.Context, id string) error {
 func scanMCPServer(row scanner) (domain.MCPServer, error) {
 	var s domain.MCPServer
 	var args string
-	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.WebGated, &s.RequireApproval, &s.NetworkGated, &s.Kind); err != nil {
+	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.RequireApproval, &s.Kind); err != nil {
 		return domain.MCPServer{}, err
 	}
 	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
@@ -3898,14 +3945,14 @@ func (r *Repository) GetMCPServerByID(ctx context.Context, id string) (domain.MC
 	return s, nil
 }
 
-const userMCPServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, web_gated, require_approval, kind"
+const userMCPServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, require_approval, kind"
 
 // scanUserMCPServer is scanMCPServer's self-service sibling: the same
 // shared columns plus kind, the one column only user_mcp_servers has.
 func scanUserMCPServer(row scanner) (domain.MCPServer, error) {
 	var s domain.MCPServer
 	var args string
-	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.WebGated, &s.RequireApproval, &s.Kind); err != nil {
+	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.RequireApproval, &s.Kind); err != nil {
 		return domain.MCPServer{}, err
 	}
 	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
@@ -3937,8 +3984,8 @@ func (r *Repository) CreateUserMCPServer(ctx context.Context, userID string, s d
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	insertSQL := `INSERT INTO user_mcp_servers (user_id, ` + userMCPServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	if _, err := r.db.ExecContext(ctx, insertSQL, userID, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.EffectiveKind()); err != nil {
+	insertSQL := `INSERT INTO user_mcp_servers (user_id, ` + userMCPServerColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	if _, err := r.db.ExecContext(ctx, insertSQL, userID, s.ID, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.RequireApproval, s.EffectiveKind()); err != nil {
 		return fmt.Errorf("creating user mcp server: %w", err)
 	}
 	return nil
@@ -3956,8 +4003,8 @@ func (r *Repository) UpdateUserMCPServer(ctx context.Context, userID string, s d
 	if err != nil {
 		return fmt.Errorf("encoding args: %w", err)
 	}
-	updateSQL := `UPDATE user_mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, web_gated = ?, require_approval = ?, kind = ? WHERE user_id = ? AND id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.WebGated, s.RequireApproval, s.EffectiveKind(), userID, s.ID)
+	updateSQL := `UPDATE user_mcp_servers SET name = ?, transport = ?, command = ?, args = ?, base_url = ?, api_key = ?, enabled = ?, prompt = ?, require_approval = ?, kind = ? WHERE user_id = ? AND id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, s.Name, s.Transport, s.Command, string(args), s.BaseURL, s.APIKey, s.Enabled, s.Prompt, s.RequireApproval, s.EffectiveKind(), userID, s.ID)
 	if err != nil {
 		return fmt.Errorf("updating user mcp server (%s): %w", s.ID, err)
 	}

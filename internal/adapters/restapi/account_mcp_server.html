@@ -67,7 +67,7 @@
     <div class="form-row">
       <div class="label-row">
         <label for="server-prompt">Prompt (optional)</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Extra cross-tool steering beyond each tool's own name/description, e.g. "after searching, fetch the top result" -- injected as its own system message only while this server is active (see "Gated by web search" below), in addition to the site's own configured prompt, not instead of it. Leave empty if the tool descriptions already say everything the model needs.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Extra cross-tool steering beyond each tool's own name/description, e.g. "after searching, fetch the top result" -- injected as its own system message whenever this server is active, in addition to the site's own configured prompt, not instead of it. Leave empty if the tool descriptions already say everything the model needs.</span></button>
       </div>
       <textarea id="server-prompt" class="field" rows="16"></textarea>
     </div>
@@ -76,13 +76,6 @@
         <input id="server-enabled" type="checkbox">
         Enabled
       </label>
-    </div>
-    <div class="form-row form-row-check">
-      <label for="server-web-gated">
-        <input id="server-web-gated" type="checkbox">
-        Gated by web search
-      </label>
-      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">When checked, this server (and its Prompt) is only active when the chat's Web toggle is on. When unchecked, this server is active whenever Enabled is checked, regardless of the Web toggle.</span></button>
     </div>
     <div class="form-row form-row-check">
       <label for="server-require-approval">

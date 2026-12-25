@@ -46,6 +46,7 @@
   const chatSamplingPanel = document.getElementById('chat-sampling-panel');
   const chatSamplingReset = document.getElementById('chat-sampling-reset');
   const chatSamplingError = document.getElementById('chat-sampling-error');
+  const chatToolSettings = document.getElementById('chat-tool-settings');
   const chatMaxTokensHint = document.getElementById('chat-max-tokens-hint');
   const chatSamplingInputs = {
     temperature: document.getElementById('chat-temperature'),
@@ -84,9 +85,13 @@
       // sampling holds only the keys this chat overrides (temperature/top_p/top_k/max_tokens);
       // an unset key follows the model. webSearch is this tab's own Web switch -- unlike
       // thinking there's no model-dependent default, so it's always a plain boolean, defaulting
-      // true to match chat-web-search's own checked-by-default state in index.html. job is the
-      // in-flight /chat turn (see the job section).
-      thinking: null, webSearch: true, sampling: {}, job: null,
+      // true to match chat-web-search's own checked-by-default state in index.html.
+      // toolSettings holds only the "<server_id>/<tool_name>" entries this chat explicitly
+      // overrides away from the default-on state (see domain.ChatToolSetting's own doc comment);
+      // an absent key means both Enabled and Network access are on. Each entry mirrors the wire
+      // shape directly ({enabled, network_enabled}), same convention as sampling's keys matching
+      // the API field names verbatim. job is the in-flight /chat turn (see the job section).
+      thinking: null, webSearch: true, sampling: {}, toolSettings: {}, job: null,
       ...overrides,
     };
   }
@@ -991,6 +996,7 @@
     chatWebSearch.checked = tab.webSearch;
     renderThinkingControl();
     renderSamplingInputs();
+    renderToolSettingsInputs();
     if (tab.job) renderJobStatus(tab);
     updateJobControls();
   }
@@ -1080,6 +1086,7 @@
       thinking: source.thinking,
       webSearch: source.webSearch,
       sampling: { ...source.sampling },
+      toolSettings: { ...source.toolSettings },
     });
     tabs.push(tab);
     activeTabId = tab.id;
@@ -1114,6 +1121,7 @@
     return {
       title: tab.title, agent_id: tab.agentId || '', history: toPersistedHistory(tab.history),
       thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      tool_settings: hasToolSettings(tab.toolSettings) ? tab.toolSettings : null,
     };
   }
 
@@ -1228,6 +1236,7 @@
     return JSON.stringify({
       title: tab.title, history: tab.history.filter((m) => !m.empty_answer), agent_id: tab.agentId || '',
       thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      tool_settings: hasToolSettings(tab.toolSettings) ? tab.toolSettings : null,
     }, null, 2);
   }
 
@@ -1255,6 +1264,7 @@
     return {
       title: title, history: history, agentId: agentId, thinking: thinking, webSearch: webSearch,
       sampling: sanitizeSampling(parsed.sampling),
+      toolSettings: sanitizeToolSettings(parsed.tool_settings),
     };
   }
 
@@ -1278,6 +1288,7 @@
     const tab = makeTab({
       title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId,
       thinking: parsedTab.thinking, webSearch: parsedTab.webSearch, sampling: parsedTab.sampling,
+      toolSettings: parsedTab.toolSettings,
     });
     tabs.push(tab);
     activeTabId = tab.id;
@@ -1504,6 +1515,7 @@
           thinking: typeof c.thinking === 'boolean' ? c.thinking : null,
           webSearch: typeof c.web_search === 'boolean' ? c.web_search : true,
           sampling: sanitizeSampling(c.sampling),
+          toolSettings: sanitizeToolSettings(c.tool_settings),
           tokenUsage: c.token_usage || null,
         }));
       }
@@ -1642,6 +1654,56 @@
     return Object.keys(sampling || {}).length > 0;
   }
 
+  // toolSettingKey matches domain.PersistedChat.ToolSettings' own key shape --
+  // a tool name alone isn't unique across servers.
+  function toolSettingKey(serverID, toolName) {
+    return serverID + '/' + toolName;
+  }
+
+  // sanitizeToolSettings keeps only well-typed entries (an object with a boolean `enabled`;
+  // `network_enabled` defaults true if missing/mistyped) -- used for data from outside this page
+  // (an imported file, a stored chat), same role as sanitizeSampling.
+  function sanitizeToolSettings(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    for (const key of Object.keys(raw)) {
+      const v = raw[key];
+      if (v && typeof v === 'object' && typeof v.enabled === 'boolean') {
+        out[key] = { enabled: v.enabled, network_enabled: typeof v.network_enabled === 'boolean' ? v.network_enabled : true };
+      }
+    }
+    return out;
+  }
+
+  function hasToolSettings(toolSettings) {
+    return Object.keys(toolSettings || {}).length > 0;
+  }
+
+  // toolSettingValue is one tool's effective setting for tab -- an absent key means fully on
+  // (Enabled and Network access both true), per ChatToolSetting's own default-on rule.
+  function toolSettingValue(tab, key) {
+    const s = tab.toolSettings[key];
+    return { enabled: !s || s.enabled !== false, networkEnabled: !s || s.network_enabled !== false };
+  }
+
+  // setToolSetting applies one checkbox change for tool key on tab -- field is 'enabled' or
+  // 'network_enabled'. Back at the implicit default (both true), the entry is dropped entirely
+  // rather than stored as an explicit {true, true}, keeping tab.toolSettings minimal and matching
+  // what a client that never touched this tool would send.
+  function setToolSetting(tab, key, field, value) {
+    const current = toolSettingValue(tab, key);
+    const next = {
+      enabled: field === 'enabled' ? value : current.enabled,
+      network_enabled: field === 'network_enabled' ? value : current.networkEnabled,
+    };
+    if (next.enabled && next.network_enabled) {
+      delete tab.toolSettings[key];
+    } else {
+      tab.toolSettings[key] = next;
+    }
+    scheduleSettingsSync(tab);
+  }
+
   // normalizeChatOptions turns a /chat/options body into the shape this file uses; null when the
   // body is not an object at all. Anything missing/mistyped counts as "not supported / no default".
   function normalizeChatOptions(raw) {
@@ -1696,6 +1758,97 @@
       chatSamplingInputs[key].value = tab.sampling[key] === undefined ? '' : String(tab.sampling[key]);
     }
     chatSamplingError.textContent = '';
+  }
+
+  // mcpToolsCache/mcpToolsPromise cache GET /chat/mcp-tools' catalog for the whole page load --
+  // the tool catalog doesn't change mid-session, so it's fetched at most once no matter how many
+  // times renderToolSettingsInputs runs (every tab switch). mcpToolsPromise dedupes a call that
+  // lands while an earlier fetch is still in flight.
+  let mcpToolsCache = null;
+  let mcpToolsPromise = null;
+  function loadMCPTools() {
+    if (mcpToolsCache !== null) return Promise.resolve(mcpToolsCache);
+    // Guards the very first renderActiveTab() at script load (before any sign-in/fetch mock is
+    // in place in a few test fixtures) -- a real page always has fetch; this only short-circuits
+    // to "no tools yet" rather than throwing, same spirit as loadChatOptions' own try/catch.
+    if (typeof fetch !== 'function') return Promise.resolve([]);
+    if (!mcpToolsPromise) {
+      mcpToolsPromise = fetch('/chat/mcp-tools', { cache: 'no-store' })
+        .then((resp) => (resp.ok ? resp.json() : []))
+        .catch(() => [])
+        .then((tools) => {
+          mcpToolsCache = Array.isArray(tools) ? tools : [];
+          mcpToolsPromise = null;
+          return mcpToolsCache;
+        });
+    }
+    return mcpToolsPromise;
+  }
+
+  // buildToolSettingRow renders one GET /chat/mcp-tools entry as a label plus an Enabled
+  // checkbox, and (only when network_relevant) a Network access checkbox right after it --
+  // omitted entirely otherwise, not just disabled, since it's not meaningful for a non-stdio tool.
+  function buildToolSettingRow(tab, tool) {
+    const key = toolSettingKey(tool.server_id, tool.tool_name);
+    const current = toolSettingValue(tab, key);
+
+    const row = document.createElement('div');
+    row.className = 'chat-tool-setting-row';
+
+    const label = document.createElement('span');
+    label.className = 'chat-tool-setting-label';
+    label.textContent = tool.server_name + ' / ' + tool.tool_name;
+    row.appendChild(label);
+
+    const enabledLabel = document.createElement('label');
+    const enabledInput = document.createElement('input');
+    enabledInput.type = 'checkbox';
+    enabledInput.checked = current.enabled;
+    enabledInput.addEventListener('change', () => setToolSetting(tab, key, 'enabled', enabledInput.checked));
+    enabledLabel.appendChild(enabledInput);
+    enabledLabel.appendChild(document.createTextNode('Enabled'));
+    row.appendChild(enabledLabel);
+
+    if (tool.network_relevant) {
+      const networkLabel = document.createElement('label');
+      const networkInput = document.createElement('input');
+      networkInput.type = 'checkbox';
+      networkInput.checked = current.networkEnabled;
+      networkInput.addEventListener('change', () => setToolSetting(tab, key, 'network_enabled', networkInput.checked));
+      networkLabel.appendChild(networkInput);
+      networkLabel.appendChild(document.createTextNode('Network access'));
+      row.appendChild(networkLabel);
+    }
+
+    return row;
+  }
+
+  // renderToolSettingsRows rebuilds #chat-tool-settings from the (cached) tool catalog, reflecting
+  // the currently active tab's own toolSettings -- called once the catalog has loaded.
+  function renderToolSettingsRows(tools) {
+    const tab = activeTab();
+    if (!tab) return;
+    clear(chatToolSettings);
+    if (tools.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'chat-tool-settings-empty';
+      empty.textContent = 'No MCP tools are available to this chat.';
+      chatToolSettings.appendChild(empty);
+      return;
+    }
+    for (const tool of tools) chatToolSettings.appendChild(buildToolSettingRow(tab, tool));
+  }
+
+  // renderToolSettingsInputs is called at the same point renderThinkingControl/
+  // renderSamplingInputs are (tab switch/activation) -- it fetches the tool catalog at most once
+  // per page load (see loadMCPTools) and (re)renders every row against whichever tab is active
+  // once that fetch resolves, so a tab switch that lands while the first fetch is still in
+  // flight still ends up showing the right tab's own settings. Gated on signedIn, same as
+  // GET /chat/mcp-tools' own auth requirement (requireAuthAPI) -- a signed-out visitor would
+  // only get a 401, so there is nothing to render yet and no point making the call.
+  function renderToolSettingsInputs() {
+    if (!signedIn || !activeTab()) return;
+    void loadMCPTools().then((tools) => renderToolSettingsRows(tools));
   }
 
   // applyChatOptions reflects chatModelOptions in the UI and reconciles every tab with it: a
@@ -3016,6 +3169,15 @@
         accountLink.hidden = false;
         visionComfyLink.hidden = false;
         signedIn = true;
+        // renderActiveTab() already ran once before signedIn flipped true (the initial page-load
+        // render, with no session confirmed yet), so the active tab's tool-settings catalog was
+        // never fetched then -- loadPersistedChats' own pinTab(tabs[0]) branch (a brand-new
+        // account with no pinned chats yet) never calls renderActiveTab() either, since it only
+        // marks the existing default tab persisted rather than replacing it. Render explicitly
+        // here so every signed-in load gets the catalog fetched/rendered once, regardless of
+        // which loadPersistedChats branch runs (its own replace-tabs branch's renderActiveTab()
+        // call just re-renders it again afterward, a no-op thanks to loadMCPTools' cache).
+        renderToolSettingsInputs();
         void (async () => {
           await loadPersistedChats();
           await resumeChatJobs();
@@ -3066,5 +3228,7 @@
       loadChatOptions, applyChatOptions, pollChatJob, stopChatJob, resumeChatJobs, chatJobConfig,
       validateSamplingInputs, buildChatRequestBody, normalizeChatOptions, sanitizeSampling,
       samplingFieldError, wakeChatJobs, formatElapsed,
+      toolSettingKey, sanitizeToolSettings, hasToolSettings, toolSettingValue, setToolSetting,
+      loadMCPTools, renderToolSettingsInputs, renderToolSettingsRows, buildToolSettingRow,
     };
   }

@@ -561,6 +561,68 @@ func TestChatService_MCPServersConfigured_ToolCallPopulatesToolResults(t *testin
 	}
 }
 
+// TestChatService_ToolSettings_ExplicitlyDisabledToolExcluded proves a
+// tool this chat has explicitly turned off (ToolSettings["<serverID>/
+// <toolName>"].Enabled == false) never reaches the completer at all --
+// dropped from discoveredTools before the first tool-offering completion
+// call, not merely refused at call time.
+func TestChatService_ToolSettings_ExplicitlyDisabledToolExcluded(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{answer: "answer"}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools: []domain.MCPTool{
+			{ServerID: "srv1", ServerName: "web", Name: "web_search", Description: "Search the web.", InputSchema: mcpTool("web_search", "").InputSchema},
+			{ServerID: "srv1", ServerName: "web", Name: "web_fetch", Description: "Fetch a URL.", InputSchema: mcpTool("web_fetch", "").InputSchema},
+		},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	_, err := svc.Chat(context.Background(), history, ChatOptions{
+		ToolSettings: map[string]domain.ChatToolSetting{"srv1/web_fetch": {Enabled: false}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(completer.calledTools) != 1 || completer.calledTools[0].Name != "web_search" {
+		t.Fatalf("expected only the non-disabled tool offered, got %v", completer.calledTools)
+	}
+}
+
+// TestChatService_ToolSettings_UnmentionedToolDefaultsOn proves a tool
+// with no entry at all in ToolSettings (not even one for a sibling tool
+// on the same server) still reaches the completer -- the implicit
+// default-on behavior domain.ChatToolSetting's own doc comment describes.
+func TestChatService_ToolSettings_UnmentionedToolDefaultsOn(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	completer := &fakeChatCompleter{answer: "answer"}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools: []domain.MCPTool{
+			{ServerID: "srv1", ServerName: "web", Name: "web_search", Description: "Search the web.", InputSchema: mcpTool("web_search", "").InputSchema},
+		},
+	}
+	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
+	// ToolSettings is non-empty (some OTHER tool was explicitly set) but
+	// says nothing about web_search itself -- it must still default on.
+	_, err := svc.Chat(context.Background(), history, ChatOptions{
+		ToolSettings: map[string]domain.ChatToolSetting{"srv1/some_other_tool": {Enabled: false}},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(completer.calledTools) != 1 || completer.calledTools[0].Name != "web_search" {
+		t.Fatalf("expected the unmentioned tool to still default on, got %v", completer.calledTools)
+	}
+}
+
 // approvalCall records one OnApprovalNeeded invocation.
 type approvalCall struct {
 	serverName, toolName, argumentsJSON string
@@ -1307,157 +1369,6 @@ func TestChatService_MCPServersListError_Swallowed(t *testing.T) {
 	}
 }
 
-// TestChatService_GatedServer_InactiveWhenWebSearchOff proves a
-// WebGated server contributes neither its Prompt nor any tool offer
-// when the effective web-search toggle is off -- even though Enabled is
-// true -- and that Open is never even called (no wasted connection) since
-// ChatService.Chat filters gating before calling it.
-func TestChatService_GatedServer_InactiveWhenWebSearchOff(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}}
-	completer := &fakeChatCompleter{answer: "no need to search"}
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
-	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	result, err := svc.Chat(context.Background(), history, ChatOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	for _, m := range completer.calledWith {
-		if m.Role == domain.ChatRoleSystem && strings.Contains(m.Content, "You can search the web.") {
-			t.Fatalf("expected the gated server's Prompt not injected when web search is off, got %v", completer.calledWith)
-		}
-	}
-	if len(completer.calledTools) != 0 {
-		t.Fatalf("expected the gated server's tool not offered when web search is off, got %v", completer.calledTools)
-	}
-	if len(result.ToolResults) != 0 {
-		t.Fatalf("expected no tool results when web search is off, got %v", result.ToolResults)
-	}
-	if provider.openCount != 0 {
-		t.Fatalf("expected Open never called when every server is gated inactive, got %d calls", provider.openCount)
-	}
-}
-
-// TestChatService_GatedServer_ActiveWhenWebSearchOn proves the same server
-// as above IS active -- Prompt injected, its tool offered, and it runs
-// normally -- once the effective web-search toggle (endpoint default here)
-// is on.
-func TestChatService_GatedServer_ActiveWhenWebSearchOn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}}
-	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
-		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
-		plainMessage("done"),
-	}}
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
-	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	result, err := svc.Chat(context.Background(), history, ChatOptions{})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	found := false
-	for _, m := range completer.allCalls[0] {
-		if m.Role == domain.ChatRoleSystem && m.Content == "You can search the web." {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("expected the gated server's Prompt injected as its own system message when web search is on, got %v", completer.allCalls[0])
-	}
-	if len(completer.allTools[0]) != 1 || completer.allTools[0][0].Name != "web_search" {
-		t.Fatalf("expected the gated server's tool offered when web search is on, got %v", completer.allTools[0])
-	}
-	if len(result.ToolResults) != 1 || result.ToolResults[0].Output != "top result" {
-		t.Fatalf("expected the gated server's tool to run when web search is on, got %v", result.ToolResults)
-	}
-	if len(provider.session.calls) != 1 {
-		t.Fatalf("expected exactly 1 tool call, got %d", len(provider.session.calls))
-	}
-}
-
-// TestChatService_GatedServer_PerQuestionOverrideActivates proves the
-// per-question ChatOptions.WebSearch override (not just the endpoint
-// default) is what actually governs gating.
-func TestChatService_GatedServer_PerQuestionOverrideActivates(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}}
-	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
-		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
-		plainMessage("done"),
-	}}
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
-	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	on := true
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	result, err := svc.Chat(context.Background(), history, ChatOptions{WebSearch: &on})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(result.ToolResults) != 1 {
-		t.Fatalf("expected the gated server active via the per-question override, got %v", result.ToolResults)
-	}
-}
-
-// TestChatService_UngatedServer_ActiveRegardlessOfWebSearch proves a
-// WebGated=false server's Prompt is injected and its tool runs
-// regardless of the web-search toggle's value -- today's existing
-// behavior, unaffected by adding gating for other servers.
-func TestChatService_UngatedServer_ActiveRegardlessOfWebSearch(t *testing.T) {
-	for _, webSearchEnabled := range []bool{false, true} {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: webSearchEnabled}}
-		completer := &fakeChatCompleter{responses: []domain.ChatMessage{
-			toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
-			plainMessage("done"),
-		}}
-		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "You can search the web.", WebGated: false},
-		}}
-		provider := &fakeMCPToolProvider{
-			tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-			session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
-		}
-		svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-		result, err := svc.Chat(context.Background(), history, ChatOptions{})
-		if err != nil {
-			t.Fatalf("unexpected error (webSearchEnabled=%v): %v", webSearchEnabled, err)
-		}
-		found := false
-		for _, m := range completer.allCalls[0] {
-			if m.Role == domain.ChatRoleSystem && m.Content == "You can search the web." {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("expected the ungated server's Prompt injected regardless of webSearchEnabled=%v, got %v", webSearchEnabled, completer.allCalls[0])
-		}
-		if len(result.ToolResults) != 1 {
-			t.Fatalf("expected the ungated server's tool to run regardless of webSearchEnabled=%v, got %v", webSearchEnabled, result.ToolResults)
-		}
-	}
-}
-
 // TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessages
 // proves two active servers, each with a non-empty Prompt, produce two
 // separate leading system messages (not concatenated into one), in list
@@ -1915,38 +1826,16 @@ func TestChatService_UserMCPServers_ListErrorIsBestEffort(t *testing.T) {
 	}
 }
 
-// TestChatService_UserMCPServers_WebGatedHonored proves a personal
-// server's own WebGated flag is respected the same way a global
-// server's is.
-func TestChatService_UserMCPServers_WebGatedHonored(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}}
-	completer := &fakeChatCompleter{answer: "answer"}
-	userServers := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
-		"alice": {{ID: "gated", Name: "gated", Transport: "http", BaseURL: "http://example.test", Enabled: true, WebGated: true}},
-	}}
-	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, nil, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	if _, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(provider.openedServers) != 0 {
-		t.Fatalf("expected the web-search-gated personal server inactive with web search off, got %+v", provider.openedServers)
-	}
-}
-
 // TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil
 // is a regression check proving the endpoint's own SystemPrompt injection
 // never depends on MCP server state -- neither when every server is
-// inactive (gated server, web search off) nor when mcpServers/mcpTools are
-// nil.
+// inactive (disabled) nor when mcpServers/mcpTools are nil.
 func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t *testing.T) {
 	t.Run("servers all inactive", func(t *testing.T) {
 		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "You are a pirate.", WebSearchEnabled: false}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "server prompt", WebGated: true},
+			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: false, Prompt: "server prompt"},
 		}}
 		svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -2665,5 +2554,140 @@ func TestChatService_OnProgress_NilIsNeverCalled_MultiRoundTurn(t *testing.T) {
 	// ChatOptions{} leaves OnProgress nil -- must not panic.
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// failIfCalledCompleter is a ports.ChatCompleter fake that fails the test
+// the instant Complete is invoked -- used to prove ListAvailableTools
+// never runs a completion call, just bare tool discovery.
+type failIfCalledCompleter struct {
+	t *testing.T
+}
+
+func (f *failIfCalledCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+	f.t.Fatal("ListAvailableTools must never invoke the completer")
+	return domain.ChatMessage{}, nil
+}
+
+// TestChatService_ListAvailableTools_DiscoversWithoutCompleting proves
+// ListAvailableTools returns exactly the tools of an agent-scoped turn's
+// own activeServers (the same selection Chat itself uses, see
+// selectActiveServers), discovered via a bare mcpTools.Open call, and
+// that it never reaches the completer at all (see failIfCalledCompleter).
+func TestChatService_ListAvailableTools_DiscoversWithoutCompleting(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+		{ID: "srv2", Name: "other", Transport: "stdio", Command: "mcp-other", Enabled: true},
+	}}
+	agents := &fakeAgentStore{agents: []domain.Agent{
+		{ID: "scoped", Enabled: true, MCPServerIDs: []string{"srv1"}},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools: []domain.MCPTool{
+			{ServerID: "srv1", ServerName: "web", Name: "web_search", InputSchema: mcpTool("web_search", "").InputSchema},
+		},
+	}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{AgentID: "scoped"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "web_search" {
+		t.Fatalf("expected only the scoped server's tool, got %v", tools)
+	}
+	if len(provider.openedServers) != 1 || provider.openedServers[0].ID != "srv1" {
+		t.Fatalf("expected only the agent-allowed server opened, got %+v", provider.openedServers)
+	}
+}
+
+// TestChatService_ListAvailableTools_NotConfigured proves the same
+// ErrChatEndpointNotConfigured contract Chat/Preflight already use.
+func TestChatService_ListAvailableTools_NotConfigured(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: false}}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	if _, err := svc.ListAvailableTools(context.Background(), ChatOptions{}); !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+		t.Fatalf("expected ErrChatEndpointNotConfigured, got %v", err)
+	}
+}
+
+// TestChatService_ListAvailableTools_EndpointLookupErrorPropagates proves
+// a GetChatEndpoint failure is returned, not swallowed.
+func TestChatService_ListAvailableTools_EndpointLookupErrorPropagates(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{getErr: errors.New("db down")}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	if _, err := svc.ListAvailableTools(context.Background(), ChatOptions{}); err == nil {
+		t.Fatal("expected the endpoint lookup error to propagate")
+	}
+}
+
+// TestChatService_ListAvailableTools_NoActiveServers_ReturnsNilNoOpen
+// proves an agent scope that allows no server returns no tools and never
+// calls mcpTools.Open at all (nothing to discover).
+func TestChatService_ListAvailableTools_NoActiveServers_ReturnsNilNoOpen(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	agents := &fakeAgentStore{agents: []domain.Agent{{ID: "empty-scope", Enabled: true}}}
+	provider := &fakeMCPToolProvider{}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{AgentID: "empty-scope"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tools != nil {
+		t.Fatalf("expected no tools with an empty-scoped agent, got %v", tools)
+	}
+	if provider.openCount != 0 {
+		t.Fatalf("expected Open never called with no active servers, got %d calls", provider.openCount)
+	}
+}
+
+// TestChatService_ListAvailableTools_SubAgent_DropsAgentTools proves a
+// sub-agent-depth caller never sees ask_agent/ask_agents among the
+// available tools, same depth limit Chat itself enforces.
+func TestChatService_ListAvailableTools_SubAgent_DropsAgentTools(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{
+		tools: []domain.MCPTool{
+			{ServerID: "srv1", Name: "ask_agent", InputSchema: mcpTool("ask_agent", "").InputSchema},
+			{ServerID: "srv1", Name: "web_search", InputSchema: mcpTool("web_search", "").InputSchema},
+		},
+	}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{SubAgent: true})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(tools) != 1 || tools[0].Name != "web_search" {
+		t.Fatalf("expected ask_agent dropped for a sub-agent run, got %v", tools)
+	}
+}
+
+// TestChatService_ListAvailableTools_NilMCPTools_ReturnsNilNoError proves
+// an unwired mcpTools provider (nil-safe, same convention as Chat) yields
+// no tools and no error rather than a nil-pointer panic.
+func TestChatService_ListAvailableTools_NilMCPTools_ReturnsNilNoError(t *testing.T) {
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
+	}}
+	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+
+	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if tools != nil {
+		t.Fatalf("expected nil tools with mcpTools unwired, got %v", tools)
 	}
 }

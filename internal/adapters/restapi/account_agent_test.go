@@ -148,7 +148,7 @@ func webSearchPtr(v bool) *bool { return &v }
 
 // newAgentRunFixture wires a search-server Handler with a real
 // ChatService over fakes: an mcp-agent server (dropped for sub-runs), a
-// web-search-gated mcp-web server and an mcp-files server, two agents,
+// mcp-web server and an mcp-files server, two agents,
 // one enabled chat model "fast", and user u1 ("alice") with a custom
 // prompt and one pinned chat.
 func newAgentRunFixture(t *testing.T) *agentRunFixture {
@@ -169,7 +169,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 	}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "agent", Name: "agent", Transport: "stdio", Command: "/usr/bin/searchengine-mcp-agent", Enabled: true, Prompt: "agent-server-prompt"},
-		{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
+		{ID: "web", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 		{ID: "files", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true},
 	}}
 	svc := application.NewChatService(f.endpoint, f.completer, servers, f.provider, f.agents, nil,
@@ -223,9 +223,9 @@ func decodeAgentRun(t *testing.T, rec *httptest.ResponseRecorder) (answer, agent
 	return resp.Answer, resp.AgentID, resp.ToolCalls
 }
 
-// assertSubRunRouting checks that the sub-run reached exactly the gated
-// servers the parent's web-search claim allows, with a fresh files token and
-// never the parent's own agent token. Extracted out of
+// assertSubRunRouting checks that the sub-run reached exactly the agent's
+// own allowed servers minus the dropped mcp-agent one (depth limit), with a
+// fresh files token and never the parent's own agent token. Extracted out of
 // TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited to keep that test's own
 // cognitive complexity down.
 func assertSubRunRouting(t *testing.T, f *agentRunFixture) {
@@ -298,18 +298,6 @@ func TestAgentRun_HappyPath_ClaimsPinnedAndDepthLimited(t *testing.T) {
 		t.Errorf("offered tools = %v", offered)
 	}
 	assertSubRunMessages(t, f)
-}
-
-func TestAgentRun_WebSearchClaimFalse_GatedServerInactive(t *testing.T) {
-	f := newAgentRunFixture(t)
-	tok := restapi.AgentTokenForTest(f.h, "u1", "", "", webSearchPtr(false))
-	decodeAgentRun(t, postAgentRun(f.h, tok, map[string]string{"task": "t"}))
-	servers, _ := f.provider.last()
-	for _, s := range servers {
-		if s.ID == "web" {
-			t.Error("gated web server must be inactive when the parent turned web search off")
-		}
-	}
 }
 
 func TestAgentRun_AgentArg_ByIDByNameAndDefault(t *testing.T) {
@@ -572,8 +560,8 @@ func TestAgentRun_FullChain(t *testing.T) {
 	for _, s := range servers {
 		parentIDs = append(parentIDs, s.ID)
 	}
-	if strings.Join(parentIDs, ",") != "agent,files" {
-		t.Errorf("parent servers = %v (web gated off by web_search=false)", parentIDs)
+	if strings.Join(parentIDs, ",") != "agent,web,files" {
+		t.Errorf("parent servers = %v (web_search no longer gates server selection)", parentIDs)
 	}
 	if f.ensurer.count() != 1 {
 		t.Fatalf("parent must ensure the model once, got %d", f.ensurer.count())
@@ -584,7 +572,11 @@ func TestAgentRun_FullChain(t *testing.T) {
 		t.Errorf("sub-run must inherit the parent's agent, got %q", agentID)
 	}
 	servers, env = f.provider.last()
-	if _, ok := env["SE_AGENT_API_TOKEN"]; ok || len(servers) != 1 || servers[0].ID != "files" {
+	var subRunIDs []string
+	for _, s := range servers {
+		subRunIDs = append(subRunIDs, s.ID)
+	}
+	if _, ok := env["SE_AGENT_API_TOKEN"]; ok || strings.Join(subRunIDs, ",") != "web,files" {
 		t.Errorf("sub-run servers/env wrong: %+v %v", servers, env)
 	}
 	if f.ensurer.count() != 1 {

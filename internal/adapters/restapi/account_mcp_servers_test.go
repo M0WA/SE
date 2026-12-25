@@ -180,7 +180,7 @@ func TestHandleAccountMCPServers_CreateForcesHTTPTransport(t *testing.T) {
 	h, cookie := accountMCPServersAuthedHandler(t, userStore, &fakeUserMCPServerStore{}, userStore.users[0])
 	code, created := createTestUserMCPServer(t, h, cookie, map[string]interface{}{
 		"name": "My Notes", "transport": "http", "base_url": "https://example.com/mcp",
-		"enabled": true, "prompt": "Be terse.", "web_gated": true,
+		"enabled": true, "prompt": "Be terse.",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", code)
@@ -194,8 +194,8 @@ func TestHandleAccountMCPServers_CreateForcesHTTPTransport(t *testing.T) {
 	if created.BaseURL != "https://example.com/mcp" || !created.Enabled {
 		t.Errorf("unexpected round trip: %+v", created)
 	}
-	if created.Prompt != "Be terse." || !created.WebGated {
-		t.Errorf("expected prompt/web_gated round tripped, got %+v", created)
+	if created.Prompt != "Be terse." {
+		t.Errorf("expected prompt round tripped, got %+v", created)
 	}
 }
 
@@ -584,7 +584,7 @@ func TestHandleAccountUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 
 	rec := patchTestUserMCPServer(t, h, cookie, created.ID, map[string]interface{}{
 		"name": "renamed", "transport": "http", "base_url": "https://renamed.example.com/mcp", "enabled": false,
-		"prompt": "renamed prompt", "web_gated": true,
+		"prompt": "renamed prompt",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())

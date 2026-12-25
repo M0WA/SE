@@ -31,7 +31,6 @@ function baseServer(overrides) {
     has_api_key: false,
     enabled: true,
     prompt: '',
-    web_gated: false,
   }, overrides);
 }
 
@@ -56,7 +55,7 @@ test.afterEach(async () => {
 test('load() applies the fetched server to the form and reveals it', async () => {
   loadFixture('mcp_web', async (url) => {
     assert.equal(url, '/admin/api/mcp-servers/mcp_web');
-    return { ok: true, json: async () => baseServer({ prompt: 'Prefer the top 3 results.', web_gated: true }) };
+    return { ok: true, json: async () => baseServer({ prompt: 'Prefer the top 3 results.' }) };
   });
   await flush();
   assert.equal(document.getElementById('server-title').textContent, 'web');
@@ -66,7 +65,6 @@ test('load() applies the fetched server to the form and reveals it', async () =>
   assert.equal(document.getElementById('server-command').value, '/usr/bin/searchengine-mcp-web');
   assert.equal(document.getElementById('server-args').value, '--flag');
   assert.equal(document.getElementById('server-prompt').value, 'Prefer the top 3 results.');
-  assert.equal(document.getElementById('server-web-gated').checked, true);
   const meta = document.getElementById('server-meta').textContent;
   assert.equal(meta.includes('mcp_web'), true);
 });
@@ -372,7 +370,7 @@ test('"new" mode shows the kind select, defaulting to direct, and hides it once 
   assert.equal(document.getElementById('server-kind-row').hidden, true);
 });
 
-test('switching kind to relay hides Transport/Command/Arguments/network-gating, shows Generate, auto-fills a key, and disables Remove key', async () => {
+test('switching kind to relay hides Transport/Command/Arguments, shows Generate, auto-fills a key, and disables Remove key', async () => {
   loadFixture('new');
   await flush();
   const kindEl = document.getElementById('server-kind');
@@ -381,7 +379,6 @@ test('switching kind to relay hides Transport/Command/Arguments/network-gating, 
   assert.equal(document.getElementById('server-transport-row').hidden, true);
   assert.equal(document.getElementById('server-command-row').hidden, true);
   assert.equal(document.getElementById('server-args-row').hidden, true);
-  assert.equal(document.getElementById('server-network-gated-row').hidden, true);
   assert.equal(document.getElementById('server-base-url-row').hidden, true);
   assert.equal(document.getElementById('server-generate-api-key-btn').hidden, false);
   assert.notEqual(document.getElementById('server-api-key').value, '');
@@ -452,7 +449,7 @@ test('an existing relay server shows a read-only Base URL and a permanently disa
   assert.equal(document.getElementById('server-generate-api-key-btn').hidden, false);
 });
 
-test('requestBody sends kind and omits base_url/command/args/network_gated for a new relay server', async () => {
+test('requestBody sends kind and omits base_url/command/args for a new relay server', async () => {
   const { requestBody } = loadFixture('new');
   await flush();
   document.getElementById('server-name').value = 'workstation';
@@ -465,7 +462,6 @@ test('requestBody sends kind and omits base_url/command/args/network_gated for a
   assert.equal(body.base_url, '');
   assert.deepEqual(body.command, '');
   assert.deepEqual(body.args, []);
-  assert.equal(body.network_gated, false);
   assert.notEqual(body.api_key, '');
 });
 

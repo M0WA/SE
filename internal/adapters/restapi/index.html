@@ -78,12 +78,6 @@
         <input id="chat-web-search" type="checkbox" checked> Web
       </label>
       <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Lets the model use web search and page fetch tools to answer this question.</span></button>
-      <span id="chat-thinking-group" class="chat-option-group" hidden>
-        <label class="chat-rag-toggle" id="chat-thinking-label" for="chat-thinking">
-          <input id="chat-thinking" type="checkbox"> Thinking
-        </label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Lets the model reason step by step before it answers. Answers are better on hard questions but take longer. Saved with this chat.</span></button>
-      </span>
       <select id="chat-agent-select" class="field chat-agent-select" aria-label="Agent"><option value="">Default agent</option></select>
       <button type="button" id="chat-token-usage" class="hint chat-token-usage" aria-label="Token usage">
         <span id="chat-token-usage-mini" class="chat-token-usage-mini"></span>
@@ -156,24 +150,37 @@
       <button id="chat-stop" type="button" title="Stop" aria-label="Stop" hidden><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg></button>
     </form>
     <details id="chat-sampling-panel" class="chat-sampling" hidden>
-      <summary>Sampling</summary>
-      <div class="chat-sampling-grid">
-        <label for="chat-temperature">Temperature</label>
-        <input id="chat-temperature" class="field" type="number" inputmode="decimal" step="any" placeholder="model default" aria-describedby="chat-temperature-hint">
-        <span id="chat-temperature-hint" class="chat-sampling-hint">0 to 2. Lower is more focused, higher is more varied.</span>
-        <label for="chat-top-p">Top P</label>
-        <input id="chat-top-p" class="field" type="number" inputmode="decimal" step="any" placeholder="model default" aria-describedby="chat-top-p-hint">
-        <span id="chat-top-p-hint" class="chat-sampling-hint">Above 0, up to 1. Only the most likely words that add up to this share are considered.</span>
-        <label for="chat-top-k">Top K</label>
-        <input id="chat-top-k" class="field" type="number" inputmode="numeric" step="1" placeholder="model default" aria-describedby="chat-top-k-hint">
-        <span id="chat-top-k-hint" class="chat-sampling-hint">0 or more (whole number). Only this many likely words are considered; 0 means no limit.</span>
-        <label for="chat-max-tokens">Max tokens</label>
-        <input id="chat-max-tokens" class="field" type="number" inputmode="numeric" step="1" placeholder="model default" aria-describedby="chat-max-tokens-hint">
-        <span id="chat-max-tokens-hint" class="chat-sampling-hint">1 or more (whole number). Longest answer the model may write.</span>
+      <summary>Chat settings</summary>
+      <div id="chat-thinking-group" class="chat-option-group chat-settings-section" hidden>
+        <label class="chat-rag-toggle" id="chat-thinking-label" for="chat-thinking">
+          <input id="chat-thinking" type="checkbox"> Thinking
+        </label>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Lets the model reason step by step before it answers. Answers are better on hard questions but take longer. Saved with this chat.</span></button>
       </div>
-      <div class="chat-sampling-actions">
-        <button type="button" id="chat-sampling-reset" class="chat-sampling-reset">Reset to model defaults</button>
-        <output id="chat-sampling-error" class="error-text" aria-live="polite"></output>
+      <div class="chat-settings-section">
+        <h4 class="chat-settings-heading">Sampling</h4>
+        <div class="chat-sampling-grid">
+          <label for="chat-temperature">Temperature</label>
+          <input id="chat-temperature" class="field" type="number" inputmode="decimal" step="any" placeholder="model default" aria-describedby="chat-temperature-hint">
+          <span id="chat-temperature-hint" class="chat-sampling-hint">0 to 2. Lower is more focused, higher is more varied.</span>
+          <label for="chat-top-p">Top P</label>
+          <input id="chat-top-p" class="field" type="number" inputmode="decimal" step="any" placeholder="model default" aria-describedby="chat-top-p-hint">
+          <span id="chat-top-p-hint" class="chat-sampling-hint">Above 0, up to 1. Only the most likely words that add up to this share are considered.</span>
+          <label for="chat-top-k">Top K</label>
+          <input id="chat-top-k" class="field" type="number" inputmode="numeric" step="1" placeholder="model default" aria-describedby="chat-top-k-hint">
+          <span id="chat-top-k-hint" class="chat-sampling-hint">0 or more (whole number). Only this many likely words are considered; 0 means no limit.</span>
+          <label for="chat-max-tokens">Max tokens</label>
+          <input id="chat-max-tokens" class="field" type="number" inputmode="numeric" step="1" placeholder="model default" aria-describedby="chat-max-tokens-hint">
+          <span id="chat-max-tokens-hint" class="chat-sampling-hint">1 or more (whole number). Longest answer the model may write.</span>
+        </div>
+        <div class="chat-sampling-actions">
+          <button type="button" id="chat-sampling-reset" class="chat-sampling-reset">Reset to model defaults</button>
+          <output id="chat-sampling-error" class="error-text" aria-live="polite"></output>
+        </div>
+      </div>
+      <div class="chat-settings-section">
+        <h4 class="chat-settings-heading">Tools</h4>
+        <div id="chat-tool-settings" class="chat-tool-settings"></div>
       </div>
     </details>
     <div id="chat-files" class="chat-files" hidden></div>

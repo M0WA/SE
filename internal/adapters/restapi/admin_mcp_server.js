@@ -23,9 +23,6 @@
   const clearAPIKeyEl = document.getElementById('server-clear-api-key');
   const promptEl = document.getElementById('server-prompt');
   const enabledEl = document.getElementById('server-enabled');
-  const gatedEl = document.getElementById('server-web-gated');
-  const networkGatedRowEl = document.getElementById('server-network-gated-row');
-  const networkGatedEl = document.getElementById('server-network-gated');
   const requireApprovalEl = document.getElementById('server-require-approval');
   const saveBtn = document.getElementById('server-save-btn');
   const deleteBtn = document.getElementById('server-delete-btn');
@@ -53,15 +50,14 @@
   // updateTransportVisibility shows only the fields relevant to the selected Kind/Transport --
   // matching mcpclient.connect's own switch for "direct" (Command/Arguments for stdio, Base URL/
   // API key for http), and the relay-specific fields (Generate button, hidden/locked Base URL,
-  // no Transport/Command/Arguments/network-gating at all -- a relay row is always plain http,
-  // see validateMCPServerRequest) for "relay".
+  // no Transport/Command/Arguments at all -- a relay row is always plain http, see
+  // validateMCPServerRequest) for "relay".
   function updateTransportVisibility() {
     const isRelay = serverKind === 'relay';
     const isStdio = transportEl.value === 'stdio' && !isRelay;
     transportRowEl.hidden = isRelay;
     commandRowEl.hidden = !isStdio;
     argsRowEl.hidden = !isStdio;
-    networkGatedRowEl.hidden = !isStdio;
     baseURLRowEl.hidden = isRelay ? isNew : isStdio;
     baseURLEl.readOnly = isRelay && !isNew;
     apiKeyRowEl.hidden = isStdio;
@@ -126,8 +122,6 @@
     clearAPIKeyEl.disabled = !s.has_api_key;
     promptEl.value = s.prompt || '';
     enabledEl.checked = s.enabled;
-    gatedEl.checked = s.web_gated;
-    networkGatedEl.checked = !!s.network_gated;
     requireApprovalEl.checked = !!s.require_approval;
 
     updateTransportVisibility();
@@ -149,8 +143,6 @@
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,
       enabled: enabledEl.checked,
-      web_gated: gatedEl.checked,
-      network_gated: serverKind === 'relay' ? false : networkGatedEl.checked,
       require_approval: requireApprovalEl.checked,
     };
   }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -292,6 +293,60 @@ func TestChats_ThinkingAndSamplingRoundTripAndClear(t *testing.T) {
 	}
 	if one, _ = repo.GetChat(ctx, "alice", c.ID); one.Thinking != nil || !one.Sampling.IsZero() {
 		t.Errorf("cleared: %+v", one)
+	}
+}
+
+// TestChats_ToolSettingsRoundTripAndClear mirrors
+// TestChats_ThinkingAndSamplingRoundTripAndClear for
+// domain.PersistedChat.ToolSettings: a nil map must round trip as nil (not
+// an empty, non-nil map), a populated one must survive Create/Update/Get
+// with both Enabled and NetworkEnabled preserved per key, and an update
+// with nothing set must clear it back to nil, same as thinking/sampling.
+func TestChats_ToolSettingsRoundTripAndClear(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	createTestUser(t, repo, "alice")
+
+	settings := map[string]domain.ChatToolSetting{
+		"srv1/run_shell":  {Enabled: false, NetworkEnabled: false},
+		"srv1/run_python": {Enabled: true, NetworkEnabled: false},
+	}
+	c, err := repo.CreateChat(ctx, domain.PersistedChat{
+		OwnerUserID: "alice", Title: "tooled", ToolSettings: settings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.GetChat(ctx, "alice", c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.ToolSettings, settings) {
+		t.Errorf("expected ToolSettings to round trip, got %+v want %+v", got.ToolSettings, settings)
+	}
+	if p, err := repo.GetChat(ctx, "alice", plain.ID); err != nil || p.ToolSettings != nil {
+		t.Errorf("expected unset ToolSettings to stay nil, got %+v err %v", p.ToolSettings, err)
+	}
+
+	// UpdateChat is a full replace including tool_settings.
+	replacement := map[string]domain.ChatToolSetting{"srv2/fetch": {Enabled: true, NetworkEnabled: true}}
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "tooled", ToolSettings: replacement}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = repo.GetChat(ctx, "alice", c.ID); err != nil || !reflect.DeepEqual(got.ToolSettings, replacement) {
+		t.Errorf("update: %+v %v", got, err)
+	}
+	// ... and an update with nothing set clears it back to nil.
+	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: c.ID, OwnerUserID: "alice", Title: "tooled"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = repo.GetChat(ctx, "alice", c.ID); err != nil || got.ToolSettings != nil {
+		t.Errorf("cleared: %+v %v", got, err)
 	}
 }
 
