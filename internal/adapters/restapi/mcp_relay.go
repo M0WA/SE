@@ -194,19 +194,32 @@ type writeFileArgs struct {
 // call routes to the right broker queue -- called once per MCP session by
 // h.mcpRelay's getServer (see New), cheap enough to build per call since
 // there is no per-serverID state to retain (Stateless mode).
-func (h *Handler) buildRelayMCPServer(serverID string) *mcp.Server {
+//
+// Each tool's description names the connected host -- srv.Name, the label
+// an admin/user gives a relay row when registering it (by convention the
+// machine's own hostname, see docs/manual/local-mcp-agent.md) -- so a chat
+// turn with more than one relay row active can tell them apart (e.g. "on
+// alice-laptop") instead of every row reading identically. A lookup
+// failure (row deleted between relayAuthedServer's check and here, or
+// findRelayServer's stores both nil) falls back to "the connected host
+// agent's own machine" -- the tool still works, just without a name.
+func (h *Handler) buildRelayMCPServer(ctx context.Context, serverID string) *mcp.Server {
+	host := "the connected host agent's own machine"
+	if srv, found := h.findRelayServer(ctx, serverID); found && srv.Name != "" {
+		host = "the connected host agent's own machine (" + srv.Name + ")"
+	}
 	server := mcp.NewServer(&mcp.Implementation{Name: "searchengine-mcp-relay", Version: "1"}, nil)
-	mcp.AddTool(server, &mcp.Tool{Name: "run_shell", Description: "Run a shell command on the connected host agent's own machine and return its output."},
+	mcp.AddTool(server, &mcp.Tool{Name: "run_shell", Description: "Run a shell command on " + host + " and return its output."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args runShellArgs) (*mcp.CallToolResult, any, error) {
 			res, err := h.runRelayTool(ctx, serverID, "run_shell", args)
 			return res, nil, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "read_file", Description: "Read a file's content from the connected host agent's own machine."},
+	mcp.AddTool(server, &mcp.Tool{Name: "read_file", Description: "Read a file's content from " + host + "."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args readFileArgs) (*mcp.CallToolResult, any, error) {
 			res, err := h.runRelayTool(ctx, serverID, "read_file", args)
 			return res, nil, err
 		})
-	mcp.AddTool(server, &mcp.Tool{Name: "write_file", Description: "Write (creating or overwriting) a file on the connected host agent's own machine."},
+	mcp.AddTool(server, &mcp.Tool{Name: "write_file", Description: "Write (creating or overwriting) a file on " + host + "."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, args writeFileArgs) (*mcp.CallToolResult, any, error) {
 			res, err := h.runRelayTool(ctx, serverID, "write_file", args)
 			return res, nil, err

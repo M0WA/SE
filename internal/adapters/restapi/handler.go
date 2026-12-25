@@ -610,7 +610,7 @@ func New(cfg Config) *Handler {
 	// (see its own doc comment) -- the caller here is a host-agent process
 	// (cmd/local-mcp-agent), never a browser.
 	h.mcpRelay = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
-		return h.buildRelayMCPServer(r.PathValue("id"))
+		return h.buildRelayMCPServer(r.Context(), r.PathValue("id"))
 	}, &mcp.StreamableHTTPOptions{Stateless: true, DisableLocalhostProtection: true})
 	return h
 }
