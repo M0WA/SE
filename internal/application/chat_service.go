@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -185,6 +186,19 @@ type ChatOptions struct {
 	// it records a pending approval on the chat job and blocks on a
 	// bounded timeout for POST /chat/jobs/{id}/approve to resolve it.
 	OnApprovalNeeded func(ctx context.Context, serverName, toolName, argumentsJSON string) (approved bool, err error)
+	// ToolSettings is the calling PersistedChat's own per-tool enable/
+	// network-access choices (domain.PersistedChat.ToolSettings), keyed
+	// "<serverID>/<toolName>" -- an absent key means that tool defaults to
+	// fully enabled (see domain.ChatToolSetting's own doc comment). Chat
+	// drops any discovered tool explicitly disabled here (see
+	// filterToolSettings) and forwards each active "stdio" server's own
+	// entries to it via SE_CHAT_TOOL_SETTINGS_JSON (see
+	// addChatToolSettingsEnv). Empty for a non-persisted/unpinned chat or
+	// any caller (cmd/e2e-check, tests, sub-agent runs) that never loaded
+	// one -- every tool then stays at its default-on behavior, unchanged
+	// from before this field existed. restapi populates it from the chat
+	// it already loaded; ChatService never loads a PersistedChat itself.
+	ToolSettings map[string]domain.ChatToolSetting
 }
 
 // ChatResult is one completed chat turn's answer.
@@ -288,13 +302,11 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 	}
 
-	useWebSearch := endpoint.WebSearchEnabled
-	if opts.WebSearch != nil {
-		useWebSearch = *opts.WebSearch
-	}
+	useWebSearch := effectiveWebSearch(endpoint, opts)
 
-	// Best-effort, like ListMCPServers below: a lookup error or unknown/
-	// disabled id just means no agent this turn, never a failed one.
+	// Best-effort, like selectActiveServers below: a lookup error or
+	// unknown/disabled id just means no agent this turn, never a failed
+	// one.
 	agentID := endpoint.DefaultAgentID
 	if opts.AgentID != "" {
 		agentID = opts.AgentID
@@ -307,51 +319,10 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// agent.AllowsServer narrow the servers below.
 	agentActive := agent.ID != ""
 
-	// List ALL servers before the first completion call -- tools and
-	// prompts must reach the model before it can invoke anything. A
-	// ListMCPServers error is best-effort: leaves activeServers empty.
-	var activeServers []domain.MCPServer
-	if s.mcpServers != nil {
-		if all, err := s.mcpServers.ListMCPServers(ctx); err == nil {
-			for _, srv := range all {
-				if srv.Enabled && (!srv.WebGated || useWebSearch) && (!agentActive || agent.AllowsServer(srv.ID)) {
-					if srv.NetworkGated && useWebSearch && srv.Transport == "stdio" {
-						// Copy, not append-in-place: srv.Args may share a backing
-						// array with other turns' reads of the same admin row.
-						args := make([]string, len(srv.Args), len(srv.Args)+2)
-						copy(args, srv.Args)
-						srv.Args = append(args, "-network", "-host-dns")
-					}
-					activeServers = append(activeServers, srv)
-				}
-			}
-		}
-	}
-
-	// Self-service servers (ChatOptions.UserID) are appended AFTER the
-	// global catalog, unconditionally, never filtered by agent.AllowsServer
-	// (personal servers aren't subject to an Agent's scope). Global-first
-	// means a name collision favors the admin-configured server. Transport
-	// is force-checked to "http" here, not just trusted from storage --
-	// "stdio" grants real command execution and must never reach a
-	// regular user's own config. srv.SelfService = true is a second,
-	// independent layer of that same defense, enforced by mcpclient
-	// itself. Best-effort, same as ListMCPServers above.
-	if opts.UserID != "" && s.userMCPServers != nil {
-		if own, err := s.userMCPServers.ListUserMCPServers(ctx, opts.UserID); err == nil {
-			for _, srv := range own {
-				if srv.Enabled && srv.Transport == "http" && (!srv.WebGated || useWebSearch) {
-					srv.SelfService = true
-					activeServers = append(activeServers, srv)
-				}
-			}
-		}
-	}
-
-	// Depth limit (defense in depth): a sub-run never sees cmd/mcp-agent.
-	if opts.SubAgent {
-		activeServers = withoutAgentServers(activeServers)
-	}
+	// activeServers must be known before the first completion call --
+	// tools and prompts must reach the model before it can invoke
+	// anything. See selectActiveServers, shared with ListAvailableTools.
+	activeServers := s.selectActiveServers(ctx, agent, agentActive, opts)
 
 	// One MCP session spans the whole turn (discovery through every
 	// follow-up round) rather than reconnecting per call. Nil-safe: no
@@ -359,9 +330,14 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	var session ports.MCPSession
 	var discoveredTools []domain.MCPTool
 	if s.mcpTools != nil && len(activeServers) > 0 {
-		env := s.buildMCPEnv(ctx, endpoint, opts, useWebSearch)
+		env := s.buildMCPEnv(ctx, endpoint, opts, useWebSearch, activeServers)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
+		// Drop any tool this chat explicitly disabled (an absent key
+		// defaults to enabled -- see ChatOptions.ToolSettings) before the
+		// sub-agent-depth filter below, so a sub-run never sees a tool its
+		// own ToolSettings already turned off.
+		discoveredTools = filterToolSettings(discoveredTools, opts.ToolSettings)
 		if opts.SubAgent {
 			discoveredTools = withoutAgentTools(discoveredTools)
 		}
@@ -554,13 +530,14 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 
 // buildMCPEnv assembles the environment handed to every stdio MCP server
 // spawned for this turn (WEB_SEARCH_BASE_URL/WEB_FETCH_USER_AGENT/
-// SE_FILES_API_TOKEN/SE_AGENT_API_TOKEN/SE_WEB_ENABLED, plus vision/audio's
-// own vars via addVisionEnv/addAudioEnv). Extracted out of Chat, which was
-// growing too many inline concerns (see this repo's own Cognitive
-// complexity guidance), as a self-contained chunk: it only reads from
-// endpoint/opts/useWebSearch and writes a fresh map, nothing else in Chat's
-// state.
-func (s *ChatService) buildMCPEnv(ctx context.Context, endpoint domain.ChatEndpoint, opts ChatOptions, useWebSearch bool) map[string]string {
+// SE_FILES_API_TOKEN/SE_AGENT_API_TOKEN/SE_WEB_ENABLED/
+// SE_CHAT_TOOL_SETTINGS_JSON, plus vision/audio's own vars via
+// addVisionEnv/addAudioEnv). Extracted out of Chat, which was growing too
+// many inline concerns (see this repo's own Cognitive complexity
+// guidance), as a self-contained chunk: it only reads from
+// endpoint/opts/useWebSearch/activeServers and writes a fresh map, nothing
+// else in Chat's state.
+func (s *ChatService) buildMCPEnv(ctx context.Context, endpoint domain.ChatEndpoint, opts ChatOptions, useWebSearch bool, activeServers []domain.MCPServer) map[string]string {
 	env := map[string]string{"WEB_SEARCH_BASE_URL": endpoint.WebSearchBaseURL}
 	if endpoint.WebSearchResultCount > 0 {
 		env["WEB_SEARCH_RESULT_COUNT"] = strconv.Itoa(endpoint.WebSearchResultCount)
@@ -581,9 +558,204 @@ func (s *ChatService) buildMCPEnv(ctx context.Context, endpoint domain.ChatEndpo
 	if useWebSearch {
 		env["SE_WEB_ENABLED"] = "1"
 	}
+	addChatToolSettingsEnv(env, activeServers, opts.ToolSettings)
 	s.addVisionEnv(ctx, env)
 	s.addAudioEnv(ctx, env)
 	return env
+}
+
+// chatToolSettingEnvValue is one tool's entry in SE_CHAT_TOOL_SETTINGS_JSON
+// -- its own JSON shape (snake_case, sandbox-process-facing), deliberately
+// not domain.ChatToolSetting's own Go field names reused via json.Marshal,
+// since that struct has no json tags of its own (its only other encoding,
+// sqlrepo's chats.tool_settings column, is backend-internal and never
+// read by a spawned process).
+type chatToolSettingEnvValue struct {
+	Enabled        bool `json:"enabled"`
+	NetworkEnabled bool `json:"network_enabled"`
+}
+
+// addChatToolSettingsEnv adds SE_CHAT_TOOL_SETTINGS_JSON to env, in place,
+// for the one real case this matters today: a "stdio" server whose single
+// process exposes more than one tool and needs to tell them apart for
+// network access (cmd/mcp-sandbox's run_python/run_go -- see
+// domain.ChatToolSetting.NetworkEnabled's own doc comment). The JSON
+// object's keys are bare tool names (stripped of the "<serverID>/" prefix
+// settings is keyed by -- a spawned stdio process only knows its own tool
+// names, never its admin-configured serverID).
+//
+// ports.MCPToolProvider.Open shares this ONE env map across every active
+// "stdio" server (see mcpclient.connect's loop), so this can only
+// disambiguate correctly when at most one active "stdio" server has its
+// own entries here -- true of every configuration this repo actually
+// supports today (mcp-sandbox is the only stdio server with per-tool
+// network narrowing); a later entry here would silently overwrite an
+// earlier one if that ever stopped being true, which would need a
+// per-server env (a bigger change to ports.MCPToolProvider.Open) to fix
+// properly.
+func addChatToolSettingsEnv(env map[string]string, activeServers []domain.MCPServer, settings map[string]domain.ChatToolSetting) {
+	for _, srv := range activeServers {
+		if srv.Transport != "stdio" {
+			continue
+		}
+		prefix := srv.ID + "/"
+		perTool := make(map[string]chatToolSettingEnvValue)
+		for key, setting := range settings {
+			if name, ok := strings.CutPrefix(key, prefix); ok {
+				perTool[name] = chatToolSettingEnvValue{Enabled: setting.Enabled, NetworkEnabled: setting.NetworkEnabled}
+			}
+		}
+		if len(perTool) == 0 {
+			// Every tool on this server defaults ON -- nothing to narrow,
+			// so the var is left unset entirely rather than sent as "{}".
+			continue
+		}
+		if b, err := json.Marshal(perTool); err == nil {
+			env["SE_CHAT_TOOL_SETTINGS_JSON"] = string(b)
+		}
+	}
+}
+
+// filterToolSettings drops any discovered tool this chat has explicitly
+// disabled -- opts.ToolSettings["<ServerID>/<Name>"].Enabled == false --
+// leaving every other tool untouched, including one with no entry at all
+// (the implicit default-on case, see domain.ChatToolSetting's own doc
+// comment). A nil/empty settings map (every existing caller before this
+// field existed, and any turn for an unpinned/non-persisted chat) is a
+// no-op returning tools unchanged.
+func filterToolSettings(tools []domain.MCPTool, settings map[string]domain.ChatToolSetting) []domain.MCPTool {
+	if len(settings) == 0 {
+		return tools
+	}
+	out := make([]domain.MCPTool, 0, len(tools))
+	for _, t := range tools {
+		if setting, ok := settings[t.ServerID+"/"+t.Name]; ok && !setting.Enabled {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+// effectiveWebSearch resolves this turn's Web toggle: opts.WebSearch when
+// set, else the endpoint's own admin-configured default. Shared by Chat
+// and ListAvailableTools.
+func effectiveWebSearch(endpoint domain.ChatEndpoint, opts ChatOptions) bool {
+	if opts.WebSearch != nil {
+		return *opts.WebSearch
+	}
+	return endpoint.WebSearchEnabled
+}
+
+// selectActiveServers builds this turn's active server list: every
+// enabled, in-scope admin-configured server (narrowed by
+// agent.AllowsServer when agentActive), plus the caller's own self-service
+// "http" servers (opts.UserID), with a sub-run's agent servers dropped
+// last. Both ListMCPServers/ListUserMCPServers lookups are best-effort --
+// an error just leaves that half of the list empty, never fails the
+// caller. Extracted out of Chat so ListAvailableTools (GET
+// /chat/mcp-tools' backing method -- no completion call, just discovery)
+// shares the exact same agent-scope/enabled filtering logic rather than
+// duplicating it.
+func (s *ChatService) selectActiveServers(ctx context.Context, agent domain.Agent, agentActive bool, opts ChatOptions) []domain.MCPServer {
+	activeServers := s.globalActiveServers(ctx, agent, agentActive)
+	activeServers = append(activeServers, s.selfServiceActiveServers(ctx, opts.UserID)...)
+
+	// Depth limit (defense in depth): a sub-run never sees cmd/mcp-agent.
+	if opts.SubAgent {
+		activeServers = withoutAgentServers(activeServers)
+	}
+	return activeServers
+}
+
+// globalActiveServers lists every admin-configured MCP server enabled and
+// in scope for agent (or every enabled one if agentActive is false) --
+// split out of selectActiveServers to keep that function's own cognitive
+// complexity down. Best-effort: a ListMCPServers error just means no
+// global server this turn, never a failed one.
+func (s *ChatService) globalActiveServers(ctx context.Context, agent domain.Agent, agentActive bool) []domain.MCPServer {
+	if s.mcpServers == nil {
+		return nil
+	}
+	all, err := s.mcpServers.ListMCPServers(ctx)
+	if err != nil {
+		return nil
+	}
+	var active []domain.MCPServer
+	for _, srv := range all {
+		if srv.Enabled && (!agentActive || agent.AllowsServer(srv.ID)) {
+			active = append(active, srv)
+		}
+	}
+	return active
+}
+
+// selfServiceActiveServers lists userID's own enabled "http"-transport MCP
+// servers -- appended AFTER the global catalog, unconditionally, never
+// filtered by agent.AllowsServer (personal servers aren't subject to an
+// Agent's scope); global-first means a name collision favors the
+// admin-configured server. Transport is force-checked to "http" here, not
+// just trusted from storage -- "stdio" grants real command execution and
+// must never reach a regular user's own config. srv.SelfService = true is
+// a second, independent layer of that same defense, enforced by mcpclient
+// itself. Best-effort, same as globalActiveServers. Split out of
+// selectActiveServers for the same reason as globalActiveServers.
+func (s *ChatService) selfServiceActiveServers(ctx context.Context, userID string) []domain.MCPServer {
+	if userID == "" || s.userMCPServers == nil {
+		return nil
+	}
+	own, err := s.userMCPServers.ListUserMCPServers(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	var active []domain.MCPServer
+	for _, srv := range own {
+		if srv.Enabled && srv.Transport == "http" {
+			srv.SelfService = true
+			active = append(active, srv)
+		}
+	}
+	return active
+}
+
+// ListAvailableTools discovers every MCP tool available to a turn with
+// opts' agent scope, user and sub-agent depth -- the exact same
+// activeServers selection Chat itself uses (see selectActiveServers) --
+// but does ONLY that plus a bare discovery call: no completion, no
+// history, no system prompt assembly, no ToolSettings filtering (the
+// caller -- GET /chat/mcp-tools -- needs every tool, including one this
+// chat has already turned off, so it can render that toggle's current
+// state). Backs the new per-chat tool-settings panel's own data source.
+func (s *ChatService) ListAvailableTools(ctx context.Context, opts ChatOptions) ([]domain.MCPTool, error) {
+	endpoint, err := s.endpoints.GetChatEndpoint(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !endpoint.Enabled {
+		return nil, ports.ErrChatEndpointNotConfigured
+	}
+	if s.mcpTools == nil {
+		return nil, nil
+	}
+
+	agentID := endpoint.DefaultAgentID
+	if opts.AgentID != "" {
+		agentID = opts.AgentID
+	}
+	agent := s.resolveAgent(ctx, agentID)
+	agentActive := agent.ID != ""
+	activeServers := s.selectActiveServers(ctx, agent, agentActive, opts)
+	if len(activeServers) == 0 {
+		return nil, nil
+	}
+
+	env := s.buildMCPEnv(ctx, endpoint, opts, effectiveWebSearch(endpoint, opts), activeServers)
+	session, tools := s.mcpTools.Open(ctx, activeServers, env)
+	session.Close()
+	if opts.SubAgent {
+		tools = withoutAgentTools(tools)
+	}
+	return tools, nil
 }
 
 // buildLeadingMessages assembles the turn's leading system messages, in

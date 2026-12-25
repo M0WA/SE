@@ -1557,6 +1557,52 @@ button:focus-visible {
 }
 .chat-sampling-actions .error-text { font-size: 0.82rem; min-height: 0; }
 
+/* .chat-settings-section groups one subsection (Thinking/Sampling/Tools)
+   inside #chat-sampling-panel, now a broader "Chat settings" folding box --
+   .chat-option-group (Thinking) also gets this class so every subsection
+   shares the same top spacing; the heading itself is deliberately small/
+   muted, matching .chat-sampling's own understated tone. */
+.chat-settings-section {
+  margin-top: 0.75rem;
+}
+.chat-settings-heading {
+  margin: 0 0 0.3rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+/* .chat-tool-settings lists one row per MCP tool GET /chat/mcp-tools
+   reports -- a label plus an Enabled checkbox, and (only when the tool is
+   network_relevant) a Network access checkbox right after it. */
+.chat-tool-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.chat-tool-setting-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+.chat-tool-setting-label {
+  flex: 1 1 auto;
+  min-width: 8rem;
+}
+.chat-tool-setting-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin: 0;
+  white-space: nowrap;
+}
+.chat-tool-settings-empty {
+  font-size: 0.82rem;
+}
+
 .lede {
   display: block;
   color: var(--ink-muted);

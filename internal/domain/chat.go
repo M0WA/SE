@@ -112,9 +112,11 @@ type ChatEndpoint struct {
 	// are dropped first, always keeping the most recent user message. 0
 	// disables trimming, same convention as ChunkSizeTokens.
 	MaxContextTokens int
-	// WebSearchEnabled is the "Web" toggle's default: when on, every
-	// MCPServer with WebGated=true becomes active for the turn (its
-	// tools offered, its Prompt injected) instead of this layer searching itself.
+	// WebSearchEnabled is the "Web" toggle's default -- used today only to
+	// seed WEB_SEARCH_BASE_URL/WEB_SEARCH_RESULT_COUNT into an active
+	// stdio MCPServer process's environment; per-tool enable/network-access
+	// choices for a given chat live on PersistedChat.ToolSettings
+	// (domain.ChatToolSetting) instead of a per-server gate on this toggle.
 	WebSearchEnabled bool
 	// WebSearchBaseURL is the self-hosted SearXNG instance's base URL,
 	// passed as WEB_SEARCH_BASE_URL to every active stdio MCPServer process

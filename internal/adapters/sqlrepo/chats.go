@@ -15,7 +15,7 @@ import (
 	"searchengine/internal/ports"
 )
 
-const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search"
+const chatColumns = "id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search, tool_settings"
 
 // ListChats lists ownerUserID's own pinned chats, most recently updated
 // first -- the set reloaded automatically on the chat page.
@@ -57,10 +57,14 @@ func (r *Repository) CreateChat(ctx context.Context, c domain.PersistedChat) (do
 	if err != nil {
 		return domain.PersistedChat{}, err
 	}
-	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	toolSettings, err := encodeChatToolSettings(c.ToolSettings)
+	if err != nil {
+		return domain.PersistedChat{}, err
+	}
+	insertSQL := `INSERT INTO chats (id, user_id, title, agent_id, history, thinking, sampling, created_at, updated_at, last_token_usage, web_search, tool_settings) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, c.ID, c.OwnerUserID, c.Title, c.AgentID, string(history),
 		nullBool(c.Thinking), sampling,
-		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch); err != nil {
+		now.UTC().Format(crawledAtLayout), now.UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch, toolSettings); err != nil {
 		return domain.PersistedChat{}, fmt.Errorf("creating chat: %w", err)
 	}
 	return c, nil
@@ -80,8 +84,12 @@ func (r *Repository) UpdateChat(ctx context.Context, c domain.PersistedChat) err
 	if err != nil {
 		return err
 	}
-	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ?, last_token_usage = ?, web_search = ? WHERE id = ? AND user_id = ?`
-	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch, c.ID, c.OwnerUserID)
+	toolSettings, err := encodeChatToolSettings(c.ToolSettings)
+	if err != nil {
+		return err
+	}
+	updateSQL := `UPDATE chats SET title = ?, agent_id = ?, history = ?, thinking = ?, sampling = ?, updated_at = ?, last_token_usage = ?, web_search = ?, tool_settings = ? WHERE id = ? AND user_id = ?`
+	res, err := r.db.ExecContext(ctx, updateSQL, c.Title, c.AgentID, string(history), nullBool(c.Thinking), sampling, time.Now().UTC().Format(crawledAtLayout), sql.NullString{}, c.WebSearch, toolSettings, c.ID, c.OwnerUserID)
 	if err != nil {
 		return fmt.Errorf("updating chat (%s): %w", c.ID, err)
 	}
@@ -119,10 +127,10 @@ func (r *Repository) DeleteChat(ctx context.Context, ownerUserID, id string) err
 
 func scanChat(row scanner) (domain.PersistedChat, error) {
 	var c domain.PersistedChat
-	var history, sampling, lastTokenUsage sql.NullString
+	var history, sampling, lastTokenUsage, toolSettings sql.NullString
 	var thinking sql.NullBool
 	var createdAt, updatedAt string
-	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt, &lastTokenUsage, &c.WebSearch); err != nil {
+	if err := row.Scan(&c.ID, &c.OwnerUserID, &c.Title, &c.AgentID, &history, &thinking, &sampling, &createdAt, &updatedAt, &lastTokenUsage, &c.WebSearch, &toolSettings); err != nil {
 		return domain.PersistedChat{}, err
 	}
 	if history.Valid && history.String != "" {
@@ -153,6 +161,15 @@ func scanChat(row scanner) (domain.PersistedChat, error) {
 			c.LastTokenUsage = &tu
 		}
 	}
+	// An unparsable stored tool_settings value is treated as unset (and
+	// logged), same tolerance as sampling/last_token_usage above -- every
+	// tool simply falls back to its implicit fully-enabled default.
+	if toolSettings.Valid && toolSettings.String != "" {
+		if err := json.Unmarshal([]byte(toolSettings.String), &c.ToolSettings); err != nil {
+			log.Printf("chats: ignoring unparsable tool_settings for chat %s: %v", c.ID, err)
+			c.ToolSettings = nil
+		}
+	}
 	c.CreatedAt = parseCrawledAt(createdAt)
 	c.UpdatedAt = parseCrawledAt(updatedAt)
 	return c, nil
@@ -175,6 +192,21 @@ func encodeChatSampling(s domain.ChatSampling) (sql.NullString, error) {
 	b, err := json.Marshal(s)
 	if err != nil {
 		return sql.NullString{}, fmt.Errorf("encoding sampling: %w", err)
+	}
+	return sql.NullString{String: string(b), Valid: true}, nil
+}
+
+// encodeChatToolSettings is the chats.tool_settings column value: NULL
+// when settings is nil/empty (every tool stays at its implicit
+// fully-enabled default, nothing worth persisting), else the JSON of
+// settings -- same NULL-when-unset convention as encodeChatSampling.
+func encodeChatToolSettings(settings map[string]domain.ChatToolSetting) (sql.NullString, error) {
+	if len(settings) == 0 {
+		return sql.NullString{}, nil
+	}
+	b, err := json.Marshal(settings)
+	if err != nil {
+		return sql.NullString{}, fmt.Errorf("encoding tool settings: %w", err)
 	}
 	return sql.NullString{String: string(b), Valid: true}, nil
 }

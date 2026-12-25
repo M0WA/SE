@@ -14,7 +14,7 @@ func newMCPServer(id string) domain.MCPServer {
 		ID: id, Name: "web", Transport: "stdio",
 		Command: "/usr/bin/searchengine-mcp-web", Args: []string{"--flag", "value"},
 		Enabled: true,
-		Prompt:  "Prefer the top 3 results.", WebGated: true,
+		Prompt:  "Prefer the top 3 results.",
 	}
 }
 
@@ -41,8 +41,8 @@ func TestCreateMCPServer_ThenListRoundTrips(t *testing.T) {
 	if len(g.Args) != 2 || g.Args[0] != "--flag" || g.Args[1] != "value" {
 		t.Errorf("expected Args to round trip, got %+v", g.Args)
 	}
-	if g.Prompt != s.Prompt || !g.WebGated {
-		t.Errorf("expected Prompt/WebGated to round trip, got %+v", g)
+	if g.Prompt != s.Prompt {
+		t.Errorf("expected Prompt to round trip, got %+v", g)
 	}
 	if g.RequireApproval {
 		t.Errorf("expected RequireApproval to default to false, got %+v", g)
@@ -150,7 +150,6 @@ func TestUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	s.APIKey = "sk-new"
 	s.Enabled = false
 	s.Prompt = "renamed prompt"
-	s.WebGated = false
 	s.RequireApproval = true
 	if err := repo.UpdateMCPServer(ctx, s); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -167,8 +166,8 @@ func TestUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	if g.Name != "renamed" || g.Transport != "http" || g.BaseURL != s.BaseURL || g.APIKey != s.APIKey || g.Enabled {
 		t.Errorf("expected every editable field replaced, got %+v", g)
 	}
-	if g.Prompt != "renamed prompt" || g.WebGated || !g.RequireApproval {
-		t.Errorf("expected Prompt/WebGated/RequireApproval replaced too, got %+v", g)
+	if g.Prompt != "renamed prompt" || !g.RequireApproval {
+		t.Errorf("expected Prompt/RequireApproval replaced too, got %+v", g)
 	}
 }
 

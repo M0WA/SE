@@ -308,6 +308,7 @@ func main() {
 			return t
 		}
 		userModel := []check{
+			{"persistent chat: per-tool setting disables a tool for that chat", c.checkChatToolSettingDisablesTool},
 			{"mcp-files tool (attach + read)", c.checkFilesTool},
 			{"binary file (PDF) processed via run_python file_ids", c.checkBinaryFileViaSandbox},
 			{"mcp-files tool: write_file", c.checkWriteFile},
@@ -361,10 +362,25 @@ func main() {
 	}
 }
 
+// maxCheckRuntime is a hard backstop, independent of any deadline an
+// individual check's own polling loop sets for itself (the longest today,
+// chatJobDeadline, is ~11 minutes): a real run once looked stuck for over
+// an hour with zero server-side log output (a healthy, merely slow, chat
+// completion logs nothing either -- only a notable event like an error or
+// an MCP tool call does), and there was no way from the outside to tell
+// "still working" from "will never return." runChecks now guarantees that
+// distinction always has an answer, however a future check is written. A
+// var, not a const, so a test can shrink it instead of actually waiting 15
+// real minutes.
+var maxCheckRuntime = 15 * time.Minute
+
 func runChecks(checks []check) (passed, failed, skipped int) {
 	for _, chk := range checks {
+		// Printed BEFORE chk.run() -- see maxCheckRuntime's own doc comment
+		// for why a check in flight is otherwise invisible from the outside.
+		fmt.Printf("RUN   %-45s %s\n", chk.name, time.Now().Format("15:04:05"))
 		start := time.Now()
-		err := chk.run()
+		err := runWithCeiling(chk.run)
 		elapsed := time.Since(start).Round(time.Millisecond)
 		switch {
 		case errors.Is(err, errSkip):
@@ -379,6 +395,26 @@ func runChecks(checks []check) (passed, failed, skipped int) {
 		}
 	}
 	return passed, failed, skipped
+}
+
+// runWithCeiling runs fn to completion, unless it is still running after
+// maxCheckRuntime -- in which case it reports a clear timeout error and
+// returns at once, instead of blocking the whole program forever. fn's own
+// goroutine is abandoned in that case (this package has no per-check
+// context to cancel the underlying HTTP call with -- the request's own
+// http.Client.Timeout, at most *timeout, still bounds it independently and
+// the process exits soon after the final report anyway, so the leak is
+// bounded and harmless). See maxCheckRuntime's own doc comment for why
+// this backstop exists.
+func runWithCeiling(fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(maxCheckRuntime):
+		return fmt.Errorf("exceeded the %s hard ceiling for one check -- treating as stuck, not waiting any longer", maxCheckRuntime)
+	}
 }
 
 func unwrapSkip(err error) string {
@@ -1616,8 +1652,8 @@ func (c *client) checkChatValidationBoundary() error {
 	return nil
 }
 
-// checkDatetimeTool proves a plain, always-on (not web-search-gated) MCP
-// server actually gets invoked and answers correctly -- mcp-datetime is
+// checkDatetimeTool proves a plain, always-on MCP server actually gets
+// invoked and answers correctly -- mcp-datetime is
 // the cheapest possible real tool round trip (no network, no subprocess
 // dependency install), so this isolates "is MCP wiring healthy at all"
 // from "is web search healthy."
@@ -1630,7 +1666,7 @@ func (c *client) checkDatetimeTool() error {
 		return fmt.Errorf("got an empty answer")
 	}
 	if len(out.ToolResults) == 0 {
-		return fmt.Errorf("expected the datetime tool to be called, got no tool_results -- either it's not configured as always-on (web_gated=false, enabled=true) or MCP wiring is broken")
+		return fmt.Errorf("expected the datetime tool to be called, got no tool_results -- either it's not enabled, or MCP wiring is broken")
 	}
 	if err := checkNoToolErrors(out); err != nil {
 		return err
@@ -2417,12 +2453,6 @@ type mcpServerResponse struct {
 	Args      []string `json:"args"`
 	BaseURL   string   `json:"base_url"`
 	Enabled   bool     `json:"enabled"`
-	// WebGated mirrors domain.MCPServer's own field: this
-	// server's tools are only offered to the model on a turn where
-	// web_search=true (see ChatOptions.WebSearch) -- checkToolFunctions
-	// needs to know this to actually offer the tools it's about to ask
-	// the model to call, not just discover them.
-	WebGated bool `json:"web_gated"`
 }
 
 type mcpServerToolInfo struct {
@@ -2534,7 +2564,7 @@ func (c *client) runMCPFunctionalityCheck(s mcpServerResponse, tools *[]mcpServe
 	if len(*tools) == 0 {
 		return skip("connectivity check didn't discover any tools to call")
 	}
-	return c.checkToolFunctions(s.Name, s.WebGated, *tools)
+	return c.checkToolFunctions(s.Name, *tools)
 }
 
 // mutatingToolNameSubstrings flags a tool name as likely to have a real,
@@ -2601,8 +2631,13 @@ func concreteArgumentHints(names []string) string {
 // doesn't look mutating (see looksMutating); with only mutating-looking
 // names to choose from, still calls the first one rather than skipping
 // entirely, since even a "write" tool failing outright is worth knowing
-// about.
-func (c *client) checkToolFunctions(serverName string, gatedByWebSearch bool, tools []mcpServerToolInfo) error {
+// about. Always runs with Web on: a server's tools are unconditionally
+// offered regardless of the Web toggle (there's no more per-server
+// web-search gating -- see domain.ChatToolSetting for the per-chat,
+// per-tool mechanism that replaced it), so Web on just keeps every
+// built-in tool that itself still depends on it (e.g. mcp-audio's
+// transcribe) working normally for this generic check.
+func (c *client) checkToolFunctions(serverName string, tools []mcpServerToolInfo) error {
 	chosen := tools[0]
 	for _, t := range tools {
 		if !looksMutating(t.Name) {
@@ -2654,7 +2689,7 @@ func (c *client) checkToolFunctions(serverName string, gatedByWebSearch bool, to
 	const attempts = 2
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		err := c.attemptToolCall(prompt, gatedByWebSearch, ownTool, names)
+		err := c.attemptToolCall(prompt, ownTool, names)
 		if err == nil {
 			return nil
 		}
@@ -2669,8 +2704,8 @@ func (c *client) checkToolFunctions(serverName string, gatedByWebSearch bool, to
 // attemptToolCall is checkToolFunctions' single try: one chat turn, then
 // classify what (if anything) came back. Split out so checkToolFunctions
 // can retry it without duplicating the classification logic.
-func (c *client) attemptToolCall(prompt string, gatedByWebSearch bool, ownTool map[string]bool, names []string) error {
-	out, err := c.chatOnce(prompt, chatOptions{webSearch: gatedByWebSearch})
+func (c *client) attemptToolCall(prompt string, ownTool map[string]bool, names []string) error {
+	out, err := c.chatOnce(prompt, chatOptions{webSearch: true})
 	if err != nil {
 		return err
 	}
@@ -2705,7 +2740,7 @@ func (c *client) checkAdminMCPServerCRUD() error {
 	var created mcpServerResponse
 	_, err := c.postJSON(pathAdminMCPServers, map[string]any{
 		"name": scratchName, "transport": "http", "base_url": unreachableBaseURL,
-		"enabled": false, "web_gated": false,
+		"enabled": false,
 	}, &created)
 	if err != nil {
 		return err
@@ -3641,9 +3676,9 @@ func (c *client) imageAnalystAgentID() (string, error) {
 }
 
 // visionCaptionWebOffRefusalSubstring is vision_caption's own, always-on
-// "needs internet, Web is off" refusal -- a TOOL-level check, independent
-// of the "vision" server's own WebGated flag (vision isn't WebGated at
-// all; see checkVisionTool's own doc comment). Tolerated below only when
+// "needs internet, Web is off" refusal -- a TOOL-level check; the "vision"
+// server itself has no server-wide web-search gating at all (see
+// checkVisionTool's own doc comment). Tolerated below only when
 // it comes from a tool OTHER than the one a check actually asked for --
 // confirmed live (thinking on by default makes a model more likely to
 // explore an extra tool beyond the one it was asked to use): the model

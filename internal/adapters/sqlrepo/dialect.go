@@ -294,15 +294,17 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// chat_endpoint's sentinel row. Replaces the old chat_hooks table
 		// (removed in favor of real MCP tool-calling); an already-deployed
 		// chat_hooks table is left in place, untouched (see repository.go's
-		// migrate() for why no DROP TABLE).
+		// migrate() for why no DROP TABLE). No web_gated/network_gated
+		// columns -- that per-server Web-toggle gating is fully replaced by
+		// per-chat, per-tool settings (see chats.tool_settings below and
+		// domain.ChatToolSetting); migrateMCPServerColumns drops either
+		// column from a table that still has it.
 		`CREATE TABLE IF NOT EXISTS mcp_servers (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, transport TEXT NOT NULL,
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			web_gated BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false,
-			network_gated BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false
 		)`,
 		// agents holds admin-defined domain.Agent rows: Description for a
 		// planner/picker, SystemPrompt injected into the agent's own
@@ -407,7 +409,6 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind TEXT NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id)
@@ -418,12 +419,16 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// history is the full transcript, JSON-encoded, not a normalized
 		// per-message table -- always read/written whole. Created before
 		// uploaded_files since its chat_id FK needs this table to exist first.
+		// tool_settings is domain.PersistedChat.ToolSettings
+		// (map[string]domain.ChatToolSetting, keyed "<serverID>/<toolName>"),
+		// JSON-encoded the same way sampling is -- NULL means no chat-specific
+		// override for any tool (every tool defaults to fully enabled).
 		`CREATE TABLE IF NOT EXISTS chats (
 			id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
-			web_search BOOLEAN NOT NULL DEFAULT true,
+			web_search BOOLEAN NOT NULL DEFAULT true, tool_settings TEXT NULL,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,
@@ -682,9 +687,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, transport VARCHAR(20) NOT NULL,
 			command TEXT NOT NULL, args TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL,
-			web_gated BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false,
-			network_gated BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -752,7 +755,6 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			transport VARCHAR(20) NOT NULL DEFAULT 'http',
 			command TEXT NOT NULL, args TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL,
-			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind VARCHAR(20) NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id),
@@ -765,7 +767,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			title VARCHAR(255) NOT NULL, agent_id VARCHAR(20) NOT NULL DEFAULT '',
 			history LONGTEXT NOT NULL,
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
-			web_search BOOLEAN NOT NULL DEFAULT true,
+			web_search BOOLEAN NOT NULL DEFAULT true, tool_settings TEXT NULL,
 			created_at VARCHAR(64) NOT NULL, updated_at VARCHAR(64) NOT NULL,
 			PRIMARY KEY (id),
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -1015,9 +1017,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			web_gated BOOLEAN NOT NULL DEFAULT false,
-			require_approval BOOLEAN NOT NULL DEFAULT false,
-			network_gated BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false
 		)`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -1086,7 +1086,6 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			web_gated BOOLEAN NOT NULL DEFAULT false,
 			require_approval BOOLEAN NOT NULL DEFAULT false,
 			kind TEXT NOT NULL DEFAULT 'direct',
 			PRIMARY KEY (user_id, id)
@@ -1097,7 +1096,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			title TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT '',
 			history TEXT NOT NULL DEFAULT '[]',
 			thinking BOOLEAN NULL, sampling TEXT NULL, last_token_usage TEXT NULL,
-			web_search BOOLEAN NOT NULL DEFAULT true,
+			web_search BOOLEAN NOT NULL DEFAULT true, tool_settings TEXT NULL,
 			created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_chats_user_id ON chats(user_id)`,

@@ -28,16 +28,22 @@ func requireDockerTests(t *testing.T) {
 // over an in-memory transport, mirroring cmd/mcp-web/cmd/mcp-datetime's
 // own test helper -- exercises each tool exactly as a real chat turn
 // would, through CallTool, not by calling runInSandbox directly.
-func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient) *mcp.ClientSession {
+func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient, toolSettings ...map[string]chatToolSetting) *mcp.ClientSession {
 	t.Helper()
-	return connectedTestServerInstallOnly(t, runner, network, systemPackages, false, files)
+	return connectedTestServerInstallOnly(t, runner, network, systemPackages, false, files, toolSettings...)
 }
 
 // connectedTestServerInstallOnly is connectedTestServer with the install-only network mode
-// selectable (the mode a Web-off turn runs in).
-func connectedTestServerInstallOnly(t *testing.T, runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient) *mcp.ClientSession {
+// selectable (the mode a Web-off turn runs in). toolSettings is variadic purely so every
+// pre-existing call site above (none of which cares about per-tool settings) stays unchanged --
+// at most one value is ever passed.
+func connectedTestServerInstallOnly(t *testing.T, runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient, toolSettings ...map[string]chatToolSetting) *mcp.ClientSession {
 	t.Helper()
-	server := newServer(runner, network, systemPackages, installOnly, files)
+	var settings map[string]chatToolSetting
+	if len(toolSettings) > 0 {
+		settings = toolSettings[0]
+	}
+	server := newServer(runner, network, systemPackages, installOnly, files, settings)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -598,6 +604,151 @@ func TestListTools_InstallOnlyDescribesPackagesOnlyNetwork(t *testing.T) {
 		if !strings.Contains(string(schema), "packages") {
 			t.Errorf("%s: expected the packages parameter to stay available, schema %s", tool.Name, schema)
 		}
+	}
+}
+
+func TestParseChatToolSettingsEnv(t *testing.T) {
+	if got := parseChatToolSettingsEnv(""); got != nil {
+		t.Errorf("expected nil for an empty env var, got %+v", got)
+	}
+	if got := parseChatToolSettingsEnv("not json"); got != nil {
+		t.Errorf("expected nil for an unparseable env var, got %+v", got)
+	}
+	got := parseChatToolSettingsEnv(`{"run_python":{"enabled":false,"network_enabled":true},"run_go":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]chatToolSetting{
+		"run_python": {Enabled: false, NetworkEnabled: true},
+		"run_go":     {Enabled: true, NetworkEnabled: false},
+	}
+	if len(got) != len(want) || got["run_python"] != want["run_python"] || got["run_go"] != want["run_go"] {
+		t.Errorf("parseChatToolSettingsEnv(...) = %+v, want %+v", got, want)
+	}
+}
+
+func TestToolDisabled(t *testing.T) {
+	if toolDisabled("run_python", nil) {
+		t.Error("expected a nil settings map to leave every tool enabled")
+	}
+	settings := map[string]chatToolSetting{"run_python": {Enabled: false}, "run_go": {Enabled: true}}
+	if !toolDisabled("run_python", settings) {
+		t.Error("expected run_python to be disabled")
+	}
+	if toolDisabled("run_go", settings) {
+		t.Error("expected run_go (enabled:true) to not be disabled")
+	}
+	if toolDisabled("run_go_other", settings) {
+		t.Error("expected a tool with no entry at all to default to enabled")
+	}
+}
+
+func TestEffectiveInstallOnly(t *testing.T) {
+	cases := []struct {
+		name        string
+		toolName    string
+		settings    map[string]chatToolSetting
+		network     bool
+		installOnly bool
+		want        bool
+	}{
+		{"no settings, network on, not already install-only", "run_python", nil, true, false, false},
+		{"already install-only stays install-only regardless of settings", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, true, true, true},
+		{"network off is a no-op even with network_enabled:false", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, false, false, false},
+		{"tool's own network_enabled:false narrows it on", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, false, true},
+		{"a different tool's network_enabled:false doesn't affect this one", "run_go", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, false, false},
+		{"explicit network_enabled:true leaves it unnarrowed", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, true, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := effectiveInstallOnly(c.toolName, c.settings, c.network, c.installOnly); got != c.want {
+				t.Errorf("effectiveInstallOnly(%q, %+v, network=%v, installOnly=%v) = %v, want %v", c.toolName, c.settings, c.network, c.installOnly, got, c.want)
+			}
+		})
+	}
+}
+
+// TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun proves a tool explicitly disabled via
+// SE_CHAT_TOOL_SETTINGS_JSON (here passed directly to newServer through the test helper) returns
+// a clear tool error without ever reaching dockersandbox -- no SE_DOCKER_TESTS gate needed, since
+// a disabled tool must never get as far as spawning a container.
+func TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun(t *testing.T) {
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil,
+		map[string]chatToolSetting{"run_python": {Enabled: false}})
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "run_python",
+		Arguments: map[string]any{"code": "print('should never run')"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected transport error: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("expected a tool error for a tool disabled via chat tool settings")
+	}
+	if !strings.Contains(textContent(t, result), "disabled") {
+		t.Errorf("expected a clear disabled message, got %q", textContent(t, result))
+	}
+}
+
+// TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled proves per-tool granularity: with
+// run_python disabled, run_go on the very same server still runs normally.
+func TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled(t *testing.T) {
+	requireDockerTests(t)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, false, nil,
+		map[string]chatToolSetting{"run_python": {Enabled: false}})
+	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "run_go",
+		Arguments: map[string]any{"code": code},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected run_go to stay enabled, got error result: %s", textContent(t, result))
+	}
+}
+
+// TestRunPythonTool_PerToolNetworkDisabledBlocksNetworkEvenWithDashNetwork proves the per-tool
+// network_enabled:false override actually narrows the sandbox's own network access for that call,
+// even though the admin's -network flag is on and SE_WEB_ENABLED isn't involved at all.
+func TestRunPythonTool_PerToolNetworkDisabledBlocksNetworkEvenWithDashNetwork(t *testing.T) {
+	requireDockerTests(t)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), true, false, nil,
+		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "run_python",
+		Arguments: map[string]any{"code": "import urllib.request\ntry:\n" +
+			"    urllib.request.urlopen('http://example.com', timeout=4)\n" +
+			"    print('reached')\n" +
+			"except Exception:\n" +
+			"    print('blocked')\n"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got runResult
+	if err := json.Unmarshal([]byte(textContent(t, result)), &got); err != nil {
+		t.Fatalf("decoding tool result: %v", err)
+	}
+	if got.Stdout != "blocked\n" {
+		t.Errorf("expected network blocked by the per-tool network_enabled:false override, got %+v", got)
+	}
+}
+
+// TestRunPythonTool_PerToolNetworkDisabledIsANoOpWithoutDashNetwork proves a per-tool
+// network_enabled:false can never grant MORE than the admin's own -network ceiling: with -network
+// itself off, the override is simply a no-op, not an error.
+func TestRunPythonTool_PerToolNetworkDisabledIsANoOpWithoutDashNetwork(t *testing.T) {
+	requireDockerTests(t)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil,
+		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "run_python",
+		Arguments: map[string]any{"code": "print('ran fine')"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("expected success, got error result: %s", textContent(t, result))
 	}
 }
 

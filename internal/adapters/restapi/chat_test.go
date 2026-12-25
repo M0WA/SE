@@ -1177,62 +1177,6 @@ func TestHandleChat_ContextTrimmed_SetWhenOlderMessagesDropped(t *testing.T) {
 	}
 }
 
-// TestHandleChat_WebSearchOverrideTrue_ActivatesGatedServer proves
-// web_search:true activates a WebGated server even when the
-// endpoint's own default is off -- the toggle gates tools, never searches itself.
-func TestHandleChat_WebSearchOverrideTrue_ActivatesGatedServer(t *testing.T) {
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
-	}
-	svc := application.NewChatService(
-		&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: false}},
-		&fakeChatCompleter{responses: []domain.ChatMessage{
-			toolCallMessage("call_1", "web_search", argsJSON("query", "cats")),
-			{Role: domain.ChatRoleAssistant, Content: "done"},
-		}}, servers, provider, nil, nil, nil, application.VisionConfig{Settings: nil, InternalAPIKey: ""})
-	h, cookie := chatAuthedHandler(t, svc)
-	rec := postChat(t, h, cookie, map[string]interface{}{
-		"messages":   []map[string]string{{"role": "user", "content": "tell me about cats"}},
-		"web_search": true,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), `"tool_results"`) {
-		t.Errorf("expected web_search:true to activate the gated server despite WebSearchEnabled false, got %s", rec.Body.String())
-	}
-}
-
-// TestHandleChat_WebSearchOverrideFalse_DeactivatesGatedServer is the
-// mirror case: web_search:false deactivates it even when the default is on.
-func TestHandleChat_WebSearchOverrideFalse_DeactivatesGatedServer(t *testing.T) {
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "s1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, WebGated: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
-	}
-	svc := application.NewChatService(
-		&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}},
-		&fakeChatCompleter{answer: "no need to search"}, servers, provider, nil, nil, nil, application.VisionConfig{Settings: nil, InternalAPIKey: ""})
-	h, cookie := chatAuthedHandler(t, svc)
-	rec := postChat(t, h, cookie, map[string]interface{}{
-		"messages":   []map[string]string{{"role": "user", "content": "tell me about cats"}},
-		"web_search": false,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), `"tool_results"`) {
-		t.Errorf("expected web_search:false to deactivate the gated server despite WebSearchEnabled true, got %s", rec.Body.String())
-	}
-}
-
 // TestHandleChat_SuccessWithToolResults proves a matching MCP tool's
 // result reaches the wire response as tool_results end to end.
 func TestHandleChat_SuccessWithToolResults(t *testing.T) {
@@ -1296,6 +1240,163 @@ func TestHandleChat_NoToolResultsWhenNoToolCall(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "tool_results") {
 		t.Errorf("expected tool_results omitted when the model made no tool call, got %s", rec.Body.String())
+	}
+}
+
+// chatMCPToolsAuthedHandler mirrors chatAuthedHandler, but also wires servers
+// into Config.MCPServers -- handleChatMCPTools' NetworkRelevant computation
+// reads that separately from ChatService's own copy (see
+// Handler.mcpServerTransports' own doc comment), so a test proving it needs
+// both to see the same server list.
+func chatMCPToolsAuthedHandler(t *testing.T, chat *application.ChatService, servers ports.MCPServerStore) (*restapi.Handler, *http.Cookie) {
+	t.Helper()
+	h := restapi.New(restapi.Config{
+		Search: &fakeSearch{}, Chat: chat, Users: testAdminUsersStore(), MCPServers: servers,
+	})
+	body, _ := json.Marshal(map[string]string{"username": testAdminUser, "password": testAdminPass})
+	req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	return h, rec.Result().Cookies()[0]
+}
+
+func getChatMCPTools(h *restapi.Handler, cookie *http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, "/chat/mcp-tools", nil)
+	if cookie != nil {
+		req.AddCookie(cookie)
+	}
+	rec := httptest.NewRecorder()
+	h.RoutesSearch().ServeHTTP(rec, req)
+	return rec
+}
+
+// TestHandleChatMCPTools_Success proves the response carries every
+// discovered tool with network_relevant true only for the stdio server's.
+func TestHandleChatMCPTools_Success(t *testing.T) {
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "s1", Name: "sandbox", Transport: "stdio", Command: "mcp-sandbox", Enabled: true},
+		{ID: "s2", Name: "docs", Transport: "http", BaseURL: "https://example.com/mcp", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{tools: []domain.MCPTool{
+		{ServerID: "s1", ServerName: "sandbox", Name: "run_python", InputSchema: json.RawMessage(`{}`)},
+		{ServerID: "s2", ServerName: "docs", Name: "search_docs", InputSchema: json.RawMessage(`{}`)},
+	}}
+	svc := application.NewChatService(
+		&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}},
+		&fakeChatCompleter{}, servers, provider, nil, nil, nil, application.VisionConfig{})
+	h, cookie := chatMCPToolsAuthedHandler(t, svc, servers)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
+	}
+	var out []struct {
+		ServerID        string `json:"server_id"`
+		ServerName      string `json:"server_name"`
+		ToolName        string `json:"tool_name"`
+		NetworkRelevant bool   `json:"network_relevant"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	if len(out) != 2 {
+		t.Fatalf("expected 2 tools, got %+v", out)
+	}
+	byName := map[string]bool{}
+	for _, tl := range out {
+		byName[tl.ToolName] = tl.NetworkRelevant
+	}
+	if !byName["run_python"] {
+		t.Errorf("expected run_python (stdio server) network_relevant, got %+v", out)
+	}
+	if byName["search_docs"] {
+		t.Errorf("expected search_docs (http server) not network_relevant, got %+v", out)
+	}
+}
+
+// TestHandleChatMCPTools_ServerListErrorLeavesNetworkRelevantFalse proves a
+// mcpServerTransports lookup failure is best-effort, same as
+// selectActiveServers: the tool still comes back (never a 500), just with
+// NetworkRelevant conservatively false since its transport couldn't be
+// determined.
+func TestHandleChatMCPTools_ServerListErrorLeavesNetworkRelevantFalse(t *testing.T) {
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "s1", Name: "sandbox", Transport: "stdio", Command: "mcp-sandbox", Enabled: true},
+	}}
+	provider := &fakeMCPToolProvider{tools: []domain.MCPTool{
+		{ServerID: "s1", ServerName: "sandbox", Name: "run_python", InputSchema: json.RawMessage(`{}`)},
+	}}
+	svc := application.NewChatService(
+		&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}},
+		&fakeChatCompleter{}, servers, provider, nil, nil, nil, application.VisionConfig{})
+	// A second store, wired only into Config.MCPServers (the handler's own
+	// transport lookup), fails -- ChatService's own copy (servers, above)
+	// still succeeds, so the tool is discovered; only NetworkRelevant is
+	// affected.
+	failingServers := &fakeMCPServerStore{listErr: errors.New("db down")}
+	h, cookie := chatMCPToolsAuthedHandler(t, svc, failingServers)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"network_relevant":false`) {
+		t.Errorf("got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandleChatMCPTools_EndpointDisabledIs503 proves the discovery error
+// path mirrors handleChatOptions: an endpoint with Enabled=false answers
+// 503, not the generic 502 a different discovery error gets.
+func TestHandleChatMCPTools_EndpointDisabledIs503(t *testing.T) {
+	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: false}}, &fakeChatCompleter{}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h, cookie := chatAuthedHandler(t, svc)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandleChatMCPTools_Unauthorized proves no session cookie is rejected
+// before anything else runs.
+func TestHandleChatMCPTools_Unauthorized(t *testing.T) {
+	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h, _ := chatAuthedHandler(t, svc)
+	rec := getChatMCPTools(h, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("got %d", rec.Code)
+	}
+}
+
+// TestHandleChatMCPTools_NotConfigured proves a nil ChatService answers 503,
+// same as every other requireConfigured(w, h.chat != nil, ...) handler here.
+func TestHandleChatMCPTools_NotConfigured(t *testing.T) {
+	h, cookie := chatAuthedHandler(t, nil)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("got %d", rec.Code)
+	}
+}
+
+// TestHandleChatMCPTools_EmptyCatalogWhenNoMCPToolsConfigured proves no MCP
+// tool provider wired answers 200 with an empty array, not an error.
+func TestHandleChatMCPTools_EmptyCatalogWhenNoMCPToolsConfigured(t *testing.T) {
+	svc := application.NewChatService(&fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}, &fakeChatCompleter{}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h, cookie := chatAuthedHandler(t, svc)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Errorf("got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandleChatMCPTools_StoreErrorIsBadGateway proves a discovery error
+// other than ErrChatEndpointNotConfigured (here, the endpoint store itself
+// failing) answers 502, not a generic 500 -- mirrors upstream-failure
+// handling elsewhere in this file.
+func TestHandleChatMCPTools_StoreErrorIsBadGateway(t *testing.T) {
+	svc := application.NewChatService(&fakeChatEndpointStore{getErr: errors.New("db down")}, &fakeChatCompleter{}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	h, cookie := chatAuthedHandler(t, svc)
+	rec := getChatMCPTools(h, cookie)
+	if rec.Code != http.StatusBadGateway {
+		t.Errorf("got %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -1021,3 +1021,86 @@ func (h *Handler) handleChatAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, out)
 }
+
+// chatMCPToolResponse is one entry of GET /chat/mcp-tools' array response --
+// the live catalog of MCP tools available to the signed-in user's effective
+// agent/server scope, with no completion call run (see
+// ChatService.ListAvailableTools). Backs the new per-chat tool-settings
+// folding box: the frontend fetches this once to know which toggles to
+// render, then stores the user's choices via pinnedChatRequest.ToolSettings.
+type chatMCPToolResponse struct {
+	ServerID   string `json:"server_id"`
+	ServerName string `json:"server_name"`
+	ToolName   string `json:"tool_name"`
+	// NetworkRelevant is true only for a tool whose server is a "stdio"
+	// MCPServer (see domain.ChatToolSetting.NetworkEnabled's own doc
+	// comment for why only that transport has a per-call network choice
+	// to narrow) -- an "http"/relay server's tools are never network
+	// relevant here, even though they obviously use the network, since
+	// that access isn't something a per-tool toggle controls.
+	NetworkRelevant bool `json:"network_relevant"`
+}
+
+// mcpServerTransports maps every admin-catalog server ID to its Transport,
+// for handleChatMCPTools' NetworkRelevant computation -- domain.MCPTool
+// itself carries no transport, only its origin ServerID, so this is a
+// second, separate lookup rather than something ListAvailableTools' own
+// return already has. Deliberately only the admin catalog, not also the
+// caller's own self-service rows (unlike selectActiveServers' own two-store
+// lookup): selectActiveServers force-filters every self-service row to
+// Transport "http" before it can ever become an active server (see its own
+// doc comment), so a self-service row's tools can never be "stdio" and
+// never need this lookup at all. Best-effort, same as selectActiveServers:
+// a lookup error just leaves this empty, never fails the caller.
+func (h *Handler) mcpServerTransports(ctx context.Context) map[string]string {
+	out := map[string]string{}
+	if h.mcpServers != nil {
+		if servers, err := h.mcpServers.ListMCPServers(ctx); err == nil {
+			for _, s := range servers {
+				out[s.ID] = s.Transport
+			}
+		}
+	}
+	return out
+}
+
+// handleChatMCPTools backs the chat page's per-tool settings folding box: it
+// discovers every MCP tool available to the caller's agent/server scope,
+// without running a chat turn, so the page can render an enable/network
+// toggle per tool -- including one already explicitly disabled for a chat,
+// since that state has to round-trip through the toggle too (unlike a real
+// turn, nothing here is filtered by an existing PersistedChat.ToolSettings).
+// Same authentication as POST /chat; an optional ?agent_id= narrows scope
+// the same way chatRequest.AgentID does.
+func (h *Handler) handleChatMCPTools(w http.ResponseWriter, r *http.Request) {
+	if !requireConfigured(w, h.chat != nil, "chat") {
+		return
+	}
+	_, userID, ok := h.sessionRoleFor(r)
+	if !ok || userID == "" {
+		http.Error(w, authRequiredMsg, http.StatusUnauthorized)
+		return
+	}
+	opts := application.ChatOptions{
+		AgentID: r.URL.Query().Get("agent_id"), UserID: userID,
+		UserAgent: h.userAgentForMCPFetch(),
+	}
+	tools, err := h.chat.ListAvailableTools(r.Context(), opts)
+	if errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	transports := h.mcpServerTransports(r.Context())
+	out := make([]chatMCPToolResponse, 0, len(tools))
+	for _, tl := range tools {
+		out = append(out, chatMCPToolResponse{
+			ServerID: tl.ServerID, ServerName: tl.ServerName, ToolName: tl.Name,
+			NetworkRelevant: transports[tl.ServerID] == "stdio",
+		})
+	}
+	writeNoStoreJSON(w, http.StatusOK, out)
+}

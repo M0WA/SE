@@ -1140,11 +1140,6 @@ type mcpServerRequest struct {
 	APIKey    string   `json:"api_key"`
 	Enabled   bool     `json:"enabled"`
 	Prompt    string   `json:"prompt"`
-	WebGated  bool     `json:"web_gated"`
-	// NetworkGated -- see domain.MCPServer's own doc comment.
-	// Only meaningful for "stdio" (ignored for "http", nothing to append
-	// Args to).
-	NetworkGated bool `json:"network_gated"`
 	// RequireApproval gates every tool call from this server behind an
 	// explicit human decision -- see domain.MCPServer's own doc comment.
 	// false (default) preserves every pre-existing server's behavior
@@ -1172,8 +1167,6 @@ type mcpServerResponse struct {
 	HasAPIKey       bool   `json:"has_api_key"`
 	Enabled         bool   `json:"enabled"`
 	Prompt          string `json:"prompt"`
-	WebGated        bool   `json:"web_gated"`
-	NetworkGated    bool   `json:"network_gated"`
 	RequireApproval bool   `json:"require_approval"`
 	// Kind is always "direct" on an admin-configured row (see
 	// domain.MCPServer.EffectiveKind) -- present for shape symmetry with
@@ -1185,8 +1178,7 @@ func toMCPServerResponse(s domain.MCPServer) mcpServerResponse {
 	return mcpServerResponse{
 		ID: s.ID, Name: s.Name, Transport: s.Transport, Command: s.Command, Args: s.Args,
 		BaseURL: s.BaseURL, HasAPIKey: s.APIKey != "", Enabled: s.Enabled,
-		Prompt: s.Prompt, WebGated: s.WebGated,
-		NetworkGated:    s.NetworkGated,
+		Prompt:          s.Prompt,
 		RequireApproval: s.RequireApproval, Kind: s.EffectiveKind(),
 	}
 }
@@ -1289,8 +1281,7 @@ func (h *Handler) newMCPServerFromRequest(r *http.Request, req mcpServerRequest,
 		ID: id, Name: req.Name,
 		Transport: req.Transport, Command: req.Command, Args: req.Args, BaseURL: req.BaseURL,
 		APIKey: h.encryptAPIKey(req.APIKey), Enabled: req.Enabled,
-		Prompt: req.Prompt, WebGated: req.WebGated,
-		NetworkGated:    req.NetworkGated,
+		Prompt:          req.Prompt,
 		RequireApproval: req.RequireApproval, Kind: kind,
 	}
 	if kind == domain.MCPServerKindRelay {
@@ -1405,8 +1396,7 @@ func (h *Handler) handleAdminUpdateMCPServer(w http.ResponseWriter, r *http.Requ
 	s := domain.MCPServer{
 		ID: id, Name: req.Name, Transport: transport, Command: command, Args: args,
 		BaseURL: baseURL, APIKey: apiKey, Enabled: req.Enabled,
-		Prompt: req.Prompt, WebGated: req.WebGated,
-		NetworkGated:    req.NetworkGated,
+		Prompt:          req.Prompt,
 		RequireApproval: req.RequireApproval, Kind: kind,
 	}
 	if kind == domain.MCPServerKindRelay && s.APIKey == "" {

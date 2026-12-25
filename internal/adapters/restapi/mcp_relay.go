@@ -196,8 +196,8 @@ type writeFileArgs struct {
 // there is no per-serverID state to retain (Stateless mode).
 //
 // Each tool's description names the connected host -- srv.Name, the label
-// an admin/user gives a relay row when registering it (by convention the
-// machine's own hostname, see docs/manual/local-mcp-agent.md) -- so a chat
+// an admin/user gives a relay row when registering it (by convention
+// "relay <user>@<hostname>", see docs/manual/local-mcp-agent.md) -- so a chat
 // turn with more than one relay row active can tell them apart (e.g. "on
 // alice-laptop") instead of every row reading identically. A lookup
 // failure (row deleted between relayAuthedServer's check and here, or

@@ -15,7 +15,6 @@
   const clearAPIKeyEl = document.getElementById('server-clear-api-key');
   const promptEl = document.getElementById('server-prompt');
   const enabledEl = document.getElementById('server-enabled');
-  const gatedEl = document.getElementById('server-web-gated');
   const requireApprovalEl = document.getElementById('server-require-approval');
   const saveBtn = document.getElementById('server-save-btn');
   const deleteBtn = document.getElementById('server-delete-btn');
@@ -156,7 +155,6 @@
     clearAPIKeyEl.disabled = !s.has_api_key;
     promptEl.value = s.prompt || '';
     enabledEl.checked = s.enabled;
-    gatedEl.checked = s.web_gated;
     requireApprovalEl.checked = !!s.require_approval;
 
     updateKindVisibility();
@@ -176,7 +174,6 @@
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,
       enabled: enabledEl.checked,
-      web_gated: gatedEl.checked,
       require_approval: requireApprovalEl.checked,
     };
   }

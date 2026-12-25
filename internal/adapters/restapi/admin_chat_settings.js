@@ -659,10 +659,13 @@
   }
 
   // defaultRowCells is the always-first row: the endpoint's own model id and settings. It can be
-  // edited but never disabled, re-ordered or deleted. Named for this deployment's actual base
-  // model (RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic) rather than the generic word "Default" --
-  // there's no separate admin-settable name for this row, only the one shared with the Model
-  // column below, so it's a literal label here, same as any other row's Name.
+  // edited but never disabled, re-ordered or deleted. There's no separate admin-settable name for
+  // this row -- only the one value shared with the Model column below -- so Name mirrors Model
+  // exactly, rather than a fixed literal: a real incident had this row's Name hardcoded to
+  // whatever model happened to be configured when this code was written
+  // ("RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic"), which silently went stale the moment an admin
+  // repointed the Default entry at a different model -- the Name column kept showing the old one
+  // forever, independent of what was actually configured or serving.
   function defaultRowCells() {
     const d = defaultSettings;
     const actions = document.createElement('td');
@@ -673,8 +676,9 @@
         'Saved together with Save chat settings (these values live on the chat endpoint).');
     });
     actions.appendChild(btn);
+    const currentModel = chatDefaultModelEl.value || d.model || '(not set)';
     return [
-      textCell('Qwen2.5-72B-Instruct-FP8-dynamic'), textCell(chatDefaultModelEl.value || d.model || '(not set)'), textCell('always'),
+      textCell(currentModel), textCell(currentModel), textCell('always'),
       textCell(contextSummary(d.max_context_tokens)), textCell(timeoutSummary(d.completion_timeout_seconds)),
       textCell(thinkingSummary(d.thinking_supported)),
       textCell('-'), actions,

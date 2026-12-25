@@ -17,7 +17,7 @@ func newUserMCPServer(id string) domain.MCPServer {
 	return domain.MCPServer{
 		ID: id, Name: "personal tools", Transport: "http",
 		BaseURL: "https://example.com/mcp", APIKey: "sk-test",
-		Enabled: true, Prompt: "Be terse.", WebGated: false,
+		Enabled: true, Prompt: "Be terse.",
 	}
 }
 
@@ -55,8 +55,8 @@ func TestCreateUserMCPServer_ThenListRoundTrips(t *testing.T) {
 	if g.ID != "srv1" || g.Name != s.Name || g.Transport != "http" || g.BaseURL != s.BaseURL || g.APIKey != s.APIKey || !g.Enabled {
 		t.Errorf("unexpected round trip: %+v", g)
 	}
-	if g.Prompt != s.Prompt || g.WebGated {
-		t.Errorf("expected Prompt/WebGated to round trip, got %+v", g)
+	if g.Prompt != s.Prompt {
+		t.Errorf("expected Prompt to round trip, got %+v", g)
 	}
 	if g.RequireApproval {
 		t.Errorf("expected RequireApproval to default to false, got %+v", g)
@@ -213,7 +213,6 @@ func TestUpdateUserMCPServer_ReplacesEditableFields(t *testing.T) {
 	s.APIKey = "sk-new"
 	s.Enabled = false
 	s.Prompt = "renamed prompt"
-	s.WebGated = true
 	s.RequireApproval = true
 	if err := repo.UpdateUserMCPServer(ctx, "alice", s); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -230,8 +229,8 @@ func TestUpdateUserMCPServer_ReplacesEditableFields(t *testing.T) {
 	if g.Name != "renamed" || g.BaseURL != s.BaseURL || g.APIKey != s.APIKey || g.Enabled {
 		t.Errorf("expected every editable field replaced, got %+v", g)
 	}
-	if g.Prompt != "renamed prompt" || !g.WebGated || !g.RequireApproval {
-		t.Errorf("expected Prompt/WebGated/RequireApproval replaced too, got %+v", g)
+	if g.Prompt != "renamed prompt" || !g.RequireApproval {
+		t.Errorf("expected Prompt/RequireApproval replaced too, got %+v", g)
 	}
 }
 

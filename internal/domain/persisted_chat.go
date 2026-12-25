@@ -34,8 +34,38 @@ type PersistedChat struct {
 	// that case, same as the existing, intentional client behavior.
 	// Non-nil is the breakdown for the most recent completed turn.
 	LastTokenUsage *ChatTokenUsage
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	// ToolSettings holds this chat's own enable/network-access choice for
+	// each individual MCP tool it has seen offered -- keyed
+	// "<serverID>/<toolName>" (see ChatToolSetting's own doc comment for
+	// why a tool name alone isn't a unique key). A nil/absent entry for a
+	// tool (including every tool for a brand-new chat, or any chat that
+	// existed before this field did) means that tool defaults to fully
+	// enabled (Enabled=true, NetworkEnabled=true) -- there is no separate
+	// "unset" state to persist, so a tool is only ever present here once a
+	// user has actually changed it away from that default. Round-trips
+	// the same way Sampling does: JSON-encoded into its own nullable
+	// column, present only while the chat is pinned.
+	ToolSettings map[string]ChatToolSetting
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+}
+
+// ChatToolSetting is one chat's own enable/network-access choice for one
+// MCP tool. Keyed in PersistedChat.ToolSettings by "<serverID>/<toolName>"
+// -- a tool name alone isn't unique across servers (e.g. two different
+// relay rows can each expose a tool literally named "run_shell").
+type ChatToolSetting struct {
+	// Enabled is false to hide this tool from the model entirely for this
+	// chat, true (the implicit default for any key absent from
+	// ToolSettings) to offer it normally.
+	Enabled bool
+	// NetworkEnabled is only meaningful for a tool whose server is a
+	// "stdio" MCPServer that can actually gate network access per call
+	// (see domain.MCPServer's Transport/Command doc comments and
+	// cmd/mcp-sandbox's run_python/run_go tools, the one real case where
+	// one process's two tools need independent network choices) --
+	// harmless and ignored for any other tool.
+	NetworkEnabled bool
 }
 
 // ChatTokenUsage mirrors application.TokenUsage field-for-field (same

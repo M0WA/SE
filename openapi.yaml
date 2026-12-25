@@ -226,10 +226,14 @@ paths:
         nothing; a turn is capped at 10 minutes.
 
         Never performs a web search or fetch itself -- ChatRequest.web_search
-        only decides which WebGated MCP servers are active, offering
-        their tools for the model to invoke. A message's role must be "user"
-        or "assistant"; "system" is rejected, reserved for server-injected
-        content the client can't override.
+        only tells every active "stdio" MCP server's process whether the Web
+        toggle is on for this turn (SE_WEB_ENABLED) and whether a
+        web-search-specific system message is injected; it no longer decides
+        which servers are active at all (every enabled, in-scope server's
+        tools are always offered -- see PersistedChat.tool_settings for the
+        per-chat, per-tool way to turn one off instead). A message's role
+        must be "user" or "assistant"; "system" is rejected, reserved for
+        server-injected content the client can't override.
 
         When ChatRequest.chat_id names one of the caller's own pinned chats,
         the SERVER also keeps that chat up to date: at job start it stores
@@ -343,6 +347,46 @@ paths:
                   mode: { type: string, enum: [chat, vision, unknown] }
                   in_progress: { type: boolean }
                   detail: { type: string }
+
+  /chat/mcp-tools:
+    get:
+      operationId: listChatMCPTools
+      tags: [search]
+      summary: List every MCP tool available to the caller, with no chat turn run
+      description: >-
+        Discovers the live catalog of MCP tools reachable by the signed-in
+        session's effective agent/server scope (the same selection POST
+        /chat itself uses) -- no completion call, no history, nothing
+        filtered by an existing PersistedChat.tool_settings, since a chat's
+        own folding box needs every tool's current state, including one
+        already turned off, to render its toggles. Same authentication as
+        POST /chat.
+      parameters:
+        - name: agent_id
+          in: query
+          required: false
+          description: >-
+            Overrides ChatEndpointOptions.default_agent_id for this lookup
+            only, same as ChatRequest.agent_id -- omit (or send empty) to
+            use that default.
+          schema: { type: string }
+      responses:
+        "200":
+          description: OK
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ChatMCPTool" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "502":
+          description: Discovery failed against the chat backend.
+          content:
+            text/plain: { schema: { type: string } }
+        "503": { $ref: "#/components/responses/NotConfigured" }
 
   /chat/jobs:
     get:
@@ -4317,13 +4361,13 @@ components:
           description: >-
             Overrides the admin-configured chat endpoint's
             web_search_enabled default for this question only -- omit to
-            use that default. Does not itself perform a search or fetch:
-            true makes every WebGated MCP server (see
-            /admin/api/mcp-servers) active for this turn, offering its
-            discovered tools (name/description/input schema, plus the
-            server's own prompt injected) as native tool-calling functions,
-            letting the model invoke one if it chooses to; false makes none
-            of them available.
+            use that default. Does not itself perform a search or fetch,
+            and no longer decides which MCP servers are active either
+            (every enabled, in-scope server's tools are always offered --
+            see tool_settings for the per-chat, per-tool way to turn one
+            off): it only tells every active "stdio" server's process
+            whether the Web toggle is on this turn (SE_WEB_ENABLED) and
+            whether a web-search-specific system message is injected.
         agent_id:
           type: string
           description: >-
@@ -4378,6 +4422,44 @@ components:
         top_p: { type: number, exclusiveMinimum: true, minimum: 0, maximum: 1 }
         top_k: { type: integer, minimum: 0 }
         max_tokens: { type: integer, minimum: 1 }
+
+    ChatToolSetting:
+      type: object
+      required: [enabled, network_enabled]
+      description: >-
+        One chat's own enable/network-access choice for one MCP tool --
+        see PersistedChatRequest.tool_settings for the key shape.
+      properties:
+        enabled:
+          type: boolean
+          description: >-
+            false hides this tool from the model entirely for this chat;
+            true (the implicit default for any key absent from
+            tool_settings) offers it normally.
+        network_enabled:
+          type: boolean
+          description: >-
+            Only meaningful for a tool whose server is network_relevant
+            (see GET /chat/mcp-tools) -- harmless and ignored otherwise.
+
+    ChatMCPTool:
+      type: object
+      required: [server_id, server_name, tool_name, network_relevant]
+      description: One MCP tool GET /chat/mcp-tools discovered for the caller.
+      properties:
+        server_id: { type: string, description: "The owning MCPServer's id." }
+        server_name: { type: string, description: "The owning MCPServer's name, for display." }
+        tool_name: { type: string, description: "The tool's own name, as the server declared it -- combine with server_id for PersistedChatRequest.tool_settings' key." }
+        network_relevant:
+          type: boolean
+          description: >-
+            True only when the owning server is transport="stdio" -- the
+            one case where a per-tool network choice
+            (ChatToolSetting.network_enabled) means anything (see
+            cmd/mcp-sandbox's run_python/run_go). An "http"/relay server's
+            tools are never network_relevant here, even though they
+            obviously use the network, since that access isn't something
+            a per-tool toggle controls.
 
     ChatJobAccepted:
       type: object
@@ -4685,8 +4767,8 @@ components:
           type: integer
           description: >-
             Sum of the estimated size of every active MCP server's own
-            prompt this turn (a server is active when enabled and, if
-            web_gated, web search is also on for this turn).
+            prompt this turn (a server is active when enabled and, for an
+            agent-scoped turn, allowed by the active agent).
         tool_definition_tokens:
           type: integer
           description: >-
@@ -4788,10 +4870,13 @@ components:
           type: boolean
           description: >-
             The "Web" toggle's default (overridable per question via
-            ChatRequest.web_search): when true, every MCP server with
-            web_gated becomes active, offering its discovered
-            tools to the model as native tool-calling functions. This
-            endpoint never performs a search or fetch itself.
+            ChatRequest.web_search): tells every active "stdio" MCP
+            server's process whether the Web toggle is on this turn, and
+            whether a web-search-specific system message is injected. This
+            endpoint never performs a search or fetch itself, and no
+            longer decides which MCP servers are active (see
+            PersistedChat.tool_settings for the per-chat, per-tool way to
+            turn one off instead).
         web_search_base_url:
           type: string
           description: >-
@@ -5127,26 +5212,6 @@ components:
             results". When non-empty and the server is active for a turn,
             it's injected as a leading system message, after the endpoint's
             persistent system_prompt. Empty adds no message.
-        web_gated:
-          type: boolean
-          description: >-
-            When true, ties this server's activation (and whether its tools
-            are offered at all) to the same effective web-search toggle
-            that gates web-search context injection (web_search_enabled,
-            overridable per-question by ChatOptions.web_search). false (the
-            default) means this server is active whenever enabled is true.
-        network_gated:
-          type: boolean
-          description: >-
-            Admin-configured servers only -- "stdio" only (a no-op on
-            "http", nothing to append args to). When true, "-network" and
-            "-host-dns" are appended to args on a turn where the effective
-            web-search toggle is on (same toggle as web_gated),
-            left off otherwise; unlike web_gated, the server
-            itself stays offered either way, so its non-network tools keep
-            working with web search off. Only meaningful for a command
-            that understands those flags (today, cmd/mcp-sandbox). false
-            (the default) leaves args exactly as configured, every turn.
         require_approval:
           type: boolean
           description: >-
@@ -5345,6 +5410,22 @@ components:
           description: >-
             The chat's own Web switch; null/absent defaults true (unlike
             thinking, there's no model-dependent default to follow).
+        tool_settings:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: "#/components/schemas/ChatToolSetting"
+          description: >-
+            The chat's own per-tool enable/network-access choices, keyed
+            "<server_id>/<tool_name>" (see GET /chat/mcp-tools for the live
+            catalog of keys a chat may set) -- a tool name alone isn't
+            unique across servers. Same full-replace convention as
+            sampling: null/absent clears every override back to the
+            implicit default (every tool enabled, network access allowed);
+            a key simply absent from a non-nil object still means that
+            one tool defaults to enabled too, since a client is only ever
+            expected to send entries a user actually changed away from
+            that default.
 
     PersistedChat:
       type: object
@@ -5369,6 +5450,15 @@ components:
             - $ref: "#/components/schemas/ChatSamplingOverride"
           description: null = follow the model.
         web_search: { type: boolean, description: "Always set; no model-dependent default." }
+        tool_settings:
+          type: object
+          nullable: true
+          additionalProperties:
+            $ref: "#/components/schemas/ChatToolSetting"
+          description: >-
+            This chat's own per-tool enable/network-access choices -- see
+            PersistedChatRequest.tool_settings. null = no override for any
+            tool (every tool defaults to enabled, network access allowed).
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         token_usage:

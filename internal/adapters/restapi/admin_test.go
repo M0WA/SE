@@ -6003,7 +6003,6 @@ type mcpServerResp struct {
 	HasAPIKey       bool     `json:"has_api_key"`
 	Enabled         bool     `json:"enabled"`
 	Prompt          string   `json:"prompt"`
-	WebGated        bool     `json:"web_gated"`
 	RequireApproval bool     `json:"require_approval"`
 	Kind            string   `json:"kind,omitempty"`
 }
@@ -6114,7 +6113,7 @@ func TestHandleAdminMCPServers_CreateThenList(t *testing.T) {
 
 	code, created := createTestMCPServer(t, h, cookie, map[string]interface{}{
 		"name": "Web Tools", "transport": "stdio", "command": "/usr/bin/searchengine-mcp-web", "args": []string{"--flag"}, "enabled": true,
-		"prompt": "Prefer the top 3 results.", "web_gated": true,
+		"prompt": "Prefer the top 3 results.",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", code)
@@ -6125,8 +6124,8 @@ func TestHandleAdminMCPServers_CreateThenList(t *testing.T) {
 	if created.Command != "/usr/bin/searchengine-mcp-web" || len(created.Args) != 1 || created.Args[0] != "--flag" || !created.Enabled {
 		t.Errorf("expected every field round tripped in the create response, got %+v", created)
 	}
-	if created.Prompt != "Prefer the top 3 results." || !created.WebGated {
-		t.Errorf("expected prompt and web_gated round tripped in the create response, got %+v", created)
+	if created.Prompt != "Prefer the top 3 results." {
+		t.Errorf("expected prompt round tripped in the create response, got %+v", created)
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/admin/api/mcp-servers", nil)
@@ -6284,12 +6283,12 @@ func TestHandleAdminUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	h, cookie := adminAuthedHandlerWithMCPServers(t, repo)
 	_, created := createTestMCPServer(t, h, cookie, map[string]interface{}{
 		"name": "server", "transport": "stdio", "command": "a", "enabled": true,
-		"prompt": "original prompt", "web_gated": true,
+		"prompt": "original prompt",
 	})
 
 	rec := patchMCPServer(t, h, cookie, created.ID, map[string]interface{}{
 		"name": "renamed", "transport": "stdio", "command": "b", "enabled": false,
-		"prompt": "renamed prompt", "web_gated": false,
+		"prompt": "renamed prompt",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -6304,8 +6303,8 @@ func TestHandleAdminUpdateMCPServer_ReplacesEditableFields(t *testing.T) {
 	if resp.Name != "renamed" || resp.Command != "b" || resp.Enabled {
 		t.Errorf("expected every editable field replaced, got %+v", resp)
 	}
-	if resp.Prompt != "renamed prompt" || resp.WebGated {
-		t.Errorf("expected prompt and web_gated replaced, got %+v", resp)
+	if resp.Prompt != "renamed prompt" {
+		t.Errorf("expected prompt replaced, got %+v", resp)
 	}
 }
 
@@ -6333,22 +6332,22 @@ func TestHandleAdminUpdateMCPServer_LowercasesLocalName(t *testing.T) {
 	}
 }
 
-// TestHandleAdminMCPServers_PromptAndWebGatedRoundTrip proves the
-// prompt/web_gated fields flow through create/get/update
-// unchanged -- backed by fakeMCPServerStore, not the real sqlrepo table.
-func TestHandleAdminMCPServers_PromptAndWebGatedRoundTrip(t *testing.T) {
+// TestHandleAdminMCPServers_PromptRoundTrip proves the prompt field flows
+// through create/get/update unchanged -- backed by fakeMCPServerStore, not
+// the real sqlrepo table.
+func TestHandleAdminMCPServers_PromptRoundTrip(t *testing.T) {
 	store := &fakeMCPServerStore{}
 	h, cookie := adminAuthedHandlerWithMCPServers(t, store)
 
 	code, created := createTestMCPServer(t, h, cookie, map[string]interface{}{
 		"name": "server", "transport": "stdio", "command": "a",
-		"prompt": "server prompt", "web_gated": true,
+		"prompt": "server prompt",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", code)
 	}
-	if created.Prompt != "server prompt" || !created.WebGated {
-		t.Errorf("expected prompt and web_gated in the create response, got %+v", created)
+	if created.Prompt != "server prompt" {
+		t.Errorf("expected prompt in the create response, got %+v", created)
 	}
 
 	getReq := httptest.NewRequest(http.MethodGet, "/admin/api/mcp-servers/"+created.ID, nil)
@@ -6359,13 +6358,13 @@ func TestHandleAdminMCPServers_PromptAndWebGatedRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(getRec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decoding get response: %v", err)
 	}
-	if got.Prompt != "server prompt" || !got.WebGated {
-		t.Errorf("expected prompt and web_gated in the get response, got %+v", got)
+	if got.Prompt != "server prompt" {
+		t.Errorf("expected prompt in the get response, got %+v", got)
 	}
 
 	rec := patchMCPServer(t, h, cookie, created.ID, map[string]interface{}{
 		"name": "server", "transport": "stdio", "command": "a",
-		"prompt": "updated prompt", "web_gated": false,
+		"prompt": "updated prompt",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -6374,8 +6373,8 @@ func TestHandleAdminMCPServers_PromptAndWebGatedRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("decoding update response: %v", err)
 	}
-	if updated.Prompt != "updated prompt" || updated.WebGated {
-		t.Errorf("expected prompt and web_gated replaced by PATCH, got %+v", updated)
+	if updated.Prompt != "updated prompt" {
+		t.Errorf("expected prompt replaced by PATCH, got %+v", updated)
 	}
 }
 

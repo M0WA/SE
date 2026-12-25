@@ -19,20 +19,21 @@ const (
 
 // defaultMCPServers are the stdio rows SeedDefaultMCPServers keeps present.
 // binary is the substring that identifies "a row already runs this server".
-// gated seeds the row with WebGated: "audio" is gated because its
-// transcription model is a hosted service; "vision" is not, because the
-// server itself is Web-aware (it refuses only the tools that need the
-// internet when SE_WEB_ENABLED is "0").
+// Seeded with no per-server Web gating -- "audio" (hosted transcription
+// service) and "vision" (Web-aware itself, refuses only the tools that
+// need the internet when SE_WEB_ENABLED is "0") used to differ here via
+// MCPServer.WebGated; that field is gone, replaced by per-chat, per-tool
+// settings (domain.ChatToolSetting) a user sets explicitly rather than a
+// seed-time default.
 var defaultMCPServers = []struct {
 	name    string
 	command string
 	binary  string
-	gated   bool
 }{
 	{name: "agent", command: DefaultAgentMCPCommand, binary: "mcp-agent"},
 	{name: "index", command: DefaultIndexMCPCommand, binary: "mcp-index"},
 	{name: "vision", command: DefaultVisionMCPCommand, binary: "mcp-vision"},
-	{name: "audio", command: DefaultAudioMCPCommand, binary: "mcp-audio", gated: true},
+	{name: "audio", command: DefaultAudioMCPCommand, binary: "mcp-audio"},
 }
 
 // SeedDefaultMCPServers makes sure a permanent, enabled stdio row exists for
@@ -79,7 +80,6 @@ func (r *Repository) SeedDefaultMCPServers(ctx context.Context, installed func(c
 			Command:   d.command,
 			Args:      []string{},
 			Enabled:   true,
-			WebGated:  d.gated,
 		}
 		if err := r.CreateMCPServer(ctx, row); err != nil {
 			return fmt.Errorf("seeding default mcp server %q: %w", row.ID, err)
