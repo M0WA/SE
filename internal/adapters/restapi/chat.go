@@ -420,10 +420,11 @@ func (h *Handler) startChatJob(r *http.Request, job *chatJob, req chatRequest, u
 	// connection or reload loses nothing.
 	persist := false
 	if chatID != "" && h.chats != nil {
-		if err := h.saveChatHistoryAtJobStart(r.Context(), userID, chatID, req.Messages); err != nil {
+		if toolSettings, err := h.saveChatHistoryAtJobStart(r.Context(), userID, chatID, req.Messages); err != nil {
 			log.Printf("chat job %s: saving pinned chat %s history: %v", job.id, chatID, err)
 		} else {
 			persist = true
+			opts.ToolSettings = toolSettings
 		}
 	}
 	go h.runChatJob(job, req.Messages, opts, userID, chatID, persist)
@@ -507,12 +508,22 @@ func (h *Handler) handleChat(w http.ResponseWriter, r *http.Request) {
 // saveChatHistoryAtJobStart replaces the pinned chat's stored history with
 // the job's own (extras-free) request history, keeping the display-only
 // extras of every stored message that still matches (carryMessageExtras).
-func (h *Handler) saveChatHistoryAtJobStart(ctx context.Context, userID, chatID string, messages []domain.ChatMessage) error {
+// Also returns the chat's own stored ToolSettings, so the caller can wire
+// it into ChatOptions.ToolSettings for this turn -- a client never sends
+// tool_settings with a plain POST /chat body (unlike Thinking/Sampling,
+// which it does resend every turn from its own tab state); the only place
+// a per-chat enable/network-access choice is ever recorded is the pinned
+// chat record itself (set via PATCH /account/chats/{id}), so this read is
+// the one place a real running turn can pick it up at all.
+func (h *Handler) saveChatHistoryAtJobStart(ctx context.Context, userID, chatID string, messages []domain.ChatMessage) (map[string]domain.ChatToolSetting, error) {
 	stored, err := h.chats.GetChat(ctx, userID, chatID)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return h.chats.SetChatHistory(ctx, userID, chatID, carryMessageExtras(messages, stored.History))
+	if err := h.chats.SetChatHistory(ctx, userID, chatID, carryMessageExtras(messages, stored.History)); err != nil {
+		return nil, err
+	}
+	return stored.ToolSettings, nil
 }
 
 // chatPersistTimeout bounds the pinned-chat write at the end of a job (a
