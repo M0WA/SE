@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.140 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: an http-transport MCP tool call was capped at 10s, not its real 5-minute budget by @M0WA in https://github.com/M0WA/SE/pull/515
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.139...v4.13.140
+
+
 ## v4.13.139 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
