@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.138 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix+refactor: audit batch -- 11 confirmed findings from a project-wide review by @M0WA in https://github.com/M0WA/SE/pull/511
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.137...v4.13.138
+
+
 ## v4.13.137 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
