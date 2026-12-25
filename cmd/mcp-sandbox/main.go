@@ -264,16 +264,17 @@ type runResult struct {
 func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient, toolSettings map[string]chatToolSetting) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-sandbox", Version: "1"}, nil)
 	pythonDesc, goDesc := baseToolDescriptions(network, installOnly)
+	env := toolEnv{runner: runner, files: files, toolSettings: toolSettings, network: network, installOnly: installOnly}
 
 	switch {
 	case network && systemPackages:
 		pythonDesc, goDesc = withSystemPackagesSuffix(pythonDesc, goDesc)
-		registerToolsWithSystemPackages(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+		registerToolsWithSystemPackages(server, env, pythonDesc, goDesc)
 	case network:
 		pythonDesc, goDesc = withPackagesSuffix(pythonDesc, goDesc)
-		registerToolsWithPackages(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+		registerToolsWithPackages(server, env, pythonDesc, goDesc)
 	default:
-		registerToolsPlain(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+		registerToolsPlain(server, env, pythonDesc, goDesc)
 	}
 	return server
 }
@@ -336,58 +337,70 @@ func withPackagesSuffix(pythonDesc, goDesc string) (string, string) {
 	return pythonDesc, goDesc
 }
 
+// toolEnv bundles everything registerTools* needs besides the server and
+// the two tool descriptions -- introduced so those functions stay within
+// this repo's max-parameter-count convention (go:S107) rather than taking
+// each of these as its own argument.
+type toolEnv struct {
+	runner       *dockersandbox.Runner
+	files        *filesClient
+	toolSettings map[string]chatToolSetting
+	network      bool
+	installOnly  bool
+}
+
 // registerToolsWithSystemPackages/registerToolsWithPackages/registerToolsPlain
 // each add run_python/run_go with the args type matching their own feature
 // level -- split out of newServer for the same reason as
 // baseToolDescriptions above.
-func registerToolsWithSystemPackages(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
+func registerToolsWithSystemPackages(server *mcp.Server, env toolEnv, pythonDesc, goDesc string) {
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_python", toolSettings) {
+			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_go", toolSettings) {
+			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
 		})
 }
 
-func registerToolsWithPackages(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
+func registerToolsWithPackages(server *mcp.Server, env toolEnv, pythonDesc, goDesc string) {
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_python", toolSettings) {
+			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_go", toolSettings) {
+			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
 		})
 }
 
-func registerToolsPlain(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
+func registerToolsPlain(server *mcp.Server, env toolEnv, pythonDesc, goDesc string) {
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_python", toolSettings) {
+			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
-			if toolDisabled("run_go", toolSettings) {
+			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
 		})
 }
 
