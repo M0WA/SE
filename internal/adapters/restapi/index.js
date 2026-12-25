@@ -39,7 +39,6 @@
   const chatSend = document.getElementById('chat-send');
   const chatAttachBtn = document.getElementById('chat-attach');
   const chatAttachInput = document.getElementById('chat-attach-input');
-  const chatWebSearch = document.getElementById('chat-web-search');
   const chatThinkingGroup = document.getElementById('chat-thinking-group');
   const chatThinking = document.getElementById('chat-thinking');
   const chatStop = document.getElementById('chat-stop');
@@ -83,15 +82,13 @@
       persisted: false, chatId: null,
       // thinking: null follows the model's default, a boolean is this chat's explicit choice.
       // sampling holds only the keys this chat overrides (temperature/top_p/top_k/max_tokens);
-      // an unset key follows the model. webSearch is this tab's own Web switch -- unlike
-      // thinking there's no model-dependent default, so it's always a plain boolean, defaulting
-      // true to match chat-web-search's own checked-by-default state in index.html.
+      // an unset key follows the model.
       // toolSettings holds only the "<server_id>/<tool_name>" entries this chat explicitly
       // overrides away from the default-on state (see domain.ChatToolSetting's own doc comment);
       // an absent key means both Enabled and Network access are on. Each entry mirrors the wire
       // shape directly ({enabled, network_enabled}), same convention as sampling's keys matching
       // the API field names verbatim. job is the in-flight /chat turn (see the job section).
-      thinking: null, webSearch: true, sampling: {}, toolSettings: {}, job: null,
+      thinking: null, sampling: {}, toolSettings: {}, job: null,
       ...overrides,
     };
   }
@@ -992,8 +989,7 @@
     // Reflect this tab's chosen agent in the picker -- falls back to "Default agent" if none was
     // selected, or it names an agent with no matching option (e.g. imported, or since deleted).
     chatAgentSelect.value = tab.agentId || '';
-    // This tab's own Web choice, thinking choice, sampling overrides and in-flight turn (if any).
-    chatWebSearch.checked = tab.webSearch;
+    // This tab's own thinking choice, sampling overrides and in-flight turn (if any).
     renderThinkingControl();
     renderSamplingInputs();
     renderToolSettingsInputs();
@@ -1084,7 +1080,6 @@
       tokenUsage: source.tokenUsage,
       agentId: source.agentId,
       thinking: source.thinking,
-      webSearch: source.webSearch,
       sampling: { ...source.sampling },
       toolSettings: { ...source.toolSettings },
     });
@@ -1120,7 +1115,7 @@
   function pinnedChatBody(tab) {
     return {
       title: tab.title, agent_id: tab.agentId || '', history: toPersistedHistory(tab.history),
-      thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
       tool_settings: hasToolSettings(tab.toolSettings) ? tab.toolSettings : null,
     };
   }
@@ -1235,7 +1230,7 @@
   function serializeTab(tab) {
     return JSON.stringify({
       title: tab.title, history: tab.history.filter((m) => !m.empty_answer), agent_id: tab.agentId || '',
-      thinking: tab.thinking, web_search: tab.webSearch, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
+      thinking: tab.thinking, sampling: hasSampling(tab.sampling) ? tab.sampling : null,
       tool_settings: hasToolSettings(tab.toolSettings) ? tab.toolSettings : null,
     }, null, 2);
   }
@@ -1260,9 +1255,8 @@
     const title = typeof parsed.title === 'string' && parsed.title ? parsed.title : 'Imported chat';
     const agentId = typeof parsed.agent_id === 'string' ? parsed.agent_id : '';
     const thinking = typeof parsed.thinking === 'boolean' ? parsed.thinking : null;
-    const webSearch = typeof parsed.web_search === 'boolean' ? parsed.web_search : true;
     return {
-      title: title, history: history, agentId: agentId, thinking: thinking, webSearch: webSearch,
+      title: title, history: history, agentId: agentId, thinking: thinking,
       sampling: sanitizeSampling(parsed.sampling),
       toolSettings: sanitizeToolSettings(parsed.tool_settings),
     };
@@ -1287,7 +1281,7 @@
     const parsedTab = deserializeTab(jsonText);
     const tab = makeTab({
       title: parsedTab.title, history: parsedTab.history, tokenUsage: null, agentId: parsedTab.agentId,
-      thinking: parsedTab.thinking, webSearch: parsedTab.webSearch, sampling: parsedTab.sampling,
+      thinking: parsedTab.thinking, sampling: parsedTab.sampling,
       toolSettings: parsedTab.toolSettings,
     });
     tabs.push(tab);
@@ -1513,7 +1507,6 @@
           persisted: true,
           chatId: c.id,
           thinking: typeof c.thinking === 'boolean' ? c.thinking : null,
-          webSearch: typeof c.web_search === 'boolean' ? c.web_search : true,
           sampling: sanitizeSampling(c.sampling),
           toolSettings: sanitizeToolSettings(c.tool_settings),
           tokenUsage: c.token_usage || null,
@@ -1927,17 +1920,11 @@
     tab.thinking = chatThinking.checked;
     scheduleSettingsSync(tab);
   });
-  chatWebSearch.addEventListener('change', () => {
-    const tab = activeTab();
-    tab.webSearch = chatWebSearch.checked;
-    scheduleSettingsSync(tab);
-  });
-
   // buildChatRequestBody is the POST /chat body for tab's current state. thinking goes out only
   // as an explicit choice for a model that has the switch; sampling only with the keys set.
   function buildChatRequestBody(tab, requestId) {
     const body = {
-      messages: toWireHistory(tab.history), web_search: tab.webSearch, agent_id: tab.agentId || '',
+      messages: toWireHistory(tab.history), agent_id: tab.agentId || '',
       // chat_id, only for a pinned tab -- scopes this turn's file-access token to this chat, so the
       // file-operations MCP server only sees this chat's files, and tells the server which saved
       // chat to keep up to date while the turn runs.
@@ -2547,8 +2534,7 @@
 
   // sendChatMessage appends the user's turn, renders it, then starts it server-side with the full
   // history and polls until it finishes (the returned promise resolves when the turn is over).
-  // web_search is read fresh each call, so toggling it mid-conversation only affects the current
-  // question. tab is captured once up front, so a late reply updates the RIGHT tab's history, but
+  // tab is captured once up front, so a late reply updates the RIGHT tab's history, but
   // only touches the visible DOM if that tab is still on screen -- a slow background answer can
   // never clobber whatever's currently shown.
   async function sendChatMessage(content) {

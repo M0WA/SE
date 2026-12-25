@@ -350,39 +350,6 @@ func TestChats_ToolSettingsRoundTripAndClear(t *testing.T) {
 	}
 }
 
-// TestChats_WebSearchRoundTrip proves web_search persists like any other
-// plain boolean field (unlike Thinking, never nullable at this layer --
-// "absent means true" is the REST layer's own default, applied before a
-// domain.PersistedChat is ever constructed; the repository just stores
-// whatever value it's given, true or false, same as index_vocabulary).
-func TestChats_WebSearchRoundTrip(t *testing.T) {
-	repo := newTestRepo(t)
-	ctx := context.Background()
-	createTestUser(t, repo, "alice")
-
-	off, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "off", WebSearch: false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	on, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "alice", Title: "on", WebSearch: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, err := repo.GetChat(ctx, "alice", off.ID); err != nil || got.WebSearch {
-		t.Errorf("expected WebSearch false to survive, got %+v %v", got, err)
-	}
-	if got, err := repo.GetChat(ctx, "alice", on.ID); err != nil || !got.WebSearch {
-		t.Errorf("expected WebSearch true to survive, got %+v %v", got, err)
-	}
-
-	if err := repo.UpdateChat(ctx, domain.PersistedChat{ID: off.ID, OwnerUserID: "alice", Title: "off", WebSearch: true}); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := repo.GetChat(ctx, "alice", off.ID); err != nil || !got.WebSearch {
-		t.Errorf("expected UpdateChat to flip WebSearch true, got %+v %v", got, err)
-	}
-}
-
 func TestGetChat(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()

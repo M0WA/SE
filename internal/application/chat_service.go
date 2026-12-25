@@ -103,12 +103,8 @@ type VisionConfig struct {
 // ChatOptions carries this turn's per-question overrides for Chat -- a
 // nil field falls back to the endpoint's admin-configured default; a
 // non-nil one applies for this question only, without changing the
-// global setting. See WebSearch's doc comment for the toggle itself.
+// global setting.
 type ChatOptions struct {
-	// WebSearch, when non-nil, decides for this question only whether
-	// WebGated MCP servers are active. It doesn't search or fetch
-	// itself -- it only decides which servers' tools the model is offered.
-	WebSearch *bool
 	// UserCustomPrompt, when non-empty, is injected as its own leading
 	// system message. Set by restapi.handleChat from the session's
 	// domain.User.CustomPrompt for role=user sessions only -- always empty
@@ -121,8 +117,7 @@ type ChatOptions struct {
 	UserAgent string
 	// AgentID, when non-empty, overrides
 	// domain.ChatModel.DefaultAgentID for this question only -- same
-	// empty-means-default convention as UserCustomPrompt, not WebSearch's
-	// nil-pointer one.
+	// empty-means-default convention as UserCustomPrompt.
 	AgentID string
 	// UserID, when non-empty, is whose self-service MCP servers (see
 	// ports.UserMCPServerStore) get merged into this turn's server list,
@@ -258,10 +253,9 @@ type TokenUsage struct {
 }
 
 // Chat answers history using the model resolved for this turn (see
-// applyActiveModel). opts.WebSearch, when non-nil, overrides the turn's
-// Web toggle for this question only (see effectiveWebSearch). This layer
-// never searches or fetches itself: it only offers the model tools from
-// active servers and leaves invocation to the model.
+// applyActiveModel). This layer never searches or fetches itself: it only
+// offers the model tools from active servers and leaves invocation to the
+// model.
 func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, opts ChatOptions) (ChatResult, error) {
 	if len(history) == 0 {
 		return ChatResult{}, errors.New("chat: message history must not be empty")
@@ -298,8 +292,6 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 		}
 	}
 
-	useWebSearch := effectiveWebSearch(opts)
-
 	// Best-effort, like selectActiveServers below: a lookup error or
 	// unknown/disabled id just means no agent this turn, never a failed
 	// one.
@@ -326,7 +318,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	var session ports.MCPSession
 	var discoveredTools []domain.MCPTool
 	if s.mcpTools != nil && len(activeServers) > 0 {
-		env := s.buildMCPEnv(ctx, opts, useWebSearch, activeServers)
+		env := s.buildMCPEnv(ctx, opts, activeServers)
 		session, discoveredTools = s.mcpTools.Open(ctx, activeServers, env)
 		defer session.Close()
 		// Drop any tool this chat explicitly disabled (an absent key
@@ -526,18 +518,17 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 
 // buildMCPEnv assembles the environment handed to every stdio MCP server
 // spawned for this turn (WEB_FETCH_USER_AGENT/SE_FILES_API_TOKEN/
-// SE_AGENT_API_TOKEN/SE_WEB_ENABLED/SE_CHAT_TOOL_SETTINGS_JSON, plus
-// vision/audio's own vars via addVisionEnv/addAudioEnv) -- mcp-web's own
-// SearXNG base URL and result cap are NOT among them: those are static,
-// single-server config, passed to it as its own command-line flags (its
-// row's own Args field), the same way mcp-sandbox's -network or
-// mcp-agent's -max-tasks are, not a per-turn value this layer computes
-// (see cmd/mcp-web's own doc comment). Extracted out of Chat, which was
-// growing too many inline concerns (see this repo's own Cognitive
-// complexity guidance), as a self-contained chunk: it only reads from
-// opts/useWebSearch/activeServers and writes a fresh map, nothing else in
-// Chat's state.
-func (s *ChatService) buildMCPEnv(ctx context.Context, opts ChatOptions, useWebSearch bool, activeServers []domain.MCPServer) map[string]string {
+// SE_AGENT_API_TOKEN/SE_CHAT_TOOL_SETTINGS_JSON, plus vision/audio's own
+// vars via addVisionEnv/addAudioEnv) -- mcp-web's own SearXNG base URL and
+// result cap are NOT among them: those are static, single-server config,
+// passed to it as its own command-line flags (its row's own Args field),
+// the same way mcp-sandbox's -network or mcp-agent's -max-tasks are, not a
+// per-turn value this layer computes (see cmd/mcp-web's own doc comment).
+// Extracted out of Chat, which was growing too many inline concerns (see
+// this repo's own Cognitive complexity guidance), as a self-contained
+// chunk: it only reads from opts/activeServers and writes a fresh map,
+// nothing else in Chat's state.
+func (s *ChatService) buildMCPEnv(ctx context.Context, opts ChatOptions, activeServers []domain.MCPServer) map[string]string {
 	env := map[string]string{}
 	if opts.UserAgent != "" {
 		env["WEB_FETCH_USER_AGENT"] = opts.UserAgent
@@ -547,13 +538,6 @@ func (s *ChatService) buildMCPEnv(ctx context.Context, opts ChatOptions, useWebS
 	}
 	if opts.AgentAccessToken != "" && !opts.SubAgent {
 		env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
-	}
-	// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn.
-	// mcp-vision/mcp-audio read it to refuse a hosted-model call that needs real internet
-	// access when Web is off; a server that doesn't know it simply ignores it.
-	env["SE_WEB_ENABLED"] = "0"
-	if useWebSearch {
-		env["SE_WEB_ENABLED"] = "1"
 	}
 	addChatToolSettingsEnv(env, activeServers, opts.ToolSettings)
 	s.addVisionEnv(ctx, env)
@@ -632,21 +616,6 @@ func filterToolSettings(tools []domain.MCPTool, settings map[string]domain.ChatT
 		out = append(out, t)
 	}
 	return out
-}
-
-// effectiveWebSearch resolves this turn's Web toggle: opts.WebSearch when
-// set, else on by default -- matching index.html's own checkbox default
-// ("absent means true"), the same convention PersistedChat.WebSearch
-// already uses. There is no more per-model default to fall back to: the
-// Web toggle is a turn-level choice, not a property of which model is
-// active (see domain.MCPServer.BaseURL's own doc comment for why
-// mcp-web's own config moved off domain.ChatModel entirely). Shared by
-// Chat and ListAvailableTools.
-func effectiveWebSearch(opts ChatOptions) bool {
-	if opts.WebSearch != nil {
-		return *opts.WebSearch
-	}
-	return true
 }
 
 // selectActiveServers builds this turn's active server list: every
@@ -755,7 +724,7 @@ func (s *ChatService) ListAvailableTools(ctx context.Context, opts ChatOptions) 
 		return nil, nil
 	}
 
-	env := s.buildMCPEnv(ctx, opts, effectiveWebSearch(opts), activeServers)
+	env := s.buildMCPEnv(ctx, opts, activeServers)
 	session, tools := s.mcpTools.Open(ctx, activeServers, env)
 	session.Close()
 	if opts.SubAgent {

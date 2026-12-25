@@ -105,12 +105,17 @@ func main() {
 	// doc comment. Each tool independently reports itself unconfigured
 	// (via its own Enabled flag) rather than failing the whole process,
 	// since an admin may enable only one of the two capabilities.
-	// webOff is true when the chat service marked Web off for this turn (SE_WEB_ENABLED=0). The
-	// "vision" server is not gated by the Web toggle as a whole -- vision_similarity on an attached
-	// image only searches this instance's own index -- so each tool refuses what needs the internet.
-	webOff := webOffFromEnv()
+	//
+	// SE_CHAT_TOOL_SETTINGS_JSON is set per turn by the chat service (addChatToolSettingsEnv in
+	// internal/application/chat_service.go), keyed by this server's own bare tool names
+	// ("vision_similarity"/"vision_caption") -- same mechanism cmd/mcp-sandbox already uses for its
+	// own per-tool network gating. Missing/empty/unparseable means no override at all: every tool
+	// behaves as fully network-enabled. The "vision" server is not gated as a whole -- vision_similarity
+	// on an attached image only searches this instance's own index -- so each tool checks its own
+	// setting for what actually needs the internet.
+	toolSettings := parseChatToolSettingsEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	similarity := &similarityTool{
-		webOff:     webOff,
+		networkOff: networkOff("vision_similarity", toolSettings),
 		files:      files,
 		urlFetcher: urlFetcher,
 		enabled:    bootstrap.GetEnv("VISION_SIMILARITY_ENABLED", "") == "true",
@@ -120,7 +125,7 @@ func main() {
 		http:       &http.Client{Timeout: callTimeout},
 	}
 	caption := &captionTool{
-		webOff:     webOff,
+		networkOff: networkOff("vision_caption", toolSettings),
 		files:      files,
 		urlFetcher: urlFetcher,
 		enabled:    bootstrap.GetEnv("VISION_CAPTION_ENABLED", "") == "true",
@@ -136,15 +141,44 @@ func main() {
 	}
 }
 
-// webOffFromEnv reports whether the chat service marked Web off for this turn (SE_WEB_ENABLED=0).
-// An unset or any other value means Web is on, so a server started by hand behaves as before.
-func webOffFromEnv() bool {
-	return bootstrap.GetEnv("SE_WEB_ENABLED", "") == "0"
+// chatToolSetting is one tool's entry in SE_CHAT_TOOL_SETTINGS_JSON -- mirrors
+// chatToolSettingEnvValue in internal/application/chat_service.go field for field (this package
+// can't import that one: a separate binary with no domain/sqlrepo dependency of its own), keyed
+// by bare tool name ("vision_similarity"/"vision_caption") since this process only ever sees its
+// own tools, not the "<serverID>/<toolName>" composite key chat_service.go itself uses.
+type chatToolSetting struct {
+	Enabled        bool `json:"enabled"`
+	NetworkEnabled bool `json:"network_enabled"`
+}
+
+// parseChatToolSettingsEnv parses SE_CHAT_TOOL_SETTINGS_JSON. A missing, empty, or unparseable
+// value means "no override at all" -- nil map, so every caller falls back to fully network-enabled
+// (same forgiving contract as cmd/mcp-sandbox's own parseChatToolSettingsEnv: a malformed env var
+// is a safe fallback, never a crash, and a caller that doesn't know about this feature at all --
+// e.g. cmd/e2e-check's own direct invocation -- is completely unaffected).
+func parseChatToolSettingsEnv(raw string) map[string]chatToolSetting {
+	if raw == "" {
+		return nil
+	}
+	var m map[string]chatToolSetting
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+// networkOff reports whether toolName has an explicit network_enabled=false entry in
+// toolSettings -- mirrors cmd/mcp-sandbox's own effectiveInstallOnly "ok && !NetworkEnabled"
+// convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
+// default-on contract.
+func networkOff(toolName string, toolSettings map[string]chatToolSetting) bool {
+	setting, ok := toolSettings[toolName]
+	return ok && !setting.NetworkEnabled
 }
 
 const (
-	webOffImageURLMessage = "Internet access is switched off for this chat, so an image_url cannot be fetched -- only an attached image (file_id) can be used. Tell the user to switch Web on to use a pasted image URL."
-	webOffCaptionMessage  = "vision captioning needs internet access (the captioning model is a hosted service), and internet access is switched off for this chat -- tell the user to switch Web on to get an image described"
+	networkOffImageURLMessage = "Network access is off for vision_similarity, so an image_url cannot be fetched -- only an attached image (file_id) can be used. Tell the user to turn on vision_similarity's own Network access checkbox in the chat page's Tools panel to use a pasted image URL."
+	networkOffCaptionMessage  = "vision_caption needs network access (the captioning model is a hosted service), and network access is off for this tool -- tell the user to turn on vision_caption's own Network access checkbox in the chat page's Tools panel to get an image described"
 )
 
 // newServer builds the mcp.Server exposing "vision_similarity"/
@@ -160,9 +194,9 @@ func newServer(similarity *similarityTool, caption *captionTool) *mcp.Server {
 			"vector-searching the index with it -- \"reverse image search into your own index.\" Use this " +
 			"when the user attaches an image (pass file_id) or pastes an image URL in chat (pass image_url) " +
 			"and asks what it's related to, or wants to find pages about the same subject. Returns each " +
-			"match's URL, title, and similarity score. Works with Web switched off for an attached image " +
-			"(file_id); a pasted image_url needs Web on. Reports itself unavailable if the admin hasn't " +
-			"enabled this on the Chat settings page.",
+			"match's URL, title, and similarity score. Works for an attached image (file_id) even with this " +
+			"tool's own Network access switched off; a pasted image_url needs that Network access checkbox " +
+			"on. Reports itself unavailable if the admin hasn't enabled this on the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args visionSimilarityArgs) (*mcp.CallToolResult, any, error) {
 		return toolResult(similarity.run(ctx, args))
 	})
@@ -173,8 +207,9 @@ func newServer(similarity *similarityTool, caption *captionTool) *mcp.Server {
 			"configured vision-language model. Use this when the user attaches an image (pass file_id) or " +
 			"pastes an image URL in chat (pass image_url) and asks what it shows, or asks a question about " +
 			"its content -- you cannot see the image yourself, so this is the only way to actually know what " +
-			"it contains. Needs Web switched on, because the captioning model is a hosted service. Reports " +
-			"itself unavailable if the admin hasn't configured a captioning endpoint on the Chat settings page.",
+			"it contains. Needs this tool's own Network access switched on, because the captioning model is a " +
+			"hosted service. Reports itself unavailable if the admin hasn't configured a captioning endpoint " +
+			"on the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args visionCaptionArgs) (*mcp.CallToolResult, any, error) {
 		return toolResult(caption.run(ctx, args))
 	})
@@ -340,7 +375,7 @@ func imageSource(ctx context.Context, files *filesClient, urlFetcher *urlImageFe
 // it and runs the ANN search) -- never touches an embedding endpoint or
 // the database directly.
 type similarityTool struct {
-	webOff     bool
+	networkOff bool
 	files      *filesClient
 	urlFetcher *urlImageFetcher
 	enabled    bool
@@ -361,8 +396,8 @@ func (t *similarityTool) run(ctx context.Context, args visionSimilarityArgs) (st
 	if !t.enabled {
 		return "", fmt.Errorf("vision similarity is not configured -- an admin needs to enable it on the Chat settings page")
 	}
-	if t.webOff && args.ImageURL != "" {
-		return "", errors.New(webOffImageURLMessage)
+	if t.networkOff && args.ImageURL != "" {
+		return "", errors.New(networkOffImageURLMessage)
 	}
 	img, err := imageSource(ctx, t.files, t.urlFetcher, args.FileID, args.ImageURL)
 	if err != nil {
@@ -401,7 +436,7 @@ func (t *similarityTool) run(ctx context.Context, args visionSimilarityArgs) (st
 // same image_url content-block shape httpembed.Embedder.EmbedImage sends
 // for the (different) embedding case.
 type captionTool struct {
-	webOff     bool
+	networkOff bool
 	files      *filesClient
 	urlFetcher *urlImageFetcher
 	enabled    bool
@@ -445,8 +480,8 @@ func (t *captionTool) run(ctx context.Context, args visionCaptionArgs) (string, 
 	if !t.enabled {
 		return "", fmt.Errorf("vision captioning is not configured -- an admin needs to set up a captioning endpoint on the Chat settings page")
 	}
-	if t.webOff {
-		return "", errors.New(webOffCaptionMessage)
+	if t.networkOff {
+		return "", errors.New(networkOffCaptionMessage)
 	}
 	img, err := imageSource(ctx, t.files, t.urlFetcher, args.FileID, args.ImageURL)
 	if err != nil {

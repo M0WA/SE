@@ -318,8 +318,9 @@ func TestTranscribe_EmptyFileIDIsToolError(t *testing.T) {
 	}
 }
 
-// With Web off, transcribe must not call the hosted model, nor even fetch the file.
-func TestTranscribe_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
+// With this tool's own Network access off, transcribe must not call the hosted model, nor even
+// fetch the file.
+func TestTranscribe_NetworkOffRefusesWithoutCallingTheModel(t *testing.T) {
 	var calls int
 	trSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -327,21 +328,21 @@ func TestTranscribe_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
 	}))
 	defer trSrv.Close()
 	tool := &transcribeTool{
-		webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: true,
+		networkOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: true,
 		baseURL: trSrv.URL, http: http.DefaultClient,
 	}
 	result := callTranscribe(t, tool, map[string]any{"file_id": "f1"})
-	if !result.IsError || !strings.Contains(textContent(t, result), "internet access is switched off") {
-		t.Fatalf("expected the Web-off error, got IsError=%v %q", result.IsError, textContent(t, result))
+	if !result.IsError || !strings.Contains(textContent(t, result), "network access is off") {
+		t.Fatalf("expected the network-off error, got IsError=%v %q", result.IsError, textContent(t, result))
 	}
 	if calls != 0 {
-		t.Errorf("the transcription model was called %d time(s) with Web off", calls)
+		t.Errorf("the transcription model was called %d time(s) with Network access off", calls)
 	}
 }
 
-// Not configured wins over Web off: the admin-facing hint is the more useful one.
-func TestTranscribe_NotConfiguredWinsOverWebOff(t *testing.T) {
-	tool := &transcribeTool{webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: false, http: http.DefaultClient}
+// Not configured wins over network-off: the admin-facing hint is the more useful one.
+func TestTranscribe_NotConfiguredWinsOverNetworkOff(t *testing.T) {
+	tool := &transcribeTool{networkOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: false, http: http.DefaultClient}
 	result := callTranscribe(t, tool, map[string]any{"file_id": "f1"})
 	if !result.IsError || !strings.Contains(textContent(t, result), "not configured") {
 		t.Fatalf("expected the not-configured error, got IsError=%v %q", result.IsError, textContent(t, result))
@@ -417,17 +418,30 @@ func TestNewServer_ExposesTranscribe(t *testing.T) {
 	}
 }
 
-func TestWebOffFromEnv(t *testing.T) {
-	for _, c := range []struct {
-		env  string
-		want bool
-	}{{"0", true}, {"1", false}, {"", false}, {"off", false}} {
-		t.Run("SE_WEB_ENABLED="+c.env, func(t *testing.T) {
-			t.Setenv("SE_WEB_ENABLED", c.env)
-			if got := webOffFromEnv(); got != c.want {
-				t.Errorf("webOffFromEnv() = %v, want %v", got, c.want)
-			}
-		})
+func TestParseChatToolSettingsEnv(t *testing.T) {
+	if got := parseChatToolSettingsEnv(""); got != nil {
+		t.Errorf("expected nil for an empty env var, got %+v", got)
+	}
+	if got := parseChatToolSettingsEnv("not json"); got != nil {
+		t.Errorf("expected nil for an unparseable env var, got %+v", got)
+	}
+	got := parseChatToolSettingsEnv(`{"transcribe":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]chatToolSetting{"transcribe": {Enabled: true, NetworkEnabled: false}}
+	if len(got) != len(want) || got["transcribe"] != want["transcribe"] {
+		t.Errorf("parseChatToolSettingsEnv(...) = %+v, want %+v", got, want)
+	}
+}
+
+func TestNetworkOff(t *testing.T) {
+	if networkOff("transcribe", nil) {
+		t.Error("expected a nil settings map to leave the tool network-enabled")
+	}
+	settings := map[string]chatToolSetting{"transcribe": {NetworkEnabled: false}}
+	if !networkOff("transcribe", settings) {
+		t.Error("expected transcribe to be network-off")
+	}
+	if networkOff("transcribe_other", settings) {
+		t.Error("expected a tool with no entry at all to default to network-enabled")
 	}
 }
 

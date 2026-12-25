@@ -473,28 +473,6 @@ test('switchTab to the already-active tab is a no-op (no re-render churn)', () =
   assert.equal(activeTab().id, id);
 });
 
-test('switchTab restores each tab\'s own Web checkbox state, not whatever the previous tab left it at', () => {
-  const { newChatTab, switchTab, tabs } = loadFixture();
-  const chatWebSearch = document.getElementById('chat-web-search');
-  const firstId = tabs[0].id;
-
-  // The first tab turns Web off.
-  chatWebSearch.checked = false;
-  chatWebSearch.dispatchEvent(new window.Event('change'));
-
-  // A new tab starts with Web on (the default) -- switching to it must show that, not the first
-  // tab's off state.
-  const second = newChatTab();
-  assert.equal(chatWebSearch.checked, true);
-
-  // Switching back to the first tab must restore its own off state.
-  switchTab(firstId);
-  assert.equal(chatWebSearch.checked, false);
-
-  switchTab(second.id);
-  assert.equal(chatWebSearch.checked, true);
-});
-
 test('forkActiveTab deep-copies history into a new independent tab, titled "<original> (fork)"', async () => {
   mockChatJobFetch({ result: { answer: 'first answer', tool_results: [{ tool_name: 'web_search', output: 'x' }] } });
   const { sendChatMessage, forkActiveTab, tabs, activeTab } = loadFixture();
@@ -1187,7 +1165,7 @@ test('sendChatMessage on success appends both turns to history and renders the a
   const body = JSON.parse(post.body);
   assert.match(body.request_id, /^[A-Za-z0-9_-]{1,64}$/);
   delete body.request_id;
-  assert.deepEqual(body, { messages: [{ role: 'user', content: 'what is the answer?' }], web_search: true, agent_id: '', chat_id: '' });
+  assert.deepEqual(body, { messages: [{ role: 'user', content: 'what is the answer?' }], agent_id: '', chat_id: '' });
 
   const history = activeTab().history;
   assert.equal(history.length, 2);
@@ -2195,9 +2173,13 @@ test('submitting the chat form sends the trimmed input and clears the field', as
   assert.equal(chatInput.value, '');
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(mock.posts[0].messages[0], { role: 'user', content: 'hello there' });
+  // Flush the job's own real setTimeout(0) poll (FAST_JOB_CONFIG zeroes the delay, but it is
+  // still a real timer) so it settles here rather than leaking into -- and corrupting -- a later,
+  // unrelated test's own global.fetch mock (a real, order-dependent flake once seen in this file).
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
-test('pressing Enter in chat-input submits the form', () => {
+test('pressing Enter in chat-input submits the form', async () => {
   const mock = mockChatJobFetch({ result: { answer: 'ok' } });
   loadFixture();
   const chatInput = document.getElementById('chat-input');
@@ -2205,6 +2187,11 @@ test('pressing Enter in chat-input submits the form', () => {
   chatInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   assert.equal(mock.posts.length, 1);
   assert.equal(chatInput.value, '');
+  // Flush the job's own real setTimeout(0) poll (FAST_JOB_CONFIG zeroes the delay, but it is
+  // still a real timer) so it settles here rather than leaking into -- and corrupting -- a later,
+  // unrelated test's own global.fetch mock (a real, order-dependent flake once seen in this file).
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
 test('pressing Shift+Enter in chat-input does not submit the form', () => {
@@ -2224,21 +2211,6 @@ test('pressing a non-Enter key in chat-input does not submit the form', () => {
   chatInput.value = 'hello';
   chatInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
   assert.equal(mock.posts.length, 0);
-});
-
-test('the "web" checkbox is checked by default, and sends web_search accordingly per question', async () => {
-  const { sendChatMessage } = loadFixture();
-  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
-  const chatWebSearch = document.getElementById('chat-web-search');
-  assert.equal(chatWebSearch.checked, true);
-
-  await sendChatMessage('first question');
-  assert.equal(mock.posts[0].web_search, true);
-
-  chatWebSearch.checked = false;
-  chatWebSearch.dispatchEvent(new window.Event('change'));
-  await sendChatMessage('second question');
-  assert.equal(mock.posts[1].web_search, false);
 });
 
 test('sign-out posts to /logout on click', async () => {
@@ -4565,7 +4537,7 @@ test('buildChatRequestBody builds the documented body', () => {
   tab.agentId = 'a1';
   tab.sampling = { top_k: 0 };
   assert.deepEqual(buildChatRequestBody(tab, 'rid'), {
-    messages: [{ role: 'user', content: 'hi' }], web_search: true, agent_id: 'a1', chat_id: '',
+    messages: [{ role: 'user', content: 'hi' }], agent_id: 'a1', chat_id: '',
     request_id: 'rid', sampling: { top_k: 0 },
   });
   assert.equal('request_id' in buildChatRequestBody(tab), false);

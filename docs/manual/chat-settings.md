@@ -107,7 +107,7 @@ The GPU-mode "Switch timeout" bounds a chat<->vision switch; a model reload is w
 This section has no field of its own: the budget is set per model, with Max context tokens in Models above (0 = auto-detect on save, a stored 0 = no trimming). The donut chart shows how the **active** model's budget currently splits: Global prompt (its own System prompt plus its System prompt addition), Active MCP server prompts, and the Remaining share left for the conversation history (left out when the active model's budget is 0). It is a live client-side preview, estimated by character count rather than exact tokenization, and follows an unsaved edit in an open detail form; it is not itself a saved value.
 
 > **Worth knowing:**
-> - Web search no longer gates whole MCP servers -- if a tool never shows up, check that chat's own Tools settings (see [Search & Chat](search-chat.md)) instead, not this page.
+> - There is no page-level Web toggle gating whole MCP servers (or any tool) anymore -- if a tool never shows up, check that chat's own Tools settings (see [Search & Chat](search-chat.md)) instead, not this page.
 > - The API key field is always blank on load by design — don't mistake that for the key being lost.
 > - Auto-detecting a budget (a 0 in Max context tokens) needs a row's own Base URL already filled in and reachable, and the model actually served by that backend; if the probe fails, it falls back to 0 (no trimming) rather than blocking the save.
 > - Older scripts that PATCH `/admin/api/chat-models/{id}` without the newer fields reset them to 0, empty or unset: send the whole body.
@@ -122,7 +122,7 @@ Configures what the mcp-vision MCP server's two tools can do with an image attac
 
 > **Worth knowing (Image understanding):**
 > - Both tools independently report themselves unavailable to the model (not an error, just a plain "not configured" message) when their own Enabled toggle is off or unconfigured — enabling one doesn't require the other.
-> - The vision MCP server has no server-wide web-search gating. With Web off, vision_similarity still works on an attached image (it only searches this instance's own index), while vision_caption (a hosted model) and any pasted image URL are refused with a message saying internet access is switched off.
+> - The vision MCP server has no server-wide gating of its own. Each tool is instead independently gated by its own per-chat **Network access** checkbox (see [Search & Chat](search-chat.md)'s Tools section): vision_similarity on an attached image works regardless (it only searches this instance's own index), while vision_caption (a hosted model) or vision_similarity with a pasted image URL refuses with its own Network access off.
 > - The Image analyst agent (Chat -> Agents) is the suggested starting point for using either tool from the chat page.
 > - Either tool accepts an already-attached file **or** a plain image URL the model was given (e.g. one the user pasted in chat), never both at once. A pasted URL is fetched directly by mcp-vision, guarded against SSRF the same way crawling/web_fetch are — an internal/private-network URL is always rejected.
 
@@ -141,7 +141,7 @@ Configures what the mcp-audio MCP server's `transcribe` tool can do with an audi
 | Remove the stored API key | Tick it and save to delete the stored key (for an endpoint that needs none). A key typed in the same save wins over this checkbox. |
 
 > **Worth knowing (Audio):**
-> - Transcription needs internet access, because the model is a hosted service, so it needs Web switched on for a chat. There's no server-wide gating anymore (see [MCP servers](mcp-servers.md)): the `transcribe` tool is always offered, and it refuses the call itself with a message saying internet access is switched off whenever Web is off.
+> - Transcription needs internet access, because the model is a hosted service. There's no server-wide gating (see [MCP servers](mcp-servers.md)): the `transcribe` tool is always offered, and it refuses the call itself with a message saying network access is off whenever that chat's own transcribe **Network access** checkbox (see [Search & Chat](search-chat.md)'s Tools section) is unchecked.
 > - The audio file must be attached to the chat first (the model finds its id with list_files). Files over 25 MiB are rejected with a tool error: split or compress the recording.
 > - The optional `language` argument the model passes (an ISO-639-1 code such as `de`) is a hint, not a setting on this page. Without it the model auto-detects the language.
 > - The page's Save audio settings is separate from Save vision settings and from every chat model row's own save: saving one never changes the others.

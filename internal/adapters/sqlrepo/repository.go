@@ -532,10 +532,13 @@ func (r *Repository) migrateChatColumns(ctx context.Context) error {
 	if err := r.addColumnIfMissing(ctx, "chats", existing, "last_token_usage", "last_token_usage TEXT NULL"); err != nil {
 		return err
 	}
-	// web_search is the per-chat Web toggle, unlike thinking/sampling above
-	// never nullable -- there's no "follow the model" concept for it, so a
-	// pre-existing row defaults true, matching the Web checkbox's own
-	// default in index.html.
+	// web_search was the per-chat Web toggle (unlike thinking/sampling
+	// above, never nullable -- there was no "follow the model" concept for
+	// it). The chat page's Web checkbox is gone (web_search/web_fetch are
+	// now offered like any other tool, see PersistedChat.ToolSettings), so
+	// this column is no longer read or written by any Go code -- kept
+	// here, inert, only so a deployment that already has it doesn't need a
+	// separate drop migration; a later change removes it structurally.
 	if err := r.addColumnIfMissing(ctx, "chats", existing, "web_search", "web_search BOOLEAN NOT NULL DEFAULT true"); err != nil {
 		return err
 	}

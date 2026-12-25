@@ -18,14 +18,6 @@ type PersistedChat struct {
 	// overrides (unset fields follow the model).
 	Thinking *bool
 	Sampling ChatSampling
-	// WebSearch is the chat's own Web-toggle value -- unlike Thinking,
-	// always a plain bool at this layer: there's no model-dependent
-	// "default" to follow for it. A zero-value PersistedChat (the Go zero
-	// value, false) is NOT the same as a request that omits web_search --
-	// that "absent means true" mapping (matching index.html's checkbox
-	// default) is the REST layer's own (see pinnedChatRequest.webSearchValue),
-	// applied before a PersistedChat is ever constructed.
-	WebSearch bool
 	// LastTokenUsage is the most recent completed turn's context-window
 	// token-usage breakdown, kept alongside the chat so a reload can
 	// repopulate the small usage ring without replaying the turn. Nil
@@ -60,11 +52,14 @@ type ChatToolSetting struct {
 	// ToolSettings) to offer it normally.
 	Enabled bool
 	// NetworkEnabled is only meaningful for a tool whose server is a
-	// "stdio" MCPServer that can actually gate network access per call
-	// (see domain.MCPServer's Transport/Command doc comments and
-	// cmd/mcp-sandbox's run_python/run_go tools, the one real case where
-	// one process's two tools need independent network choices) --
-	// harmless and ignored for any other tool.
+	// "stdio" MCPServer (see domain.MCPServer's Transport/Command doc
+	// comments) -- each such server's own process reads it from
+	// SE_CHAT_TOOL_SETTINGS_JSON and decides for itself what to do with
+	// it (cmd/mcp-sandbox narrows run_python/run_go to install-only mode;
+	// cmd/mcp-vision/cmd/mcp-audio refuse a tool outright instead, since
+	// each calls a hosted model over the network to do its actual work);
+	// harmless and ignored by any "http"-transport tool or any stdio
+	// server that doesn't read it at all.
 	NetworkEnabled bool
 }
 

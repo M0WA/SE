@@ -7,8 +7,8 @@ import "time"
 // only under `go test`).
 
 // AgentTokenForTest mints a normal agent token with the given claims.
-func AgentTokenForTest(h *Handler, userID, chatID, agentID string, webSearch *bool) string {
-	return h.agentTokens.issue(agentTokenRecord{userID: userID, chatID: chatID, agentID: agentID, webSearch: webSearch})
+func AgentTokenForTest(h *Handler, userID, chatID, agentID string) string {
+	return h.agentTokens.issue(agentTokenRecord{userID: userID, chatID: chatID, agentID: agentID})
 }
 
 // SubRunAgentTokenForTest mints a token marked as a sub-run's -- which

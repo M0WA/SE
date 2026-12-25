@@ -227,12 +227,13 @@ paths:
         so a client that disconnects, locks its screen or reloads loses
         nothing; a turn is capped at 10 minutes.
 
-        Never performs a web search or fetch itself -- ChatRequest.web_search
-        only tells every active "stdio" MCP server's process whether the Web
-        toggle is on for this turn (SE_WEB_ENABLED); it no longer decides
-        which servers are active at all (every enabled, in-scope server's
-        tools are always offered -- see PersistedChat.tool_settings for the
-        per-chat, per-tool way to turn one off instead). A message's role
+        Never performs a web search or fetch itself -- web_search/web_fetch
+        (like every other MCP tool) are offered whenever an enabled,
+        in-scope "stdio" MCP server exposes them; there is no page-level
+        toggle that gates them -- see PersistedChat.tool_settings for the
+        per-chat, per-tool way to turn a tool off, or (for a tool whose
+        server is "stdio") to turn its own Network access off, instead. A
+        message's role
         must be "user" or "assistant"; "system" is rejected, reserved for
         server-injected content the client can't override.
 
@@ -4320,19 +4321,6 @@ components:
           minItems: 1
           maxItems: 50
           items: { $ref: "#/components/schemas/ChatMessage" }
-        web_search:
-          type: boolean
-          description: >-
-            Overrides this turn's Web toggle default (on) for this question
-            only -- omit to use the default. Does not itself perform a search or fetch,
-            and no longer decides which MCP servers are active either
-            (every enabled, in-scope server's tools are always offered --
-            see tool_settings for the per-chat, per-tool way to turn one
-            off): it only tells every active "stdio" server's process
-            whether the Web toggle is on this turn (SE_WEB_ENABLED) -- a
-            server that reads it (e.g. mcp-vision/mcp-audio refusing a
-            hosted-model call) enforces that itself; a server that doesn't
-            know it simply ignores it.
         agent_id:
           type: string
           description: >-
@@ -5326,12 +5314,6 @@ components:
           description: >-
             The chat's own sampling overrides; null/absent (or an empty
             object) clears them. Range checked like POST /chat (400).
-        web_search:
-          type: boolean
-          nullable: true
-          description: >-
-            The chat's own Web switch; null/absent defaults true (unlike
-            thinking, there's no model-dependent default to follow).
         tool_settings:
           type: object
           nullable: true
@@ -5371,7 +5353,6 @@ components:
           allOf:
             - $ref: "#/components/schemas/ChatSamplingOverride"
           description: null = follow the model.
-        web_search: { type: boolean, description: "Always set; no model-dependent default." }
         tool_settings:
           type: object
           nullable: true

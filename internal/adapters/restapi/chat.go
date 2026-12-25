@@ -51,10 +51,6 @@ const (
 
 type chatRequest struct {
 	Messages []domain.ChatMessage `json:"messages"`
-	// WebSearch, when present, overrides this turn's Web toggle default
-	// for this question only. Omitted (nil) defaults to on -- see
-	// application.effectiveWebSearch.
-	WebSearch *bool `json:"web_search,omitempty"`
 	// AgentID, when non-empty, overrides the serving domain.ChatModel's own
 	// DefaultAgentID for this question; empty means use the model's own default.
 	AgentID string `json:"agent_id,omitempty"`
@@ -411,8 +407,8 @@ func writeChatAdmissionError(w http.ResponseWriter, err error) {
 func (h *Handler) startChatJob(r *http.Request, job *chatJob, req chatRequest, userID, chatID string) {
 	req.ChatID = chatID
 	opts := application.ChatOptions{
-		WebSearch: req.WebSearch, UserCustomPrompt: h.userCustomPromptFor(r),
-		UserAgent: h.userAgentForMCPFetch(), AgentID: req.AgentID,
+		UserCustomPrompt: h.userCustomPromptFor(r),
+		UserAgent:        h.userAgentForMCPFetch(), AgentID: req.AgentID,
 		UserID: userID, FileAccessToken: h.fileAccessTokenFor(r.Context(), userID, chatID),
 		AgentAccessToken: h.agentAccessTokenFor(r.Context(), userID, req),
 		Thinking:         req.Thinking, Sampling: req.Sampling,

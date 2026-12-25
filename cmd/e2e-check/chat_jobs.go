@@ -251,7 +251,7 @@ func pingMessages() []map[string]string {
 // id and Location, polling reaches done with an answer and token usage;
 // invalid sampling / request_id are 400; an unauthenticated poll is 401.
 func (c *client) checkChatJobAccepted() error {
-	status, hdr, raw, err := c.postChatResp(map[string]any{"messages": pingMessages(), "web_search": false})
+	status, hdr, raw, err := c.postChatResp(map[string]any{"messages": pingMessages()})
 	if err != nil {
 		return err
 	}
@@ -322,7 +322,7 @@ func (c *client) checkChatJobForeignUser404(testUser, testUserPassword string) f
 		if testUser == "" {
 			return skip("no dedicated test user configured (test_user in credentials.json)")
 		}
-		acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}, "web_search": false})
+		acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}})
 		if err != nil {
 			return err
 		}
@@ -402,7 +402,7 @@ func checkForeignChatJobNotListed(owner, other *client, jobID string) error {
 // job then reads cancelled and never turns into an answer or an error, and a
 // second DELETE is idempotent. Reversible and cheap: no GPU switch.
 func (c *client) checkChatJobCancel() error {
-	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}, "web_search": false})
+	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}})
 	if err != nil {
 		return err
 	}
@@ -454,7 +454,7 @@ func (c *client) checkChatJobApproveContract() error {
 		return fmt.Errorf("POST %s/{unknown}/approve: expected 404, got %d: %s", pathChatJobs, status, truncate(body, 200))
 	}
 
-	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}, "web_search": false})
+	acc, err := c.startChatJob(map[string]any{"messages": []map[string]string{{"role": "user", "content": longChatPrompt}}})
 	if err != nil {
 		return err
 	}
@@ -479,7 +479,7 @@ func (c *client) checkChatJobSurvivesDisconnect() error {
 	defer transport.CloseIdleConnections()
 	dropper := &http.Client{Jar: c.http.Jar, Transport: transport, Timeout: 10 * time.Second}
 
-	payload, err := json.Marshal(map[string]any{"messages": pingMessages(), "web_search": false})
+	payload, err := json.Marshal(map[string]any{"messages": pingMessages()})
 	if err != nil {
 		return err
 	}
@@ -569,7 +569,7 @@ func (c *client) checkChatJobPinnedPersistence() error {
 	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + chat.ID) }()
 
 	reqID := fmt.Sprintf("e2e-%d-a", time.Now().UnixNano())
-	body := map[string]any{"messages": pingMessages(), "web_search": false, "chat_id": chat.ID, "request_id": reqID}
+	body := map[string]any{"messages": pingMessages(), "chat_id": chat.ID, "request_id": reqID}
 	acc, err := c.startChatJob(body)
 	if err != nil {
 		return err
@@ -609,11 +609,11 @@ func (c *client) checkChatJobPinnedPersistence() error {
 	// same chat while it runs is refused.
 	history := append(pingMessages(), map[string]string{"role": "assistant", "content": st.answer()},
 		map[string]string{"role": "user", "content": longChatPrompt})
-	running, err := c.startChatJob(map[string]any{"messages": history, "web_search": false, "chat_id": chat.ID})
+	running, err := c.startChatJob(map[string]any{"messages": history, "chat_id": chat.ID})
 	if err != nil {
 		return err
 	}
-	status, _, raw, err := c.postChatResp(map[string]any{"messages": history, "web_search": false, "chat_id": chat.ID})
+	status, _, raw, err := c.postChatResp(map[string]any{"messages": history, "chat_id": chat.ID})
 	if err != nil {
 		return err
 	}
@@ -671,7 +671,7 @@ func (c *client) checkChatExtrasPersistAcrossReload() error {
 	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + chat.ID) }()
 
 	acc, err := c.startChatJob(map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}}, "web_search": false, "chat_id": chat.ID,
+		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}}, "chat_id": chat.ID,
 	})
 	if err != nil {
 		return err
@@ -730,7 +730,7 @@ func (c *client) checkChatExtrasPersistAcrossReload() error {
 			{"role": "user", "content": extrasPrompt}, {"role": "assistant", "content": st.answer()},
 			{"role": "user", "content": "Say OK."},
 		},
-		"web_search": false, "chat_id": chat.ID,
+		"chat_id": chat.ID,
 	})
 	if err != nil {
 		return err
@@ -903,7 +903,7 @@ func (c *client) checkChatOptionsContract() error {
 
 	// A thinking value is always accepted: it only takes effect on a model
 	// with the switch. Cancel at once -- only the acceptance matters here.
-	acc, err := c.startChatJob(map[string]any{"messages": pingMessages(), "web_search": false, "thinking": true})
+	acc, err := c.startChatJob(map[string]any{"messages": pingMessages(), "thinking": true})
 	if err != nil {
 		return err
 	}
@@ -916,7 +916,7 @@ func (c *client) checkChatOptionsContract() error {
 	}
 	// Above the ceiling is clamped, not an error.
 	status2, body2, err := c.chatRaw(map[string]any{
-		"messages": pingMessages(), "web_search": false, "sampling": map[string]any{"max_tokens": *ceiling + 1000},
+		"messages": pingMessages(), "sampling": map[string]any{"max_tokens": *ceiling + 1000},
 	})
 	if err != nil {
 		return err
@@ -1018,7 +1018,7 @@ func (c *client) checkChatThinkingResult() error {
 // a hard guarantee of when content appears.
 func (c *client) checkChatJobLivePartial() error {
 	acc, err := c.startChatJob(map[string]any{
-		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}}, "web_search": false,
+		"messages": []map[string]string{{"role": "user", "content": extrasPrompt}},
 	})
 	if err != nil {
 		return err
