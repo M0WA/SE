@@ -93,7 +93,12 @@ func main() {
 	// live without a restart.
 	bootstrap.PollRefresh(ctx, gpuModeCachePollInterval, func() { gpuModeService.RefreshCache(ctx) })
 
-	chatService := application.NewChatService(chatEndpoints, httpchat.New(), repo, mcpclient.New(), repo, repo, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
+	// mcpServers/userMCPServers decrypt an "http"-transport server's APIKey
+	// live per chat turn -- same reasoning as chatEndpoints/chatVision
+	// above (see bootstrap.DecryptingMCPServerStore's doc comment).
+	mcpServers := bootstrap.NewDecryptingMCPServerStore(repo, settingsEncryptionKey)
+	userMCPServers := bootstrap.NewDecryptingUserMCPServerStore(repo, settingsEncryptionKey)
+	chatService := application.NewChatService(chatEndpoints, httpchat.New(), mcpServers, mcpclient.New(), repo, userMCPServers, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
 	// Every turn uses the one chat model an administrator activated (read
 	// from the shared DB; switched via cmd/admin) ...
 	chatService.SetActiveChatModelStore(repo)

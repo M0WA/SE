@@ -516,6 +516,11 @@ func TestHandleMCPRelay_FullRoundTrip(t *testing.T) {
 		t.Fatalf("ListTools: %v", err)
 	}
 	assertRelayToolsAdvertised(t, tools.Tools, "run_shell", "read_file", "write_file")
+	for _, tool := range tools.Tools {
+		if !strings.Contains(tool.Description, relayTestServer.Name) {
+			t.Errorf("%s: description %q does not name the connected host (%q)", tool.Name, tool.Description, relayTestServer.Name)
+		}
+	}
 
 	callsArgs := map[string]map[string]any{
 		"run_shell":  {"command": "ls"},
