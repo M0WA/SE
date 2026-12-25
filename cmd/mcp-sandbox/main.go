@@ -47,6 +47,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"searchengine/internal/adapters/dockersandbox"
+	"searchengine/internal/adapters/mcptoolsettings"
 	"searchengine/internal/bootstrap"
 )
 
@@ -111,7 +112,7 @@ func main() {
 	// codeNetworkFor's own default-on contract). This is the SOLE, authoritative source deciding
 	// whether a call's own code gets real network access (see effectiveNetwork) -- there is no
 	// admin-configured ceiling to narrow within any more.
-	toolSettings := parseChatToolSettingsEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
+	toolSettings := mcptoolsettings.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	server := newServer(runner, *systemPackages, files, toolSettings)
 
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
@@ -119,36 +120,10 @@ func main() {
 	}
 }
 
-// chatToolSetting is one tool's entry in SE_CHAT_TOOL_SETTINGS_JSON -- mirrors
-// chatToolSettingEnvValue in internal/application/chat_service.go field for field (this package
-// can't import that one: a separate binary with no domain/sqlrepo dependency of its own), keyed
-// by bare tool name ("run_python"/"run_go") since this process only ever sees its own tools, not
-// the "<serverID>/<toolName>" composite key chat_service.go itself uses.
-type chatToolSetting struct {
-	Enabled        bool `json:"enabled"`
-	NetworkEnabled bool `json:"network_enabled"`
-}
-
-// parseChatToolSettingsEnv parses SE_CHAT_TOOL_SETTINGS_JSON. A missing, empty, or unparseable
-// value means "no override at all" -- nil map, so every caller falls back exactly to this
-// server's pre-existing behavior (same forgiving contract as envBool/envDuration above: a
-// malformed env var is a safe fallback, never a crash, and a caller that doesn't know about this
-// feature at all -- e.g. cmd/e2e-check's own direct invocation -- is completely unaffected).
-func parseChatToolSettingsEnv(raw string) map[string]chatToolSetting {
-	if raw == "" {
-		return nil
-	}
-	var m map[string]chatToolSetting
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil
-	}
-	return m
-}
-
 // toolDisabled reports whether toolName has an explicit enabled=false entry in toolSettings. A
 // missing entry (nil map or no key) defaults to enabled, matching domain.ChatToolSetting's own
 // default-on contract.
-func toolDisabled(toolName string, toolSettings map[string]chatToolSetting) bool {
+func toolDisabled(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting) bool {
 	setting, ok := toolSettings[toolName]
 	return ok && !setting.Enabled
 }
@@ -171,7 +146,7 @@ func toolDisabledResult(toolName string) *mcp.CallToolResult {
 // network_enabled:false entry for this tool name in SE_CHAT_TOOL_SETTINGS_JSON. This is now the
 // SOLE, authoritative decision for the code's own network access -- there is no admin-configured
 // ceiling it narrows within any more.
-func codeNetworkFor(toolName string, toolSettings map[string]chatToolSetting) bool {
+func codeNetworkFor(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting) bool {
 	setting, ok := toolSettings[toolName]
 	return !(ok && !setting.NetworkEnabled)
 }
@@ -196,7 +171,7 @@ func requestsInstall(packages, systemPackages []string) bool {
 //	true        | true         | true    | false        (full network, matches the default anyway)
 //	false       | false        | false   | false        (no network needed, none given)
 //	false       | true         | true    | true         (install-only: code stays isolated)
-func effectiveNetwork(toolName string, toolSettings map[string]chatToolSetting, wantsInstall bool) (network, installOnly bool) {
+func effectiveNetwork(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting, wantsInstall bool) (network, installOnly bool) {
 	codeNetwork := codeNetworkFor(toolName, toolSettings)
 	network = codeNetwork || wantsInstall
 	installOnly = wantsInstall && !codeNetwork
@@ -282,7 +257,7 @@ type runResult struct {
 // full network when it's nil/empty/missing an entry (see codeNetworkFor). Each tool's own
 // description is built from its own codeNetworkFor result, since the two tools can be set
 // independently (each has its own entry in SE_CHAT_TOOL_SETTINGS_JSON).
-func newServer(runner *dockersandbox.Runner, systemPackages bool, files *filesClient, toolSettings map[string]chatToolSetting) *mcp.Server {
+func newServer(runner *dockersandbox.Runner, systemPackages bool, files *filesClient, toolSettings map[string]mcptoolsettings.ToolSetting) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-sandbox", Version: "1"}, nil)
 	pythonDesc, goDesc := baseToolDescriptions(
 		codeNetworkFor("run_python", toolSettings),
@@ -375,7 +350,7 @@ func withPackagesSuffix(pythonDesc, goDesc string) (string, string) {
 type toolEnv struct {
 	runner       *dockersandbox.Runner
 	files        *filesClient
-	toolSettings map[string]chatToolSetting
+	toolSettings map[string]mcptoolsettings.ToolSetting
 }
 
 // registerToolsWithSystemPackages/registerToolsWithPackages each add run_python/run_go with the

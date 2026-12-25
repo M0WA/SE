@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"searchengine/internal/adapters/dockersandbox"
+	"searchengine/internal/adapters/mcptoolsettings"
 )
 
 // requireDockerTests mirrors internal/adapters/dockersandbox's own gate --
@@ -31,9 +32,9 @@ func requireDockerTests(t *testing.T) {
 // toolSettings is variadic purely so every call site that doesn't care about per-tool settings
 // can omit it -- at most one value is ever passed. There is no more admin network flag to pass:
 // each tool call's own network access is decided solely by toolSettings, see effectiveNetwork.
-func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, systemPackages bool, files *filesClient, toolSettings ...map[string]chatToolSetting) *mcp.ClientSession {
+func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, systemPackages bool, files *filesClient, toolSettings ...map[string]mcptoolsettings.ToolSetting) *mcp.ClientSession {
 	t.Helper()
-	var settings map[string]chatToolSetting
+	var settings map[string]mcptoolsettings.ToolSetting
 	if len(toolSettings) > 0 {
 		settings = toolSettings[0]
 	}
@@ -183,7 +184,7 @@ func TestRunPythonTool_NetworkAllowedByDefault(t *testing.T) {
 func TestRunPythonTool_NetworkBlockedWhenExplicitlyDisabled(t *testing.T) {
 	requireDockerTests(t)
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{"code": "import urllib.request\ntry:\n" +
@@ -213,10 +214,10 @@ func TestListTools_PackagesParamAlwaysPresent(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		settings map[string]chatToolSetting
+		settings map[string]mcptoolsettings.ToolSetting
 	}{
 		{"no settings at all (default-on code network)", nil},
-		{"this tool's own Network access explicitly off", map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}, "run_go": {Enabled: true, NetworkEnabled: false}}},
+		{"this tool's own Network access explicitly off", map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}, "run_go": {Enabled: true, NetworkEnabled: false}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -562,7 +563,7 @@ func TestRunPythonTool_FileIDsWithoutASignedInUserIsAToolError(t *testing.T) {
 // always get network regardless, still offers "packages", and does not claim the code itself has
 // network access.
 func TestListTools_DescribesCodeNetworkOffStillOffersPackages(t *testing.T) {
-	settings := map[string]chatToolSetting{
+	settings := map[string]mcptoolsettings.ToolSetting{
 		"run_python": {Enabled: true, NetworkEnabled: false},
 		"run_go":     {Enabled: true, NetworkEnabled: false},
 	}
@@ -589,19 +590,19 @@ func TestListTools_DescribesCodeNetworkOffStillOffersPackages(t *testing.T) {
 }
 
 func TestParseChatToolSettingsEnv(t *testing.T) {
-	if got := parseChatToolSettingsEnv(""); got != nil {
+	if got := mcptoolsettings.ParseEnv(""); got != nil {
 		t.Errorf("expected nil for an empty env var, got %+v", got)
 	}
-	if got := parseChatToolSettingsEnv("not json"); got != nil {
+	if got := mcptoolsettings.ParseEnv("not json"); got != nil {
 		t.Errorf("expected nil for an unparseable env var, got %+v", got)
 	}
-	got := parseChatToolSettingsEnv(`{"run_python":{"enabled":false,"network_enabled":true},"run_go":{"enabled":true,"network_enabled":false}}`)
-	want := map[string]chatToolSetting{
+	got := mcptoolsettings.ParseEnv(`{"run_python":{"enabled":false,"network_enabled":true},"run_go":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]mcptoolsettings.ToolSetting{
 		"run_python": {Enabled: false, NetworkEnabled: true},
 		"run_go":     {Enabled: true, NetworkEnabled: false},
 	}
 	if len(got) != len(want) || got["run_python"] != want["run_python"] || got["run_go"] != want["run_go"] {
-		t.Errorf("parseChatToolSettingsEnv(...) = %+v, want %+v", got, want)
+		t.Errorf("mcptoolsettings.ParseEnv(...) = %+v, want %+v", got, want)
 	}
 }
 
@@ -609,7 +610,7 @@ func TestToolDisabled(t *testing.T) {
 	if toolDisabled("run_python", nil) {
 		t.Error("expected a nil settings map to leave every tool enabled")
 	}
-	settings := map[string]chatToolSetting{"run_python": {Enabled: false}, "run_go": {Enabled: true}}
+	settings := map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: false}, "run_go": {Enabled: true}}
 	if !toolDisabled("run_python", settings) {
 		t.Error("expected run_python to be disabled")
 	}
@@ -625,7 +626,7 @@ func TestCodeNetworkFor(t *testing.T) {
 	if !codeNetworkFor("run_python", nil) {
 		t.Error("expected a nil settings map to default every tool's code to network-on")
 	}
-	settings := map[string]chatToolSetting{"run_python": {NetworkEnabled: false}, "run_go": {NetworkEnabled: true}}
+	settings := map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: false}, "run_go": {NetworkEnabled: true}}
 	if codeNetworkFor("run_python", settings) {
 		t.Error("expected an explicit network_enabled:false to turn this tool's code network off")
 	}
@@ -655,7 +656,7 @@ func TestEffectiveNetwork(t *testing.T) {
 	cases := []struct {
 		name            string
 		toolName        string
-		settings        map[string]chatToolSetting
+		settings        map[string]mcptoolsettings.ToolSetting
 		wantsInstall    bool
 		wantNetwork     bool
 		wantInstallOnly bool
@@ -663,15 +664,15 @@ func TestEffectiveNetwork(t *testing.T) {
 		{"no settings, no packages: default-on code network, nothing to install", "run_python", nil, false, true, false},
 		{"no settings, with packages: still full network, matches the default anyway", "run_python", nil, true, true, false},
 		{"explicit network off, no packages: no network needed, none given", "run_python",
-			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, false, false, false},
+			map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: false}}, false, false, false},
 		{"explicit network off, with packages: install-only, code stays isolated", "run_python",
-			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, true, true},
+			map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: false}}, true, true, true},
 		{"explicit network on, with packages: full network, matches the default anyway", "run_python",
-			map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, true, true, false},
+			map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: true}}, true, true, false},
 		{"explicit network on, no packages: full network, nothing to install", "run_python",
-			map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, false, true, false},
+			map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: true}}, false, true, false},
 		{"a different tool's network-off setting doesn't affect this one", "run_go",
-			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, true, false},
+			map[string]mcptoolsettings.ToolSetting{"run_python": {NetworkEnabled: false}}, true, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -690,7 +691,7 @@ func TestEffectiveNetwork(t *testing.T) {
 // a disabled tool must never get as far as spawning a container.
 func TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun(t *testing.T) {
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "print('should never run')"},
@@ -711,7 +712,7 @@ func TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun(t *testing.T) {
 func TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled(t *testing.T) {
 	requireDockerTests(t)
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: false}})
 	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_go",
@@ -732,7 +733,7 @@ func TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled(t *testing.T
 func TestRunPythonTool_PerToolNetworkDisabledBlocksCodeNetwork(t *testing.T) {
 	requireDockerTests(t)
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{"code": "import urllib.request\ntry:\n" +
@@ -760,7 +761,7 @@ func TestRunPythonTool_PerToolNetworkDisabledBlocksCodeNetwork(t *testing.T) {
 func TestRunPythonTool_NetworkDisabledDoesNotBreakCodeThatDoesntNeedNetwork(t *testing.T) {
 	requireDockerTests(t)
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "print('ran fine')"},
@@ -779,7 +780,7 @@ func TestRunPythonTool_NetworkDisabledDoesNotBreakCodeThatDoesntNeedNetwork(t *t
 func TestRunPythonTool_InstallOnlyBlocksNetworkForTheCode(t *testing.T) {
 	requireDockerTests(t)
 	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, nil,
-		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
+		map[string]mcptoolsettings.ToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{

@@ -37,6 +37,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"searchengine/internal/adapters/mcptoolsettings"
 	"searchengine/internal/adapters/netguard"
 	"searchengine/internal/bootstrap"
 )
@@ -113,7 +114,7 @@ func main() {
 	// behaves as fully network-enabled. The "vision" server is not gated as a whole -- vision_similarity
 	// on an attached image only searches this instance's own index -- so each tool checks its own
 	// setting for what actually needs the internet.
-	toolSettings := parseChatToolSettingsEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
+	toolSettings := mcptoolsettings.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	similarity := &similarityTool{
 		networkOff: networkOff("vision_similarity", toolSettings),
 		files:      files,
@@ -141,37 +142,11 @@ func main() {
 	}
 }
 
-// chatToolSetting is one tool's entry in SE_CHAT_TOOL_SETTINGS_JSON -- mirrors
-// chatToolSettingEnvValue in internal/application/chat_service.go field for field (this package
-// can't import that one: a separate binary with no domain/sqlrepo dependency of its own), keyed
-// by bare tool name ("vision_similarity"/"vision_caption") since this process only ever sees its
-// own tools, not the "<serverID>/<toolName>" composite key chat_service.go itself uses.
-type chatToolSetting struct {
-	Enabled        bool `json:"enabled"`
-	NetworkEnabled bool `json:"network_enabled"`
-}
-
-// parseChatToolSettingsEnv parses SE_CHAT_TOOL_SETTINGS_JSON. A missing, empty, or unparseable
-// value means "no override at all" -- nil map, so every caller falls back to fully network-enabled
-// (same forgiving contract as cmd/mcp-sandbox's own parseChatToolSettingsEnv: a malformed env var
-// is a safe fallback, never a crash, and a caller that doesn't know about this feature at all --
-// e.g. cmd/e2e-check's own direct invocation -- is completely unaffected).
-func parseChatToolSettingsEnv(raw string) map[string]chatToolSetting {
-	if raw == "" {
-		return nil
-	}
-	var m map[string]chatToolSetting
-	if err := json.Unmarshal([]byte(raw), &m); err != nil {
-		return nil
-	}
-	return m
-}
-
 // networkOff reports whether toolName has an explicit network_enabled=false entry in
 // toolSettings -- mirrors cmd/mcp-sandbox's own codeNetworkFor "ok && !NetworkEnabled"
 // convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
 // default-on contract.
-func networkOff(toolName string, toolSettings map[string]chatToolSetting) bool {
+func networkOff(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting) bool {
 	setting, ok := toolSettings[toolName]
 	return ok && !setting.NetworkEnabled
 }
