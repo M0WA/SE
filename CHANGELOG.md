@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.144 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* refactor: remove all legacy schema-migration code from sqlrepo by @M0WA in https://github.com/M0WA/SE/pull/524
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.143...v4.13.144
+
+
 ## v4.13.143 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
