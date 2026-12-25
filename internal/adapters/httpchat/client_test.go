@@ -54,7 +54,7 @@ func TestComplete_Success(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, APIKey: "secret-key", Model: "test-model"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, APIKey: "secret-key", Model: "test-model"}
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 
 	msg, err := c.Complete(context.Background(), endpoint, messages, nil)
@@ -88,7 +88,7 @@ func TestComplete_TrimsTrailingSlashFromBaseURL(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL + "/", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL + "/", Model: "m"}
 	if _, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestComplete_NoAuthHeaderWhenAPIKeyEmpty(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"} // APIKey left empty
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"} // APIKey left empty
 	if _, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestComplete_NonSuccessStatus(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", APIKey: "secret-key"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m", APIKey: "secret-key"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for non-2xx status")
@@ -148,7 +148,7 @@ func TestComplete_NonSuccessStatusLongBodyNoAPIKey(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"} // no APIKey
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"} // no APIKey
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for non-2xx status")
@@ -166,7 +166,7 @@ func TestComplete_MalformedJSONBody(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for malformed JSON body")
@@ -181,7 +181,7 @@ func TestComplete_EmptyChoicesArray(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for empty choices array")
@@ -190,7 +190,7 @@ func TestComplete_EmptyChoicesArray(t *testing.T) {
 
 func TestComplete_RequestBuildError(t *testing.T) {
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: "http://\x7f invalid", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://\x7f invalid", Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid base URL")
@@ -208,7 +208,7 @@ func TestComplete_ReadBodyError(t *testing.T) {
 	defer srv.Close()
 
 	c := &httpchat.Client{HTTPClient: &http.Client{Transport: erroringBodyTransport{base: http.DefaultTransport}}}
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error when reading the response body fails")
@@ -221,7 +221,7 @@ func TestComplete_ReadBodyError(t *testing.T) {
 func TestComplete_NetworkError(t *testing.T) {
 	c := httpchat.New()
 	// Nothing listens here -- connection refused.
-	endpoint := domain.ChatEndpoint{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://127.0.0.1:1", Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected error for unreachable endpoint")
@@ -253,7 +253,7 @@ func TestModelMaxContextTokens_MatchesRequestedModel(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, APIKey: "secret-key", Model: "test-model"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, APIKey: "secret-key", Model: "test-model"}
 	tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -280,7 +280,7 @@ func TestModelMaxContextTokens_FallsBackToFirstEntryWhenNoIDMatches(t *testing.T
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "requested-model"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "requested-model"}
 	tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -299,7 +299,7 @@ func TestModelMaxContextTokens_NoPositiveValueReportsNotOK(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -316,7 +316,7 @@ func TestModelMaxContextTokens_EmptyDataReportsNotOK(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -335,7 +335,7 @@ func TestModelMaxContextTokens_NoAuthHeaderWhenAPIKeyEmpty(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"} // APIKey left empty
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"} // APIKey left empty
 	if _, _, err := c.ModelMaxContextTokens(context.Background(), endpoint); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -352,7 +352,7 @@ func TestModelMaxContextTokens_NonSuccessStatus(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", APIKey: "secret-key"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m", APIKey: "secret-key"}
 	_, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err == nil {
 		t.Fatal("expected error for non-2xx status")
@@ -372,7 +372,7 @@ func TestModelMaxContextTokens_MalformedJSONBody(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	if _, _, err := c.ModelMaxContextTokens(context.Background(), endpoint); err == nil {
 		t.Fatal("expected error for malformed JSON body")
 	}
@@ -380,7 +380,7 @@ func TestModelMaxContextTokens_MalformedJSONBody(t *testing.T) {
 
 func TestModelMaxContextTokens_RequestBuildError(t *testing.T) {
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: "http://\x7f invalid", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://\x7f invalid", Model: "m"}
 	if _, _, err := c.ModelMaxContextTokens(context.Background(), endpoint); err == nil {
 		t.Fatal("expected error for invalid base URL")
 	}
@@ -388,7 +388,7 @@ func TestModelMaxContextTokens_RequestBuildError(t *testing.T) {
 
 func TestModelMaxContextTokens_NetworkError(t *testing.T) {
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://127.0.0.1:1", Model: "m"}
 	if _, _, err := c.ModelMaxContextTokens(context.Background(), endpoint); err == nil {
 		t.Fatal("expected error for unreachable endpoint")
 	}
@@ -401,7 +401,7 @@ func TestModelMaxContextTokens_ReadBodyError(t *testing.T) {
 	defer srv.Close()
 
 	c := &httpchat.Client{HTTPClient: &http.Client{Transport: erroringBodyTransport{base: http.DefaultTransport}}}
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	_, _, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err == nil {
 		t.Fatal("expected error when reading the response body fails")
@@ -420,7 +420,7 @@ func TestModelMaxContextTokens_NilHTTPClient(t *testing.T) {
 	defer srv.Close()
 
 	c := &httpchat.Client{} // HTTPClient left nil
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	tokens, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err != nil {
 		t.Fatalf("unexpected error with nil HTTPClient: %v", err)
@@ -441,7 +441,7 @@ func TestComplete_NilHTTPClient(t *testing.T) {
 	defer srv.Close()
 
 	c := &httpchat.Client{} // HTTPClient left nil
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	msg, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error with nil HTTPClient: %v", err)
@@ -452,7 +452,7 @@ func TestComplete_NilHTTPClient(t *testing.T) {
 }
 
 // TestComplete_CompletionTimeoutSecondsAppliesPerCallDeadline proves
-// domain.ChatEndpoint.CompletionTimeoutSeconds actually bounds the
+// domain.ChatModel.CompletionTimeoutSeconds actually bounds the
 // individual call, not just the shared *http.Client's own generous
 // safety-ceiling timeout -- a slow server outlives a short configured
 // value and Complete returns a deadline error instead of waiting on the
@@ -469,7 +469,7 @@ func TestComplete_CompletionTimeoutSecondsAppliesPerCallDeadline(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 1}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 1}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected a deadline error from a 1s configured timeout against a slower server, got nil")
@@ -494,7 +494,7 @@ func TestComplete_ZeroCompletionTimeoutSecondsUsesDefault(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"} // CompletionTimeoutSeconds left 0
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"} // CompletionTimeoutSeconds left 0
 	msg, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -511,7 +511,7 @@ func TestComplete_ZeroCompletionTimeoutSecondsUsesDefault(t *testing.T) {
 // legitimate self-hosted use (unlike an ordinary private address).
 func TestComplete_BlocksCloudMetadataEndpoint(t *testing.T) {
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: "http://169.254.169.254", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://169.254.169.254", Model: "m"}
 	_, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil {
 		t.Fatal("expected the cloud metadata endpoint to be rejected")
@@ -523,7 +523,7 @@ func TestComplete_BlocksCloudMetadataEndpoint(t *testing.T) {
 
 func TestModelMaxContextTokens_BlocksCloudMetadataEndpoint(t *testing.T) {
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: "http://169.254.169.254", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://169.254.169.254", Model: "m"}
 	_, ok, err := c.ModelMaxContextTokens(context.Background(), endpoint)
 	if err == nil {
 		t.Fatal("expected the cloud metadata endpoint to be rejected")
@@ -552,7 +552,7 @@ func TestComplete_SendsToolsAndToolChoiceWhenToolsNonEmpty(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	tools := []domain.ToolDef{{Name: "web_search", Description: "Search the web.", Parameters: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}}}`)}}
 	if _, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, tools); err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -591,7 +591,7 @@ func TestComplete_OmitsToolsAndToolChoiceWhenToolsEmpty(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	if _, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -626,7 +626,7 @@ func TestComplete_ParsesToolCallsFromResponse(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	tools := []domain.ToolDef{{Name: "web_search", Parameters: json.RawMessage(`{}`)}}
 	msg, err := c.Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, tools)
 	if err != nil {
@@ -660,7 +660,7 @@ func TestComplete_SendsToolCallsAndToolCallIDOnFollowUpMessages(t *testing.T) {
 	defer srv.Close()
 
 	c := httpchat.New()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m"}
 	messages := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: "hi"},
 		{Role: domain.ChatRoleAssistant, ToolCalls: []domain.ToolCall{{ID: "call_1", Name: "web_search", Arguments: `{"query":"x"}`}}},
@@ -705,12 +705,12 @@ func modelsServer(t *testing.T, data []map[string]interface{}) *httptest.Server 
 
 func completionBodyFor(t *testing.T, sampling domain.ChatSampling) map[string]interface{} {
 	t.Helper()
-	return completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", Sampling: sampling})
+	return completionBodyForEndpoint(t, domain.ChatModel{Model: "m", Sampling: sampling})
 }
 
 // completionBodyForEndpoint sends one completion with endpoint (BaseURL is
 // filled in) and returns the decoded request body the server saw.
-func completionBodyForEndpoint(t *testing.T, endpoint domain.ChatEndpoint) map[string]interface{} {
+func completionBodyForEndpoint(t *testing.T, endpoint domain.ChatModel) map[string]interface{} {
 	t.Helper()
 	var got map[string]interface{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -768,14 +768,14 @@ func TestComplete_SendsChatTemplateKwargsOnlyWhenThinkingSet(t *testing.T) {
 		want bool
 	}{{"enabled", &yes, true}, {"disabled", &no, false}} {
 		t.Run(c.name, func(t *testing.T) {
-			body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m", EnableThinking: c.v})
+			body := completionBodyForEndpoint(t, domain.ChatModel{Model: "m", EnableThinking: c.v})
 			kw, ok := body["chat_template_kwargs"].(map[string]interface{})
 			if !ok || len(kw) != 1 || kw["enable_thinking"] != c.want {
 				t.Errorf("want chat_template_kwargs {enable_thinking:%v}, got %v", c.want, body["chat_template_kwargs"])
 			}
 		})
 	}
-	body := completionBodyForEndpoint(t, domain.ChatEndpoint{Model: "m"})
+	body := completionBodyForEndpoint(t, domain.ChatModel{Model: "m"})
 	if _, ok := body["chat_template_kwargs"]; ok {
 		t.Errorf("chat_template_kwargs must be omitted when EnableThinking is nil, got %v", body["chat_template_kwargs"])
 	}
@@ -787,7 +787,7 @@ func TestModelMaxContextTokensExact_MatchesOnlyTheExactID(t *testing.T) {
 		{"id": "wanted", "max_model_len": 32768},
 	})
 	c := httpchat.New()
-	tokens, ok, err := c.ModelMaxContextTokensExact(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "wanted"})
+	tokens, ok, err := c.ModelMaxContextTokensExact(context.Background(), domain.ChatModel{BaseURL: srv.URL, Model: "wanted"})
 	if err != nil || !ok || tokens != 32768 {
 		t.Errorf("got (%d, %v, %v), want (32768, true, nil)", tokens, ok, err)
 	}
@@ -795,7 +795,7 @@ func TestModelMaxContextTokensExact_MatchesOnlyTheExactID(t *testing.T) {
 
 func TestModelMaxContextTokensExact_NoMatchIsNotOKWhileNonExactFallsBack(t *testing.T) {
 	srv := modelsServer(t, []map[string]interface{}{{"id": "served", "max_model_len": 32768}})
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "not-served"}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "not-served"}
 	c := httpchat.New()
 	if tokens, ok, err := c.ModelMaxContextTokensExact(context.Background(), endpoint); err != nil || ok || tokens != 0 {
 		t.Errorf("exact: got (%d, %v, %v), want (0, false, nil)", tokens, ok, err)
@@ -806,7 +806,7 @@ func TestModelMaxContextTokensExact_NoMatchIsNotOKWhileNonExactFallsBack(t *test
 }
 
 func TestModelMaxContextTokensExact_ErrorPassesThrough(t *testing.T) {
-	endpoint := domain.ChatEndpoint{BaseURL: "http://127.0.0.1:1", Model: "m"}
+	endpoint := domain.ChatModel{BaseURL: "http://127.0.0.1:1", Model: "m"}
 	if _, _, err := httpchat.New().ModelMaxContextTokensExact(context.Background(), endpoint); err == nil {
 		t.Fatal("expected error for unreachable endpoint")
 	}
@@ -821,7 +821,7 @@ func TestComplete_NaNSamplingFailsEncoding(t *testing.T) {
 	defer srv.Close()
 	nan := math.NaN()
 	_, err := httpchat.New().Complete(context.Background(),
-		domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", Sampling: domain.ChatSampling{Temperature: &nan}},
+		domain.ChatModel{BaseURL: srv.URL, Model: "m", Sampling: domain.ChatSampling{Temperature: &nan}},
 		[]domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "encoding request") {
 		t.Errorf("want an encoding error, got %v", err)
@@ -847,7 +847,7 @@ func reasoningServer(t *testing.T, message map[string]interface{}, bodies *[]str
 func completeReasoning(t *testing.T, message map[string]interface{}) domain.ChatMessage {
 	t.Helper()
 	srv := reasoningServer(t, message, nil)
-	msg, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"},
+	msg, err := httpchat.New().Complete(context.Background(), domain.ChatModel{BaseURL: srv.URL, Model: "m"},
 		[]domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -919,7 +919,7 @@ func TestComplete_NeverSendsReasoningUpstream(t *testing.T) {
 	srv := reasoningServer(t, map[string]interface{}{"content": "a"}, &bodies)
 	// Even a message that (by a bug elsewhere) carries Reasoning must not
 	// put it on the wire.
-	_, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"},
+	_, err := httpchat.New().Complete(context.Background(), domain.ChatModel{BaseURL: srv.URL, Model: "m"},
 		[]domain.ChatMessage{{Role: domain.ChatRoleAssistant, Content: "ans", Reasoning: "SECRET-THOUGHT"}}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -946,7 +946,7 @@ func sentMessages(t *testing.T, messages []domain.ChatMessage) [][2]string {
 		})
 	}))
 	defer srv.Close()
-	if _, err := httpchat.New().Complete(context.Background(), domain.ChatEndpoint{BaseURL: srv.URL, Model: "m"}, messages, nil); err != nil {
+	if _, err := httpchat.New().Complete(context.Background(), domain.ChatModel{BaseURL: srv.URL, Model: "m"}, messages, nil); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	out := make([][2]string, len(gotBody.Messages))
@@ -1048,7 +1048,7 @@ func TestComplete_TimeoutNamesTheLimitAndWhereToRaiseIt(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	endpoint := domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 1}
+	endpoint := domain.ChatModel{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 1}
 	_, err := httpchat.New().Complete(context.Background(), endpoint, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil || !strings.Contains(err.Error(), "did not answer within 1s") || !strings.Contains(err.Error(), "completion timeout in Chat settings") {
 		t.Fatalf("err = %v, want the model-did-not-answer message", err)
@@ -1074,7 +1074,7 @@ func TestComplete_CallerCancellationIsNotReportedAsAModelTimeout(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	_, err := httpchat.New().Complete(ctx, domain.ChatEndpoint{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 30}, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
+	_, err := httpchat.New().Complete(ctx, domain.ChatModel{BaseURL: srv.URL, Model: "m", CompletionTimeoutSeconds: 30}, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, nil)
 	if err == nil || strings.Contains(err.Error(), "did not answer within") {
 		t.Fatalf("err = %v, want a plain call error for a cancelled caller", err)
 	}

@@ -26,7 +26,7 @@ func TestSeedDefaultChatModels_PopulatesAFreshEmptyDatabase(t *testing.T) {
 		// ThinkingDefault is vestigial (see domain.ChatModel's own doc comment): thinking defaults
 		// on for every user on both rows regardless of this stored value -- see
 		// domain.ChatModel.Settings.
-		{ID: "heretic_qwen3_6_27b", Name: "Qwen3.6 27B Heretic (vLLM)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16", Enabled: true, Position: 10, MaxContextTokens: 24576, ThinkingSupported: true},
+		{ID: "heretic_qwen3_6_27b", Name: "Qwen3.6 27B Heretic (vLLM)", Model: "Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16", Enabled: true, Position: 10, IsDefault: true, MaxContextTokens: 24576, ThinkingSupported: true},
 		{ID: "huihui_qwen3_6_27b_u", Name: "Huihui Qwen3.6 27B (vLLM)", Model: "huihui-ai/Huihui-Qwen3.6-27B-abliterated", Enabled: true, Position: 20, MaxContextTokens: 24576, ThinkingSupported: true},
 	}
 	if len(got) != len(want) {

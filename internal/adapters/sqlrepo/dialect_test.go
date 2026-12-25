@@ -118,59 +118,46 @@ func TestAllDialects_UpsertSettingSQLNonEmpty(t *testing.T) {
 	}
 }
 
-func TestAllDialects_UpsertChatEndpointSQLNonEmpty(t *testing.T) {
-	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
-		if sqlrepo.NewDialect(driver).UpsertChatEndpointSQL() == "" {
-			t.Errorf("expected an upsert-chat-endpoint statement for %s", driver)
-		}
-	}
-}
-
-// TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns guards
-// the hand-maintained column list / placeholder list / update list against
-// drifting apart when a column is added.
-func TestAllDialects_UpsertChatEndpointSQLPlaceholderCountMatchesColumns(t *testing.T) {
-	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
-		q := sqlrepo.NewDialect(driver).UpsertChatEndpointSQL()
-		open, closeParen := strings.Index(q, "("), strings.Index(q, ")")
-		cols := strings.Split(q[open+1:closeParen], ",")
-		valuesStart := strings.Index(q, "VALUES (")
-		valuesEnd := valuesStart + strings.Index(q[valuesStart:], ")")
-		placeholders := strings.Split(q[valuesStart+len("VALUES ("):valuesEnd], ",")
-		if len(cols) != 21 || len(placeholders) != len(cols) {
-			t.Errorf("%s: %d columns vs %d placeholders (want 21 each)", driver, len(cols), len(placeholders))
-		}
-		for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
-			if !strings.Contains(q, c+"=") {
-				t.Errorf("%s: upsert does not update %s on conflict", driver, c)
-			}
-		}
-	}
-}
-
-// assertChatModelSettingsColumnsForDriver covers one driver's chat_endpoint
-// and chat_models CREATE TABLE statements both carrying every chat-model
-// settings column (extracted so the table-driven loop around it stays
-// within the cognitive-complexity limit).
+// assertChatModelSettingsColumnsForDriver covers one driver's chat_models
+// CREATE TABLE statement carrying every chat-model settings column,
+// including the ones promoted from the former chat_endpoint table
+// (base_url/api_key/web_search_*/system_prompt/default_agent_id/is_default)
+// -- extracted so the table-driven loop around it stays within the
+// cognitive-complexity limit.
 func assertChatModelSettingsColumnsForDriver(t *testing.T, driver string) {
 	t.Helper()
-	var endpoint, models string
+	var models string
 	for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {
-		switch {
-		case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_endpoint"):
-			endpoint = stmt
-		case strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_models"):
+		if strings.Contains(stmt, "CREATE TABLE IF NOT EXISTS chat_models") {
 			models = stmt
 		}
 	}
-	for _, c := range []string{"completion_timeout_seconds", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
-		if !strings.Contains(endpoint, c) {
-			t.Errorf("%s: chat_endpoint lacks %s", driver, c)
-		}
+	if strings.Contains(models, "chat_endpoint") {
+		t.Errorf("%s: chat_models' own CREATE TABLE statement must not reference chat_endpoint", driver)
 	}
-	for _, c := range []string{"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition", "temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default"} {
+	for _, c := range []string{
+		"is_default", "base_url", "api_key", "web_search_enabled", "web_search_base_url",
+		"web_search_result_count", "system_prompt", "default_agent_id",
+		"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition",
+		"temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default",
+	} {
 		if !strings.Contains(models, c) {
 			t.Errorf("%s: chat_models lacks %s", driver, c)
+		}
+	}
+}
+
+// TestAllDialects_CreateSchemaSQLNeverCreatesChatEndpoint proves the legacy
+// chat_endpoint table is no longer part of any dialect's fresh-install
+// schema -- only mergeChatEndpointIntoChatModels's one-time promotion
+// migration (repository.go) still knows its name, for an instance upgrading
+// from before this release's merge.
+func TestAllDialects_CreateSchemaSQLNeverCreatesChatEndpoint(t *testing.T) {
+	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
+		for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {
+			if strings.Contains(stmt, "chat_endpoint") {
+				t.Errorf("%s: CreateSchemaSQL must not create chat_endpoint, found: %s", driver, stmt)
+			}
 		}
 	}
 }

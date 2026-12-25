@@ -17,73 +17,39 @@
 <div class="admin-shell">
 <nav class="admin-rail" id="admin-rail" aria-label="Admin sections"></nav>
 <main>
-  <p class="lede" style="margin: 0 0 1.5rem;">The chat-completions backend the public search page's Chat mode talks to, and whether it grounds its answers in a live web search -- this instance's own index can be blended into those results too, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than as a separate mechanism here.</p>
+  <p class="lede" style="margin: 0 0 1.5rem;">Every chat model is its own independent row below: its own connection (base URL/API key), web search, system prompt, agent and sampling settings -- none of it shared with any other row. Exactly one row is flagged Default, used whenever no other model is explicitly activated. This instance's own index can be blended into chat's web search too, by adding it as a SearXNG engine (see packaging/searxng-engine/README.md) rather than as a separate mechanism here.</p>
 
   <section class="panel">
-    <h2>Chat endpoint</h2>
-    <div class="form-row form-row-check">
-      <label for="chat-enabled">
-        <span class="field-wrap" data-default="Off"><input id="chat-enabled" type="checkbox"></span>
-        Enabled
-      </label>
-      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Turns the chat mode toggle on the public search page on or off.</span></button>
-    </div>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-base-url">Base URL</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">OpenAI-compatible chat-completions API base URL, e.g. http://localhost:8000/v1 -- POSTed to &lt;base_url&gt;/chat/completions.</span></button>
-      </div>
-      <span class="field-wrap" data-default="(none)"><input id="chat-base-url" class="field" type="text" placeholder="http://localhost:8000/v1"></span>
-    </div>
+    <h2>Active model</h2>
     <div class="form-row">
       <div class="label-row">
         <label for="active-model-select">Model</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The one chat model every user talks to. "Default" is the endpoint's own default model id (set in Models below); the other entries are the enabled rows of that list. Apply reloads the GPU host's chat backend (about a minute; longer for large models) and chat answers "being switched" (503) for everyone until it finishes. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The one chat model every user talks to -- pick any enabled row from Models below (the row flagged Default is labeled "(default)"). Apply reloads the GPU host's chat backend (about a minute; longer for large models) and chat answers "being switched" (503) for everyone until it finishes. The new model only becomes active once the GPU host has loaded it; if the reload fails the previous model stays active.</span></button>
       </div>
-      <select id="active-model-select" class="field"><option value="">Default</option></select>
+      <select id="active-model-select" class="field"></select>
       <button id="apply-active-model-btn" type="button" style="margin-top: 0.5rem;">Apply</button>
       <output id="active-model-status" class="lede" aria-live="polite" style="margin: 0.5rem 0 0;"></output>
       <p id="active-model-error" class="error-text"></p>
-    </div>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-api-key">API key</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as an Authorization: Bearer header. Optional for a local server. Leave blank when editing to keep the currently stored key.</span></button>
-      </div>
-      <input id="chat-api-key" class="field" type="password" autocomplete="new-password" placeholder="Leave blank to keep the current key">
-    </div>
-    <div class="form-row form-row-check">
-      <label for="chat-clear-api-key">
-        <input id="chat-clear-api-key" type="checkbox">
-        Remove the stored API key
-      </label>
     </div>
   </section>
 
   <section class="panel">
     <h2>Models</h2>
-    <p class="lede" style="margin: 0 0 1rem;">The chat models an administrator can activate for the whole instance (with Model and Apply in Chat endpoint above), all served by that endpoint (same base URL and API key). Each model carries its own context budget, timeout, thinking switch, extra system prompt and sampling -- edit them with the edit icon on its row. The Default entry is the endpoint's own model id; the rows below are an allow-list of further upstream model ids. The active model's row can't be deleted, disabled or re-pointed until another model is activated; its other settings can be edited at any time and apply on the next chat turn.</p>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-default-model">Default model id</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">The endpoint's own model, sent as the request's model field whenever "Default" is the active model; it must be a name the backend actually serves. Saved with the "Save chat settings" button at the bottom of the page, not here. If "Default" is the active model, changing this makes the GPU host reload its chat backend on the next chat turn (chat answers "being switched" 503 meanwhile) -- switch to another model first if that is unwanted.</span></button>
-      </div>
-      <span class="field-wrap" data-default="(none)"><input id="chat-default-model" class="field" type="text"></span>
-    </div>
+    <p class="lede" style="margin: 0 0 1rem;">Each row is a complete, independent chat model configuration -- edit its own connection, web search, system prompt, agent, context budget, timeout, thinking switch and sampling with the edit icon on its row. The Default column's "Make default" action atomically makes that row the one used whenever no other model is explicitly activated (Active model above); the current Default row can't be deleted or disabled until another row is made the default first. The active model's row additionally can't be deleted, disabled or re-pointed until another model is activated.</p>
     <p id="chat-models-status" class="error-text"></p>
     <div id="chat-models-table"></div>
     <h3>Add model</h3>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-name">Display name</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Model dropdown in Chat endpoint above (up to 100 characters).</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Label shown in the Model dropdown in Active model above (up to 100 characters).</span></button>
       </div>
       <input id="chat-model-new-name" class="field" type="text" maxlength="100">
     </div>
     <div class="form-row">
       <div class="label-row">
         <label for="chat-model-new-model">Model id</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as the request's model field to the chat endpoint (up to 200 characters). Must be unique in this list.</span></button>
+        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Sent as the request's model field to this row's own chat endpoint (up to 200 characters). Must be unique in this list.</span></button>
       </div>
       <input id="chat-model-new-model" class="field" type="text" maxlength="200">
     </div>
@@ -95,7 +61,7 @@
       <input id="chat-model-new-position" class="field" type="number" step="1" value="0">
     </div>
     <details id="chat-model-new-advanced" class="chat-model-new-advanced">
-      <summary>Advanced (context, timeout, thinking, system prompt, sampling)</summary>
+      <summary>Advanced (connection, web search, system prompt, agent, context, timeout, thinking, sampling)</summary>
       <div class="chat-model-new-advanced-body"></div>
     </details>
     <button id="add-chat-model-btn" type="button">Add model</button>
@@ -103,61 +69,9 @@
   </section>
 
   <section class="panel">
-    <h2>System prompt</h2>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-system-prompt">System prompt</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Injected as a system message before every turn, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.</span></button>
-      </div>
-      <span class="field-wrap" data-default="(none)"><textarea id="chat-system-prompt" class="field" rows="24"></textarea></span>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Agent</h2>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-default-agent">Default agent</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Selects an admin-defined agent (Settings -> Chat -> Agents) whose own specialization system prompt is injected on every turn, in addition to the system prompt above -- overridable per question from the chat page itself. "(none)" means no agent specialization at all, today's existing behavior.</span></button>
-      </div>
-      <span class="field-wrap" data-default="(none)"><select id="chat-default-agent" class="field"><option value="">(none)</option></select></span>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Web search</h2>
-    <div class="form-row form-row-check">
-      <label for="chat-web-search-enabled">
-        <span class="field-wrap" data-default="Off"><input id="chat-web-search-enabled" type="checkbox"></span>
-        Search the web
-      </label>
-      <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">When on (as the default, or the chat page's own per-question Web toggle), every MCP server gated to web search becomes available to the model -- it decides whether to invoke a "web_search"/"web_fetch" tool, not this setting.</span></button>
-    </div>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-web-search-base-url">SearXNG base URL</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">A self-hosted SearXNG instance's base URL, e.g. http://127.0.0.1:8888 -- passed to every active "stdio" MCP server as the WEB_SEARCH_BASE_URL environment variable, so a "web_search" tool knows which instance to query.</span></button>
-      </div>
-      <span class="field-wrap" data-default="(none)"><input id="chat-web-search-base-url" class="field" type="text" placeholder="http://127.0.0.1:8888"></span>
-    </div>
-    <div class="form-row">
-      <div class="label-row">
-        <label for="chat-web-search-result-count">Result count</label>
-        <button type="button" class="hint" aria-label="More information"><span class="hint-icon" aria-hidden="true">i</span><span class="hint-bubble">Caps how many results the "web_search" tool returns per call, passed to every active "stdio" MCP server as the WEB_SEARCH_RESULT_COUNT environment variable. 0 means no cap -- SearXNG's own full result set is returned as-is. Keep this generous (50 or more): too small a cap can leave the model with only a couple of same-domain results, and if that domain blocks fetching, it has nothing else to fall back to.</span></button>
-      </div>
-      <span class="field-wrap" data-default="50"><input id="chat-web-search-result-count" class="field" type="number" step="1" min="0" value="50"></span>
-    </div>
-  </section>
-
-  <section class="panel">
     <h2>Context budget</h2>
-    <p class="lede" style="margin: 0 0 1rem;">Budget is set per model in Models; the chart shows the active model's budget. It breaks down roughly how the system prompt (plus the active model's own system prompt addition), active MCP servers' own prompts, and the remaining conversation length split up -- estimated by character count, the same rough method the backend itself uses for trimming, not real model tokenization.</p>
+    <p class="lede" style="margin: 0 0 1rem;">Budget is set per model in Models; the chart shows the active model's budget. It breaks down roughly how the active model's own system prompt (plus its system prompt addition), active MCP servers' own prompts, and the remaining conversation length split up -- estimated by character count, the same rough method the backend itself uses for trimming, not real model tokenization.</p>
     <div id="chat-token-usage" class="donut-row"></div>
-  </section>
-
-  <section class="panel">
-    <button id="save-chat-settings-btn" type="button">Save chat settings</button>
-    <span id="chat-settings-status" class="error-text"></span>
   </section>
 
   <section class="panel">

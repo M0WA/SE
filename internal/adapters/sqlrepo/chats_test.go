@@ -564,23 +564,26 @@ func TestChatModels_ThinkingFlagsPersist(t *testing.T) {
 	}
 }
 
-func TestChatEndpoint_ThinkingFlagsPersist(t *testing.T) {
+// TestChatModel_ThinkingFlagsPersist is ChatModel's own version of the
+// former TestChatEndpoint_ThinkingFlagsPersist -- EnableThinking is
+// runtime-only (no column at all, see domain.ChatModel's own doc comment),
+// so there's nothing for this layer to persist/not-persist: the struct
+// literal below simply never reaches chatModelColumns.
+func TestChatModel_ThinkingFlagsPersist(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
-	e := newChatEndpoint()
-	e.ThinkingSupported, e.ThinkingDefault = true, true
-	e.EnableThinking = bptr(true) // runtime-only: must never be persisted
-	if err := repo.SetChatEndpoint(ctx, e); err != nil {
+	m := domain.ChatModel{ID: "think", Name: "Think", Model: "m", Enabled: true, ThinkingSupported: true, ThinkingDefault: true}
+	if err := repo.CreateChatModel(ctx, m); err != nil {
 		t.Fatal(err)
 	}
-	got, err := repo.GetChatEndpoint(ctx)
-	if err != nil || !got.ThinkingSupported || !got.ThinkingDefault || got.EnableThinking != nil {
-		t.Errorf("got %+v %v", got, err)
+	models, err := repo.ListChatModels(ctx)
+	if err != nil || len(models) != 1 || !models[0].ThinkingSupported || !models[0].ThinkingDefault {
+		t.Errorf("got %+v %v", models, err)
 	}
-	e.ThinkingDefault = false
-	_ = repo.SetChatEndpoint(ctx, e)
-	if got, _ = repo.GetChatEndpoint(ctx); !got.ThinkingSupported || got.ThinkingDefault {
-		t.Errorf("upsert update: %+v", got)
+	m.ThinkingDefault = false
+	_ = repo.UpdateChatModel(ctx, m)
+	if models, _ = repo.ListChatModels(ctx); !models[0].ThinkingSupported || models[0].ThinkingDefault {
+		t.Errorf("update: %+v", models)
 	}
 }
 

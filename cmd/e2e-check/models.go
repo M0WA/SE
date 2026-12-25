@@ -68,8 +68,10 @@ func labelChecks(label string, checks []check) []check {
 
 // modelTarget is one chat model the per-model checks run against.
 type modelTarget struct {
-	// ID is the allow-list row id PUT /admin/api/chat-active-model takes;
-	// "" is the built-in Default entry (ChatEndpoint.Model).
+	// ID is the chat-models row id PUT /admin/api/chat-active-model takes --
+	// a real row id, including the one flagged IsDefault (see
+	// domain.ChatModel.IsDefault); there is no more unlisted "" sentinel
+	// target, since every model, default included, is now an ordinary row.
 	ID string
 	// Label is shown in every check name of this model's group.
 	Label string
@@ -103,31 +105,44 @@ func (p modelPlan) summary() string {
 		}
 	}
 	if original == "" {
-		original = "the built-in default"
+		// A legacy "" active-model id (from before every model became its
+		// own row -- see domain.ChatModel's own doc comment on the
+		// chat_endpoint migration) never matches a real target's ID above,
+		// but still always resolves to whichever row is flagged IsDefault.
+		original = "whichever row is flagged Default"
 	}
 	return fmt.Sprintf("all-models: running the model-dependent checks against %d chat model(s): %s; the originally active model (%s) is restored at the end",
 		len(p.Targets), strings.Join(labels, ", "), original)
 }
 
-// modelLabel names an allow-list row in the output: its admin name, or its
-// upstream id when the name is blank.
+// modelLabel names a chat-models row in the output: its admin name (or its
+// upstream id when the name is blank), with " (default)" appended for the
+// one row flagged IsDefault -- same labeling convention as the admin UI's
+// own chatModelLabel (admin_chat_settings.js).
 func modelLabel(m adminChatModel) string {
-	if m.Name != "" {
-		return m.Name
+	label := m.Name
+	if label == "" {
+		label = m.Model
 	}
-	return m.Model
+	if m.IsDefault {
+		label += " (default)"
+	}
+	return label
 }
 
 // discoverModels decides which chat models to run against. With all=false
 // it makes no request at all. Otherwise (as admin): GET /vision/api/mode
 // (404 = GPU mode is not enabled, so there is no model switching), GET
-// /admin/api/chat-active-model (404/503 = unavailable or the chat endpoint
-// is not configured) and GET /admin/api/chat-models. Targets are the
-// built-in Default entry first, then every ENABLED row by position (a row
-// serving the same upstream model as an earlier target is skipped -- loading
-// it again would test nothing new). "Unavailable" is a plain single-run plan
-// and no error; only an unexpected response is an error, and its plan is
-// still the single-run fallback so the run can continue.
+// /admin/api/chat-active-model (404/503 = unavailable or chat is not
+// configured) and GET /admin/api/chat-models. Targets are every ENABLED
+// row, in position order -- there is no more separate built-in "Default"
+// entry to special-case or dedupe against: the one row flagged IsDefault is
+// an ordinary row like any other (see domain.ChatModel.IsDefault), and
+// chat-models' own uniqueness rule already guarantees no two rows share an
+// upstream model id, so there is nothing left to skip. "Unavailable" is a
+// plain single-run plan and no error; only an unexpected response is an
+// error, and its plan is still the single-run fallback so the run can
+// continue.
 func (c *client) discoverModels(all bool) (modelPlan, error) {
 	if !all {
 		return modelPlan{Note: "-all-models=false"}, nil
@@ -172,16 +187,10 @@ func (c *client) discoverModels(all bool) (modelPlan, error) {
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Position < rows[j].Position })
 
 	var targets []modelTarget
-	seen := map[string]bool{}
-	if st.DefaultModel != "" {
-		targets = append(targets, modelTarget{ID: "", Label: "Default (" + st.DefaultModel + ")", Upstream: st.DefaultModel})
-		seen[st.DefaultModel] = true
-	}
 	for _, m := range rows {
-		if !m.Enabled || seen[m.Model] {
+		if !m.Enabled {
 			continue
 		}
-		seen[m.Model] = true
 		targets = append(targets, modelTarget{ID: m.ID, Label: modelLabel(m), Upstream: m.Model})
 	}
 	if len(targets) == 0 {
@@ -250,11 +259,12 @@ func (c *client) runForModels(plan modelPlan, adminLogin func() error, perModel 
 		if switched.failed > 0 {
 			continue
 		}
-		if target.ID != "" {
-			total.add(runTally(labelChecks(target.Label, []check{
-				{"admin: active allow-list row cannot be deleted/disabled (409)", c.checkActiveRowGuarded(target.ID)},
-			})))
-		}
+		// Every target is a real row now, the IsDefault one included (see
+		// modelTarget's own doc comment), so this guard check runs
+		// unconditionally -- there is no more "" sentinel target to skip it for.
+		total.add(runTally(labelChecks(target.Label, []check{
+			{"admin: active allow-list row cannot be deleted/disabled (409)", c.checkActiveRowGuarded(target.ID)},
+		})))
 		total.add(perModel(target.Label))
 	}
 	return total

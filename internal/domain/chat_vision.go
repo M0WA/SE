@@ -5,7 +5,7 @@ import "time"
 // ChatVisionSettings configures two independent, optional capabilities for
 // an image a user attaches to a chat turn -- deliberately separate from
 // search's embedding endpoints (EmbeddingHTTPEndpoint) and from
-// ChatEndpoint, even when Similarity ends up pointed at the same
+// ChatModel, even when Similarity ends up pointed at the same
 // underlying model as search, per the explicit requirement that image
 // handling in chat be configured independently of search.
 type ChatVisionSettings struct {

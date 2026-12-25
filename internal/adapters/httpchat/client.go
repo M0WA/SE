@@ -38,7 +38,7 @@ import (
 // (10 minutes): a turn runs as a detached server-side job and no longer
 // holds one HTTP request open, so nginx's proxy_read_timeout does not
 // apply to it. Admin-configurable per endpoint/model
-// (domain.ChatEndpoint.CompletionTimeoutSeconds).
+// (domain.ChatModel.CompletionTimeoutSeconds).
 const requestTimeout = 600 * time.Second
 
 // maxHTTPClientTimeout is a generous safety ceiling on the shared
@@ -78,7 +78,7 @@ func defaultHTTPClient() *http.Client {
 
 // completionTimeout resolves endpoint's own configured per-call deadline,
 // falling back to requestTimeout when unset (<= 0).
-func completionTimeout(endpoint domain.ChatEndpoint) time.Duration {
+func completionTimeout(endpoint domain.ChatModel) time.Duration {
 	if endpoint.CompletionTimeoutSeconds > 0 {
 		return time.Duration(endpoint.CompletionTimeoutSeconds) * time.Second
 	}
@@ -267,7 +267,7 @@ type chatCompletionResponse struct {
 // OpenAI-compatible response, and returns the first choice's message
 // (content and/or tool_calls, plus the split-out reasoning text when the
 // server returns one). A non-2xx status or empty choices is an error.
-func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (c *Client) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, completionTimeout(endpoint))
 	defer cancel()
@@ -333,7 +333,7 @@ func (c *Client) Complete(ctx context.Context, endpoint domain.ChatEndpoint, mes
 // callError wraps a failed call. When this call's own deadline expired while the caller's context
 // is still alive, the model simply did not answer in time: say so, with the limit and where to
 // raise it, instead of a bare "context deadline exceeded".
-func (c *Client) callError(parent context.Context, endpoint domain.ChatEndpoint, doing string, err error) error {
+func (c *Client) callError(parent context.Context, endpoint domain.ChatModel, doing string, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) && parent.Err() == nil {
 		return fmt.Errorf("httpchat: the chat model did not answer within %s (raise this model's completion timeout in Chat settings): %w", completionTimeout(endpoint), err)
 	}
@@ -357,7 +357,7 @@ type modelsListResponse struct {
 // ok is false, not an error, when the endpoint just doesn't report this
 // (best-effort, never required for chat to work). Falls back to the
 // response's first entry if none match by exact ID.
-func (c *Client) ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint) (int, bool, error) {
+func (c *Client) ModelMaxContextTokens(ctx context.Context, endpoint domain.ChatModel) (int, bool, error) {
 	return c.modelMaxContextTokens(ctx, endpoint, true)
 }
 
@@ -365,11 +365,11 @@ func (c *Client) ModelMaxContextTokens(ctx context.Context, endpoint domain.Chat
 // first-entry fallback: only an entry whose id equals endpoint.Model counts.
 // A GPU host serves one model at a time, so for a model row that is not the
 // served one the fallback would report another model's length.
-func (c *Client) ModelMaxContextTokensExact(ctx context.Context, endpoint domain.ChatEndpoint) (int, bool, error) {
+func (c *Client) ModelMaxContextTokensExact(ctx context.Context, endpoint domain.ChatModel) (int, bool, error) {
 	return c.modelMaxContextTokens(ctx, endpoint, false)
 }
 
-func (c *Client) modelMaxContextTokens(ctx context.Context, endpoint domain.ChatEndpoint, fallbackToFirst bool) (int, bool, error) {
+func (c *Client) modelMaxContextTokens(ctx context.Context, endpoint domain.ChatModel, fallbackToFirst bool) (int, bool, error) {
 	url := strings.TrimRight(endpoint.BaseURL, "/") + "/models"
 	if err := checkEndpointURL(url); err != nil {
 		return 0, false, err

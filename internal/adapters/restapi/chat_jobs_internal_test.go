@@ -324,20 +324,34 @@ type ctxCompleter struct {
 	fn func(ctx context.Context) (domain.ChatMessage, error)
 }
 
-func (c ctxCompleter) Complete(ctx context.Context, _ domain.ChatEndpoint, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+func (c ctxCompleter) Complete(ctx context.Context, _ domain.ChatModel, _ []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
 	return c.fn(ctx)
 }
 
-type fixedEndpointStore struct{ e domain.ChatEndpoint }
+// fixedEndpointStore is a minimal single-row ports.ChatModelStore fake: one
+// IsDefault=true row (e) -- a local copy of application/chat_service_test.go's
+// unexported fakeChatEndpointStore, standing in for the former single-row
+// ports.ChatEndpointStore now that ChatEndpoint has been promoted into
+// ChatModel (see domain.ChatModel's own doc comment).
+type fixedEndpointStore struct{ e domain.ChatModel }
 
-func (f fixedEndpointStore) GetChatEndpoint(context.Context) (domain.ChatEndpoint, error) {
-	return f.e, nil
+func (f fixedEndpointStore) GetDefaultChatModel(context.Context) (domain.ChatModel, error) {
+	d := f.e
+	d.IsDefault = true
+	return d, nil
 }
-func (f fixedEndpointStore) SetChatEndpoint(context.Context, domain.ChatEndpoint) error { return nil }
+func (f fixedEndpointStore) ListChatModels(context.Context) ([]domain.ChatModel, error) {
+	d := f.e
+	d.IsDefault = true
+	return []domain.ChatModel{d}, nil
+}
+func (f fixedEndpointStore) CreateChatModel(context.Context, domain.ChatModel) error { return nil }
+func (f fixedEndpointStore) UpdateChatModel(context.Context, domain.ChatModel) error { return nil }
+func (f fixedEndpointStore) DeleteChatModel(context.Context, string) error           { return nil }
 
 func runJobDirect(t *testing.T, fn func(ctx context.Context) (domain.ChatMessage, error), prep func(j *chatJob)) chatJobView {
 	t.Helper()
-	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, ctxCompleter{fn}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(ctxCompleter{fn}, nil, nil, nil, nil, fixedEndpointStore{domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	h := New(Config{Chat: svc})
 	j, _, err := h.chatJobs.create("alice", "", "")
 	if err != nil {
@@ -399,9 +413,9 @@ func TestFinishInterruptedChatJob_LiveContextIsNotInterrupted(t *testing.T) {
 // The job handlers are always mounted behind requireAuthAPI; called directly
 // (no session) they must still refuse rather than treat the caller as an owner.
 func TestChatHandlers_RefuseWithoutASession(t *testing.T) {
-	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, ctxCompleter{func(context.Context) (domain.ChatMessage, error) {
+	svc := application.NewChatService(ctxCompleter{func(context.Context) (domain.ChatMessage, error) {
 		return domain.ChatMessage{}, errors.New("must not run")
-	}}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	}}, nil, nil, nil, nil, fixedEndpointStore{domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	h := New(Config{Chat: svc})
 	for name, call := range map[string]func(http.ResponseWriter, *http.Request){
 		"post":   h.handleChat,
@@ -541,7 +555,7 @@ func TestRunChatJob_OnProgressReachesPartialWhileRunning(t *testing.T) {
 		}
 		return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "final answer"}, nil
 	}
-	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, ctxCompleter{fn}, nil, nil, nil, nil, nil, application.VisionConfig{})
+	svc := application.NewChatService(ctxCompleter{fn}, nil, nil, nil, nil, fixedEndpointStore{domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 	h = New(Config{Chat: svc})
 	j, _, err := h.chatJobs.create("alice", "", "")
 	if err != nil {

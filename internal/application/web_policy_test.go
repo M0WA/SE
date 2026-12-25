@@ -29,12 +29,12 @@ func TestNoWebSystemPromptWording(t *testing.T) {
 }
 
 func TestChatService_WebOff_AppendsNoWebPromptLast(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "global"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "global"}}
 	completer := &fakeChatCompleter{answer: "ok"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "s", Name: "files", Transport: "stdio", Command: "mcp-files", Enabled: true, Prompt: "server prompt"},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{})
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	res, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "user prompt"})
 	if err != nil {
@@ -67,9 +67,9 @@ func TestChatService_WebOn_OmitsNoWebPrompt(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: c.endpoint}}
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: c.endpoint}}
 			completer := &fakeChatCompleter{answer: "ok"}
-			svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+			svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 			if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: c.opt}); err != nil {
 				t.Fatal(err)
 			}
@@ -81,9 +81,9 @@ func TestChatService_WebOn_OmitsNoWebPrompt(t *testing.T) {
 }
 
 func TestChatService_PerQuestionOffOverridesAdminOn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: true}}
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{})
 	if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: boolPtr(false)}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,9 +120,9 @@ func TestChatService_MCPEnv_CarriesWebEnabled(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchEnabled: c.endpoint}}
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: c.endpoint}}
 			completer, servers, provider := mcpEnvTestFixtures()
-			svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 			if _, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{WebSearch: c.opt}); err != nil {
 				t.Fatal(err)
 			}

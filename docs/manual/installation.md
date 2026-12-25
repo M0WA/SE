@@ -240,7 +240,7 @@ vllm serve RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic --max-model-len 32768 --ena
 2. every id you want to switch to registered in `/etc/searchengine/gpu-control.env` as `GPU_CONTROL_CHAT_MODELS=Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16=vllm-chat-heretic.service,huihui-ai/Huihui-Qwen3.6-27B-abliterated=vllm-chat-huihui.service` (plus `GPU_CONTROL_DEFAULT_CHAT_MODEL` and, for both vLLM bf16 models, `GPU_CONTROL_SWITCH_TIMEOUT_SECONDS=600`), then `systemctl restart searchengine-gpu-control`;
 3. the model weights downloaded on the GPU host (`hf download Youssofal/Qwen3.6-27B-Abliterated-Heretic-Uncensored-BF16` and `hf download huihui-ai/Huihui-Qwen3.6-27B-abliterated` for the two bf16 models, about 55 GB each).
 
-Without these, applying a seeded model (Model dropdown in Chat endpoint) fails with a clear gpu-control error and the previous model stays active. If you do not plan to offer them (for example you only use a hosted chat endpoint), disable or delete the three rows in Chat settings; a deleted row stays deleted as long as at least one row remains.
+Without these, applying a seeded model (Model dropdown in Active model) fails with a clear gpu-control error and the previous model stays active. If you do not plan to offer them (for example you only use a hosted chat endpoint), disable or delete the two rows in Chat settings; a deleted row stays deleted as long as at least one row remains (one row must always stay flagged Default, so make another the default first if you delete it).
 
 ## 18. (Optional) Harden the host firewall
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"searchengine/internal/adapters/restapi"
@@ -20,6 +21,7 @@ type fakeChatModelStore struct {
 	createErr error
 	updateErr error
 	deleteErr error
+	getDefErr error
 }
 
 func (f *fakeChatModelStore) ListChatModels(ctx context.Context) ([]domain.ChatModel, error) {
@@ -27,6 +29,20 @@ func (f *fakeChatModelStore) ListChatModels(ctx context.Context) ([]domain.ChatM
 		return nil, f.listErr
 	}
 	return f.models, nil
+}
+
+// GetDefaultChatModel returns the one row with IsDefault=true, or
+// ports.ErrNoDefaultChatModel if none is flagged -- same lookup
+// domain.DefaultChatModel does, as a dedicated method (ports.ChatModelStore's
+// own shape), not just ListChatModels+filter.
+func (f *fakeChatModelStore) GetDefaultChatModel(ctx context.Context) (domain.ChatModel, error) {
+	if f.getDefErr != nil {
+		return domain.ChatModel{}, f.getDefErr
+	}
+	if m, ok := domain.DefaultChatModel(f.models); ok {
+		return m, nil
+	}
+	return domain.ChatModel{}, ports.ErrNoDefaultChatModel
 }
 
 func (f *fakeChatModelStore) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
@@ -64,11 +80,13 @@ func (f *fakeChatModelStore) DeleteChatModel(ctx context.Context, id string) err
 }
 
 type chatModelResp struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Model    string `json:"model"`
-	Enabled  bool   `json:"enabled"`
-	Position int    `json:"position"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Model     string `json:"model"`
+	Enabled   bool   `json:"enabled"`
+	Position  int    `json:"position"`
+	IsDefault bool   `json:"is_default"`
+	HasAPIKey bool   `json:"has_api_key"`
 }
 
 func adminChatModelsHandler(t *testing.T, store ports.ChatModelStore) (*restapi.Handler, *http.Cookie) {
@@ -176,6 +194,7 @@ func TestAdminChatModels_StoreErrors(t *testing.T) {
 	h, cookie := adminChatModelsHandler(t, &fakeChatModelStore{listErr: boom})
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, chatModelsPath}, {http.MethodPost, chatModelsPath}, {http.MethodPatch, chatModelsPath + "/x"},
+		{http.MethodDelete, chatModelsPath + "/x"},
 	} {
 		if rec := adminChatModelsDo(h, cookie, c.method, c.path, ok); rec.Code != http.StatusInternalServerError {
 			t.Errorf("list error %s: expected 500, got %d", c.method, rec.Code)
@@ -228,5 +247,186 @@ func TestAdminChatModels_UpdateAndDelete(t *testing.T) {
 	}
 	if len(store.models) != 1 {
 		t.Errorf("expected 1 row left, got %d", len(store.models))
+	}
+}
+
+// TestAdminChatModels_FirstRowBecomesDefaultByConvention proves the very
+// first row ever created (an empty table) is flagged is_default=true
+// regardless of what the request said -- see
+// handleAdminCreateChatModel's own doc comment.
+func TestAdminChatModels_FirstRowBecomesDefaultByConvention(t *testing.T) {
+	store := &fakeChatModelStore{}
+	h, cookie := adminChatModelsHandler(t, store)
+	rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "First", "model": "m1"})
+	var got chatModelResp
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusCreated || !got.IsDefault || !store.models[0].IsDefault {
+		t.Fatalf("expected the first row to be is_default, got %d %s", rec.Code, rec.Body.String())
+	}
+	// A SECOND row created with no explicit is_default stays non-default.
+	rec = adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "Second", "model": "m2"})
+	got = chatModelResp{}
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusCreated || got.IsDefault {
+		t.Errorf("a later row must not become default implicitly, got %+v", got)
+	}
+}
+
+// TestAdminChatModels_IsDefaultPromotionDemotesOldOneAtomically proves
+// setting is_default=true on a different row -- via POST or PATCH --
+// atomically clears it on whichever row currently holds it, preserving
+// domain.HasExactlyOneDefault's invariant.
+func TestAdminChatModels_IsDefaultPromotionDemotesOldOneAtomically(t *testing.T) {
+	t.Run("via POST", func(t *testing.T) {
+		store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true}}}
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "New", "model": "new-up", "is_default": true})
+		var got chatModelResp
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		if rec.Code != http.StatusCreated || !got.IsDefault {
+			t.Fatalf("expected the new row to be is_default, got %d %s", rec.Code, rec.Body.String())
+		}
+		if !domain.HasExactlyOneDefault(store.models) {
+			t.Errorf("exactly one row must stay is_default, got %+v", store.models)
+		}
+		for _, m := range store.models {
+			if m.ID == "old" && m.IsDefault {
+				t.Error("the old default row must have been demoted")
+			}
+		}
+	})
+	t.Run("via PATCH", func(t *testing.T) {
+		store := &fakeChatModelStore{models: []domain.ChatModel{
+			{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true},
+			{ID: "new", Name: "New", Model: "new-up", Enabled: true},
+		}}
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/new", map[string]interface{}{
+			"name": "New", "model": "new-up", "enabled": true, "is_default": true,
+		})
+		var got chatModelResp
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		if rec.Code != http.StatusOK || !got.IsDefault {
+			t.Fatalf("expected the patched row to be is_default, got %d %s", rec.Code, rec.Body.String())
+		}
+		if !domain.HasExactlyOneDefault(store.models) {
+			t.Errorf("exactly one row must stay is_default, got %+v", store.models)
+		}
+	})
+}
+
+// TestAdminChatModels_IsDefaultDemoteFailurePropagates proves a store
+// failure while demoting the previous default row (demoteOtherDefault's own
+// UpdateChatModel call) surfaces as 500, for both POST and PATCH.
+func TestAdminChatModels_IsDefaultDemoteFailurePropagates(t *testing.T) {
+	t.Run("via POST", func(t *testing.T) {
+		store := &fakeChatModelStore{
+			models:    []domain.ChatModel{{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true}},
+			updateErr: errors.New("boom"),
+		}
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "New", "model": "new-up", "is_default": true})
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("expected 500, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
+	t.Run("via PATCH", func(t *testing.T) {
+		store := &fakeChatModelStore{
+			models: []domain.ChatModel{
+				{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true},
+				{ID: "new", Name: "New", Model: "new-up", Enabled: true},
+			},
+			updateErr: errors.New("boom"),
+		}
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/new", map[string]interface{}{
+			"name": "New", "model": "new-up", "enabled": true, "is_default": true,
+		})
+		if rec.Code != http.StatusInternalServerError {
+			t.Errorf("expected 500, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestAdminChatModels_DefaultRowDeleteAndDisableRefused proves DELETE and a
+// PATCH that disables the row are both refused (409, msgChatModelIsDefault)
+// while that row is flagged is_default -- domain.ChatModel.IsDefault's own
+// doc comment: it can never be removed or disabled without another row
+// being promoted first.
+func TestAdminChatModels_DefaultRowDeleteAndDisableRefused(t *testing.T) {
+	newStore := func() *fakeChatModelStore {
+		return &fakeChatModelStore{models: []domain.ChatModel{{ID: "dflt", Name: "Default", Model: "dflt-up", Enabled: true, IsDefault: true}}}
+	}
+	t.Run("delete refused", func(t *testing.T) {
+		store := newStore()
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodDelete, chatModelsPath+"/dflt", nil)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "default") {
+			t.Errorf("expected 409, got %d %s", rec.Code, rec.Body.String())
+		}
+		if len(store.models) != 1 {
+			t.Error("the default row must survive")
+		}
+	})
+	t.Run("disable refused", func(t *testing.T) {
+		store := newStore()
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/dflt", map[string]interface{}{
+			"name": "Default", "model": "dflt-up", "enabled": false,
+		})
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "default") {
+			t.Errorf("expected 409, got %d %s", rec.Code, rec.Body.String())
+		}
+		if !store.models[0].Enabled {
+			t.Error("the default row must stay enabled")
+		}
+	})
+	t.Run("plain rename of the default row still succeeds and stays default", func(t *testing.T) {
+		store := newStore()
+		h, cookie := adminChatModelsHandler(t, store)
+		rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/dflt", map[string]interface{}{
+			"name": "Renamed", "model": "dflt-up", "enabled": true,
+		})
+		var got chatModelResp
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		if rec.Code != http.StatusOK || !got.IsDefault || got.Name != "Renamed" {
+			t.Errorf("expected the row to stay default, got %d %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
+// TestAdminChatModels_HasAPIKeyAndClearAPIKeyRoundTrip proves the promoted
+// base_url/api_key fields follow embeddingEndpointRequest's own convention:
+// has_api_key reports only presence, api_key is write-only, and
+// clear_api_key removes a previously-saved key.
+func TestAdminChatModels_HasAPIKeyAndClearAPIKeyRoundTrip(t *testing.T) {
+	store := &fakeChatModelStore{}
+	h, cookie := adminChatModelsHandler(t, store)
+	rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{
+		"name": "N", "model": "m", "base_url": "https://example.com/v1", "api_key": "secret",
+	})
+	var got chatModelResp
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusCreated || !got.HasAPIKey {
+		t.Fatalf("expected has_api_key true, got %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret") {
+		t.Error("the response must never echo the key")
+	}
+	// Blank api_key on PATCH preserves the existing key.
+	rec = adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/n", map[string]interface{}{
+		"name": "N", "model": "m", "enabled": true, "base_url": "https://example.com/v1",
+	})
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || !got.HasAPIKey {
+		t.Errorf("blank api_key must preserve the existing key, got %d %s", rec.Code, rec.Body.String())
+	}
+	// clear_api_key removes it.
+	rec = adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/n", map[string]interface{}{
+		"name": "N", "model": "m", "enabled": true, "base_url": "https://example.com/v1", "clear_api_key": true,
+	})
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || got.HasAPIKey {
+		t.Errorf("clear_api_key must remove the key, got %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -78,10 +78,14 @@ func main() {
 	// bootstrap.DecryptingChatVisionStore's doc comment for why this can't
 	// just be repo directly.
 	chatVision := bootstrap.NewDecryptingChatVisionStore(repo, settingsEncryptionKey)
-	// chatEndpoints decrypts the chat endpoint's APIKey live per chat turn
-	// -- the admin API seals it on save, so ChatService reading repo directly
-	// would send the ciphertext as the Bearer token.
-	chatEndpoints := bootstrap.NewDecryptingChatEndpointStore(repo, settingsEncryptionKey)
+	// chatModels decrypts every chat model row's own APIKey live per chat
+	// turn -- the admin API seals it on save, so ChatService reading repo
+	// directly would send the ciphertext as the Bearer token. Replaces the
+	// former single-row DecryptingChatEndpointStore now that ChatEndpoint
+	// has been promoted into ChatModel (see domain.ChatModel's own doc
+	// comment): every row, including the one flagged IsDefault, now has
+	// its own sealed APIKey to decrypt, not just a single shared one.
+	chatModels := bootstrap.NewDecryptingChatModelStore(repo, settingsEncryptionKey)
 	// gpuMode decrypts ControlAPIKey live on every call -- same reasoning
 	// as chatVision above.
 	gpuMode := bootstrap.NewDecryptingGPUModeStore(repo, settingsEncryptionKey)
@@ -98,7 +102,7 @@ func main() {
 	// above (see bootstrap.DecryptingMCPServerStore's doc comment).
 	mcpServers := bootstrap.NewDecryptingMCPServerStore(repo, settingsEncryptionKey)
 	userMCPServers := bootstrap.NewDecryptingUserMCPServerStore(repo, settingsEncryptionKey)
-	chatService := application.NewChatService(chatEndpoints, httpchat.New(), mcpServers, mcpclient.New(), repo, userMCPServers, repo, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
+	chatService := application.NewChatService(httpchat.New(), mcpServers, mcpclient.New(), repo, userMCPServers, chatModels, application.VisionConfig{Settings: chatVision, InternalAPIKey: internalVisionAPIKey})
 	// Every turn uses the one chat model an administrator activated (read
 	// from the shared DB; switched via cmd/admin) ...
 	chatService.SetActiveChatModelStore(repo)
@@ -114,7 +118,6 @@ func main() {
 		OpSettings:     opSettings,
 		Health:         repo,
 		Sessions:       repo,
-		ChatEndpoints:  repo,
 		Agents:         repo,
 		Users:          repo,
 		UserMCPServers: repo,

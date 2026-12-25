@@ -255,11 +255,8 @@ type Handler struct {
 	// chat backs the public POST /chat endpoint -- set on search-server
 	// only, nil (and 503-reporting) everywhere else.
 	chat *application.ChatService
-	// chatEndpoints backs the admin API's chat endpoint config CRUD -- set
-	// on admin-server only, same *sqlrepo.Repository as embeddingEndpoints.
-	chatEndpoints ports.ChatEndpointStore
 	// chatVision backs the admin API's chat vision settings CRUD -- set on
-	// admin-server only, same *sqlrepo.Repository as chatEndpoints.
+	// admin-server only, same *sqlrepo.Repository as chatModels.
 	chatVision ports.ChatVisionStore
 	// chatAudio backs the admin API's chat audio (transcription) settings
 	// CRUD -- set on admin-server only, same *sqlrepo.Repository as
@@ -267,7 +264,7 @@ type Handler struct {
 	chatAudio ports.ChatAudioStore
 	// gpuMode backs the admin API's GPU mode (Vision image/video
 	// generation) settings CRUD -- set on admin-server only, same
-	// *sqlrepo.Repository as chatEndpoints.
+	// *sqlrepo.Repository as chatModels.
 	gpuMode ports.GPUModeStore
 	// gpuModeService backs the public GET/POST /vision/api/mode endpoint,
 	// plus handleChat's own availability check -- set on search-server
@@ -277,7 +274,7 @@ type Handler struct {
 	// ports.GPUModeController).
 	gpuModeService *application.GPUModeService
 	// documentJobs backs the admin Document-upload feature's job CRUD --
-	// set on admin-server only, same *sqlrepo.Repository as chatEndpoints.
+	// set on admin-server only, same *sqlrepo.Repository as chatModels.
 	documentJobs ports.DocumentJobStore
 	// semanticMatcher backs the internal vision-similarity endpoint (see
 	// handleVisionSimilarity) -- set on search-server only, same
@@ -289,14 +286,14 @@ type Handler struct {
 	// of a session cookie. Empty (the default) disables the endpoint.
 	internalVisionAPIKey string
 	// mcpServers backs the admin API's MCP server CRUD -- set on
-	// admin-server only, same *sqlrepo.Repository as chatEndpoints.
+	// admin-server only, same *sqlrepo.Repository as chatModels.
 	mcpServers ports.MCPServerStore
 	// mcpTools backs the admin API's "list tools" connectivity test -- set
 	// on admin-server only, the same mcpclient.Provider ChatService uses,
 	// invoked here against a not-yet-saved candidate config.
 	mcpTools ports.MCPToolProvider
 	// agents backs the admin API's agent CRUD -- set on admin-server only,
-	// same *sqlrepo.Repository as chatEndpoints/mcpServers.
+	// same *sqlrepo.Repository as chatModels/mcpServers.
 	agents ports.AgentStore
 	// chatModels backs the admin chat-model allow-list CRUD API (admin-server).
 	chatModels ports.ChatModelStore
@@ -365,11 +362,11 @@ type Handler struct {
 	// candidate config -- bootstrap.NewHTTPEmbedder in production,
 	// overridden by tests so testEmbeddingConnectivity never calls the network.
 	newEmbedder func(domain.EmbeddingHTTPEndpoint) ports.EmbeddingProvider
-	// chatModelProber auto-detects a chat endpoint's advertised max context
-	// length (see handleAdminChatEndpoint's PATCH branch) -- production
-	// uses bootstrap.NewHTTPChatCompleter(), tests override it to avoid a
-	// real call. nil is valid (detection skipped) for crawl-server, which
-	// never serves this route.
+	// chatModelProber auto-detects a chat model row's advertised max
+	// context length (see admin_chat_models.go's autoDetectModelContextTokens)
+	// -- production uses bootstrap.NewHTTPChatCompleter(), tests override it
+	// to avoid a real call. nil is valid (detection skipped) for
+	// crawl-server, which never serves this route.
 	chatModelProber ports.ChatCompleter
 	// internalSearchAPIKey, when set, is an optional pre-shared key letting
 	// a trusted local caller (e.g. a SearXNG plugin) call /search without a
@@ -411,9 +408,9 @@ type Config struct {
 	// saving (see testEmbeddingConnectivity). Defaults to
 	// bootstrap.NewHTTPEmbedder; tests override to avoid a real call.
 	NewEmbedder func(domain.EmbeddingHTTPEndpoint) ports.EmbeddingProvider
-	// ChatModelProber, when set, auto-detects a chat endpoint's max context
+	// ChatModelProber, when set, auto-detects a chat model row's max context
 	// length when saved with MaxContextTokens unset (see
-	// handleAdminChatEndpoint's PATCH branch) -- defaults to
+	// admin_chat_models.go's autoDetectModelContextTokens) -- defaults to
 	// bootstrap.NewHTTPChatCompleter() on admin-server; left nil on
 	// crawl-server, which never serves this route.
 	ChatModelProber ports.ChatCompleter
@@ -430,11 +427,8 @@ type Config struct {
 	// Chat is set on search-server only, backing the public POST /chat
 	// endpoint.
 	Chat *application.ChatService
-	// ChatEndpoints is set on admin-server only, backing the chat endpoint
-	// config CRUD API -- same *sqlrepo.Repository as EmbeddingEndpoints.
-	ChatEndpoints ports.ChatEndpointStore
 	// ChatVision is set on admin-server only, backing the chat vision
-	// settings CRUD API -- same *sqlrepo.Repository as ChatEndpoints.
+	// settings CRUD API -- same *sqlrepo.Repository as ChatModels.
 	ChatVision ports.ChatVisionStore
 	// ChatAudioStore is set on admin-server only, backing the chat audio
 	// (transcription) settings CRUD API -- same *sqlrepo.Repository as
@@ -442,16 +436,16 @@ type Config struct {
 	ChatAudioStore ports.ChatAudioStore
 	// GPUMode is set on admin-server only, backing the GPU mode (Vision
 	// image/video generation) settings CRUD API -- same *sqlrepo.Repository
-	// as ChatEndpoints.
+	// as ChatModels.
 	GPUMode ports.GPUModeStore
 	// GPUModeService is set on search-server only, backing the public
 	// GET/POST /vision/api/mode and handleChat's own availability check.
 	GPUModeService *application.GPUModeService
 	// DocumentJobs is set on admin-server only, backing the Document-upload
-	// feature's job CRUD API -- same *sqlrepo.Repository as ChatEndpoints.
+	// feature's job CRUD API -- same *sqlrepo.Repository as ChatModels.
 	DocumentJobs ports.DocumentJobStore
 	// MCPServers backs the MCP server CRUD API on admin-server (same
-	// *sqlrepo.Repository as ChatEndpoints/EmbeddingEndpoints) -- also set
+	// *sqlrepo.Repository as ChatModels/EmbeddingEndpoints) -- also set
 	// on search-server (RoutesSearch mounts no CRUD route for it there) so
 	// /mcp-relay/{id} can resolve an admin-configured Kind=relay row, not
 	// just a self-service one; see relayAuthedServer/findRelayServer.
@@ -461,17 +455,20 @@ type Config struct {
 	// real chat turns.
 	MCPTools ports.MCPToolProvider
 	// Agents is set on admin-server only, backing the agent CRUD API -- the
-	// same *sqlrepo.Repository ChatEndpoints/MCPServers uses.
+	// same *sqlrepo.Repository ChatModels/MCPServers uses.
 	Agents ports.AgentStore
-	// ChatModels is the allow-list of activatable chat models: set on
-	// admin-server (CRUD) -- same *sqlrepo.Repository as ChatEndpoints.
+	// ChatModels is the allow-list of activatable chat models -- every row
+	// fully self-contained (own BaseURL/APIKey/web-search/system-prompt/
+	// agent), including the one flagged IsDefault (see domain.ChatModel's
+	// own doc comment) -- set on admin-server (CRUD) and search-server
+	// (ChatService's sole source of a turn's model config).
 	ChatModels ports.ChatModelStore
 	// ActiveChatModel is set on admin-server only: it changes which chat
 	// model the whole instance uses and reloads the GPU host's backend.
 	ActiveChatModel *application.ActiveChatModelService
 	// Users is set on admin-server (user CRUD, handleLogin's DB-backed
 	// lookup) and search-server (/account routes, handleChat's per-user
-	// prompt lookup) -- same *sqlrepo.Repository as ChatEndpoints/MCPServers.
+	// prompt lookup) -- same *sqlrepo.Repository as ChatModels/MCPServers.
 	Users ports.UserStore
 	// UserMCPServers is set on search-server only, backing the self-service
 	// MCP server CRUD API -- same *sqlrepo.Repository as Users.
@@ -552,7 +549,6 @@ func New(cfg Config) *Handler {
 		scheduledCrawls:       cfg.ScheduledCrawls,
 		embeddingEndpoints:    cfg.EmbeddingEndpoints,
 		chat:                  cfg.Chat,
-		chatEndpoints:         cfg.ChatEndpoints,
 		chatVision:            cfg.ChatVision,
 		chatAudio:             cfg.ChatAudioStore,
 		gpuMode:               cfg.GPUMode,
@@ -794,7 +790,6 @@ func (h *Handler) RoutesAdmin() http.Handler {
 	mux.HandleFunc("/admin/api/postings", h.requireAdminAuthAPI(h.handleAdminPostings))
 	mux.HandleFunc("/admin/api/search", h.requireAdminAuthAPI(h.handleAdminSearch))
 	mux.HandleFunc("/admin/api/settings", h.requireAdminAuthAPI(h.handleAdminSettings))
-	mux.HandleFunc("/admin/api/chat-endpoint", h.requireAdminAuthAPI(h.handleAdminChatEndpoint))
 	mux.HandleFunc("/admin/api/chat-vision", h.requireAdminAuthAPI(h.handleAdminChatVision))
 	mux.HandleFunc("/admin/api/chat-audio", h.requireAdminAuthAPI(h.handleAdminChatAudio))
 	mux.HandleFunc("/admin/api/gpu-mode", h.requireAdminAuthAPI(h.handleAdminGPUMode))

@@ -21,50 +21,290 @@ func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
 		if err := repo.migrateChatModelColumns(ctx); err == nil {
 			t.Error("model migration: expected an error from a closed database")
 		}
-		if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{}); err == nil {
-			t.Error("SetChatEndpoint: expected an error from a closed database")
+		if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+			t.Error("merge: expected an error from a closed database")
 		}
 	})
 
-	// Every ADD COLUMN fails when the target is not a table: swap each for a
-	// view of the same name carrying only the ids, so existingColumns lists
-	// none of the new columns and the ALTER is attempted (and rejected).
+	// migrateChatEndpointColumns' own ALTER failure: chat_endpoint is no
+	// longer part of the base schema (see CreateSchemaSQL), so a fresh test
+	// repo never has one to DROP -- CREATE the view directly instead.
+	// migrateChatModelColumns' failure still swaps the real table for a
+	// bare view the same way every other migrate*Columns ALTER-failure
+	// test in this package does.
 	t.Run("alter failures", func(t *testing.T) {
-		for _, table := range []string{"chat_endpoint", "chat_models"} {
+		t.Run("chat_endpoint", func(t *testing.T) {
 			repo := newSessionInternalTestRepo(t)
-			for _, q := range []string{`DROP TABLE ` + table, `CREATE VIEW ` + table + ` AS SELECT 'x' AS id`} {
+			if _, err := repo.db.ExecContext(ctx, `CREATE VIEW chat_endpoint AS SELECT 'x' AS id`); err != nil {
+				t.Fatal(err)
+			}
+			if err := repo.migrateChatEndpointColumns(ctx); err == nil {
+				t.Error("expected the ALTER failure to surface")
+			}
+		})
+		t.Run("chat_models", func(t *testing.T) {
+			repo := newSessionInternalTestRepo(t)
+			for _, q := range []string{`DROP TABLE chat_models`, `CREATE VIEW chat_models AS SELECT 'x' AS id`} {
 				if _, err := repo.db.ExecContext(ctx, q); err != nil {
 					t.Fatal(err)
 				}
 			}
-			var err error
-			if table == "chat_endpoint" {
-				err = repo.migrateChatEndpointColumns(ctx)
-			} else {
-				err = repo.migrateChatModelColumns(ctx)
+			if err := repo.migrateChatModelColumns(ctx); err == nil {
+				t.Error("expected the ALTER failure to surface")
 			}
-			if err == nil {
-				t.Errorf("%s: expected the ALTER failure to surface", table)
-			}
-		}
+		})
 	})
 
-	t.Run("backfill failure", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		for _, q := range []string{
-			`DROP TABLE chat_models`,
-			`CREATE TABLE chat_models (id TEXT PRIMARY KEY, name TEXT, model TEXT, enabled BOOLEAN, sort_order INTEGER)`,
-			`DROP TABLE chat_endpoint`,
-		} {
-			if _, err := repo.db.ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := repo.migrateChatModelColumns(ctx); err == nil {
-			t.Error("expected the backfill (no chat_endpoint table) to surface an error")
-		}
-	})
+	// chat_models_test.go's TestMigrateChatModelColumns_NoEndpointOrZeroBudgetLeavesRowsAtZero
+	// ("no endpoint row/table" case) covers the "no chat_endpoint table at
+	// all" backfill path -- a no-op, not an error, now that the table is no
+	// longer part of the base schema (see tableExists's guard in
+	// migrateChatModelColumns).
 }
+
+// chatModelsModernViewSQL is a view carrying every column
+// migrateChatModelColumns itself expects (so that migration sees them all
+// present and no-ops cleanly), used to isolate
+// mergeChatEndpointIntoChatModels' OWN new-column ALTER loop's failure from
+// migrateChatModelColumns' -- a real table would let a plain ALTER TABLE ADD
+// COLUMN succeed, so a view is needed to force the failure here too.
+const chatModelsModernViewSQL = `CREATE VIEW chat_models AS SELECT
+	'x' AS id, 'x' AS name, 'x' AS model, true AS enabled, 0 AS sort_order,
+	0 AS max_context_tokens, 0 AS completion_timeout_seconds, '' AS system_prompt_addition,
+	NULL AS temperature, NULL AS top_p, NULL AS top_k, NULL AS max_output_tokens,
+	false AS thinking_supported, false AS thinking_default`
+
+// TestMergeChatEndpointIntoChatModels_OwnColumnAlterFailureSurfaces proves
+// mergeChatEndpointIntoChatModels' own new-column loop (is_default,
+// base_url, ...) surfaces an ALTER failure distinctly from
+// migrateChatModelColumns' own, earlier loop.
+func TestMergeChatEndpointIntoChatModels_OwnColumnAlterFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{`DROP TABLE chat_models`, chatModelsModernViewSQL} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+		t.Error("expected the is_default/base_url/... ALTER failure to surface")
+	}
+}
+
+// TestMergeChatEndpointIntoChatModels_NestedMigrateChatEndpointColumnsFailureSurfaces
+// proves mergeChatEndpointIntoChatModels' own call into
+// migrateChatEndpointColumns (reading a pre-existing legacy row) surfaces a
+// failure from there too, not just from a direct call to that function.
+func TestMergeChatEndpointIntoChatModels_NestedMigrateChatEndpointColumnsFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	if _, err := repo.db.ExecContext(ctx, `CREATE VIEW chat_endpoint AS SELECT 'x' AS id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+		t.Error("expected the nested migrateChatEndpointColumns failure to surface")
+	}
+}
+
+// TestPromoteChatEndpointRow_ClaimDeleteFailureSurfaces covers
+// promoteChatEndpointRow's own claim-via-DELETE erroring outright (not just
+// losing the race, see the next test) -- a BEFORE DELETE trigger that
+// aborts simulates a real constraint/lock failure.
+func TestPromoteChatEndpointRow_ClaimDeleteFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	seedLegacyChatEndpointRowInternal(t, repo)
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER abort_delete BEFORE DELETE ON chat_endpoint BEGIN SELECT RAISE(ABORT, 'nope'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err == nil {
+		t.Error("expected the claim DELETE failure to surface")
+	}
+	// mergeChatEndpointIntoChatModels' own call site must see it too.
+	if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+		t.Error("expected mergeChatEndpointIntoChatModels to surface promoteChatEndpointRow's error")
+	}
+}
+
+// TestPromoteChatEndpointRow_LosesClaimRaceLeavesNothingPromoted covers the
+// "another of search/admin/crawl already won the race" branch: a BEFORE
+// DELETE trigger that silently skips the row (RAISE(IGNORE), the same
+// device chats_test.go's own compare-and-set race test uses) makes the
+// claim DELETE affect 0 rows while still succeeding, exactly what losing a
+// real concurrent race to another process looks like from here.
+func TestPromoteChatEndpointRow_LosesClaimRaceLeavesNothingPromoted(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	seedLegacyChatEndpointRowInternal(t, repo)
+	// promoteChatEndpointRow is normally only ever called after
+	// migrateChatEndpointColumns already ensured every column it reads
+	// exists (see mergeChatEndpointIntoChatModels) -- do that here too,
+	// since this test calls it directly.
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `CREATE TRIGGER skip_delete BEFORE DELETE ON chat_endpoint BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err != nil {
+		t.Fatalf("expected a clean no-op, got %v", err)
+	}
+	got, err := repo.ListChatModels(ctx)
+	if err != nil || len(got) != 0 {
+		t.Errorf("expected nothing promoted (another process already won), got %+v, %v", got, err)
+	}
+}
+
+// TestPromoteChatEndpointRow_ReadFailureSurfaces covers the SELECT's own
+// genuine error branch (distinct from sql.ErrNoRows): a stored
+// max_context_tokens value that isn't numeric fails the int Scan outright
+// (SQLite's dynamic typing happily stores it; database/sql's own
+// string-to-int conversion is what then rejects it).
+func TestPromoteChatEndpointRow_ReadFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	if _, err := repo.db.ExecContext(ctx, legacyChatEndpointDDLInternal); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO chat_endpoint (id, base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, updated_at)
+		VALUES ('default', 'https://example.com/v1', 'sk-test', 'llama-3', true, true, 5, 'not-a-number', '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err == nil {
+		t.Error("expected the unreadable max_context_tokens value to surface as a Scan error")
+	}
+}
+
+// TestPromoteChatEndpointRow_ActiveModelRewriteFailureSurfaces covers the
+// final UPDATE chat_active_model's own error branch: the real table is
+// replaced with a (non-updatable) view, so the UPDATE itself fails outright
+// after the promoted row has already been successfully inserted.
+func TestPromoteChatEndpointRow_ActiveModelRewriteFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	seedLegacyChatEndpointRowInternal(t, repo)
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP TABLE chat_active_model`,
+		`CREATE VIEW chat_active_model AS SELECT 'default' AS id, '' AS model_id`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err == nil {
+		t.Error("expected the active-model rewrite UPDATE against a view to fail")
+	}
+}
+
+// TestPromoteChatEndpointRow_ExistingChatModelIDsFailureSurfaces covers the
+// call site forwarding existingChatModelIDs' own error (already covered
+// directly by TestChatModelDefaultMigrationHelpers_ClosedDatabaseErrorBranches,
+// but that exercises existingChatModelIDs alone, not this specific call
+// site inside promoteChatEndpointRow): the claim DELETE against
+// chat_endpoint must still succeed, so only chat_models itself is broken
+// (replaced with a view selecting no rows at all, which SQLite still lets
+// `SELECT id FROM ...` run against -- so instead drop it outright, which a
+// SELECT against a nonexistent table always fails).
+func TestPromoteChatEndpointRow_ExistingChatModelIDsFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	seedLegacyChatEndpointRowInternal(t, repo)
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `DROP TABLE chat_models`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err == nil {
+		t.Error("expected existingChatModelIDs' own failure (chat_models dropped) to surface")
+	}
+}
+
+// TestPromoteChatEndpointRow_MinChatModelPositionFailureSurfaces covers the
+// call site forwarding minChatModelPosition's own error, distinct from the
+// previous test: chat_models is replaced with a view exposing `id` (so
+// existingChatModelIDs' own SELECT still succeeds) but not `sort_order`, so
+// only minChatModelPosition's MIN(sort_order) query fails.
+func TestPromoteChatEndpointRow_MinChatModelPositionFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	seedLegacyChatEndpointRowInternal(t, repo)
+	if err := repo.migrateChatEndpointColumns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`DROP TABLE chat_models`,
+		`CREATE VIEW chat_models AS SELECT 'x' AS id`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.promoteChatEndpointRow(ctx); err == nil {
+		t.Error("expected minChatModelPosition's own failure (no sort_order column) to surface")
+	}
+}
+
+// TestMergeChatEndpointIntoChatModels_DropTableFailureSurfaces covers the
+// final DROP TABLE IF EXISTS's own error branch: chat_endpoint is actually a
+// VIEW (DROP TABLE cannot remove a view in SQLite), carrying every column
+// migrateChatEndpointColumns/promoteChatEndpointRow expect so both of those
+// succeed cleanly first (the view's WHERE 1=0 means promoteChatEndpointRow's
+// SELECT finds no row to promote, same as "never configured").
+func TestMergeChatEndpointIntoChatModels_DropTableFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	viewSQL := `CREATE VIEW chat_endpoint AS SELECT
+		'x' AS id, '' AS base_url, '' AS api_key, 'm' AS model, false AS enabled,
+		false AS rag_enabled, 0 AS rag_result_count, 0 AS max_context_tokens,
+		false AS web_search_enabled, '' AS web_search_base_url, 0 AS web_search_result_count,
+		'' AS system_prompt, '' AS default_agent_id, 0 AS completion_timeout_seconds,
+		NULL AS temperature, NULL AS top_p, NULL AS top_k, NULL AS max_output_tokens,
+		false AS thinking_supported, false AS thinking_default, '2026-01-01T00:00:00Z' AS updated_at
+		WHERE 1 = 0`
+	if _, err := repo.db.ExecContext(ctx, viewSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+		t.Error("expected DROP TABLE to fail against a view named chat_endpoint")
+	}
+}
+
+// seedLegacyChatEndpointRowInternal is this file's own copy of
+// chat_model_default_migration_test.go's seedLegacyChatEndpointRow, for a
+// white-box test needing direct access to *Repository rather than a DSN to
+// reopen -- the package boundary (sqlrepo vs sqlrepo_test) keeps the two
+// from sharing one helper.
+func seedLegacyChatEndpointRowInternal(t *testing.T, repo *Repository) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := repo.db.ExecContext(ctx, legacyChatEndpointDDLInternal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO chat_endpoint (id, base_url, api_key, model, enabled, rag_enabled, rag_result_count, updated_at)
+		VALUES ('default', 'https://example.com/v1', 'sk-test', 'llama-3', true, true, 5, '2026-01-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// legacyChatEndpointDDLInternal mirrors chat_model_default_migration_test.go's
+// legacyChatEndpointDDL (same oldest pre-migration shape).
+const legacyChatEndpointDDLInternal = `CREATE TABLE chat_endpoint (
+	id TEXT PRIMARY KEY, base_url TEXT NOT NULL,
+	api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL,
+	enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
+	rag_result_count INTEGER NOT NULL DEFAULT 0,
+	updated_at TEXT NOT NULL
+)`
 
 func TestMigrateChatColumns_ErrorBranches(t *testing.T) {
 	ctx := context.Background()
@@ -295,4 +535,25 @@ func TestChatStoreMethods_DatabaseErrorBranches(t *testing.T) {
 	t.Run("update error surfaces", func(t *testing.T) {
 		chatStoreUpdateErrorSurfaces(t, ctx, hist, msg)
 	})
+}
+
+// TestChatModelDefaultMigrationHelpers_ClosedDatabaseErrorBranches covers
+// tableExists/existingChatModelIDs/minChatModelPosition's own "the query
+// itself fails" branches (distinct from tableExists' already-covered
+// sql.ErrNoRows branch) -- a closed repo makes every query fail with
+// sql.ErrConnDone, which is a real query error, not an empty result.
+func TestChatModelDefaultMigrationHelpers_ClosedDatabaseErrorBranches(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	_ = repo.Close()
+
+	if _, err := repo.tableExists(ctx, "chat_models"); err == nil {
+		t.Error("tableExists: expected an error from a closed database")
+	}
+	if _, err := repo.existingChatModelIDs(ctx); err == nil {
+		t.Error("existingChatModelIDs: expected an error from a closed database")
+	}
+	if _, err := repo.minChatModelPosition(ctx); err == nil {
+		t.Error("minChatModelPosition: expected an error from a closed database")
+	}
 }

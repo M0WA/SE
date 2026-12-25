@@ -22,7 +22,7 @@ type GPUModeSettings struct {
 	ControlBaseURL string
 	// ControlAPIKey authenticates to the control service (sent as the
 	// X-Internal-Token header), encrypted at rest by restapi the same way
-	// ChatEndpoint.APIKey/ChatVisionSettings.CaptionAPIKey are -- this
+	// ChatModel.APIKey/ChatVisionSettings.CaptionAPIKey are -- this
 	// struct just carries whatever string it's given.
 	ControlAPIKey string
 	// SwitchTimeoutSeconds bounds how long a single chat<->vision switch

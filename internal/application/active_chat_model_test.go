@@ -59,7 +59,7 @@ func constRead(st domain.GPUModeStatus) func(int) (domain.GPUModeStatus, error) 
 type activeFixture struct {
 	svc       *ActiveChatModelService
 	store     *fakeActiveChatModelStore
-	endpoints *fakeChatEndpointStore
+	endpoints *fakeChatEndpointStore // merged: default row ("default-model") + models' extra rows
 	models    *fakeChatModelStore
 	gpu       *fakeGPUModeStore
 	ctl       *scriptedGPU
@@ -70,17 +70,17 @@ type activeFixture struct {
 // serving "old-upstream" in chat mode.
 func newActiveFixture() *activeFixture {
 	f := &activeFixture{
-		store:     &fakeActiveChatModelStore{},
-		endpoints: &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "default-model"}},
-		models:    &fakeChatModelStore{models: testModels},
-		gpu:       &fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true, ControlBaseURL: "http://gpu"}},
+		store:  &fakeActiveChatModelStore{},
+		models: &fakeChatModelStore{models: testModels},
+		gpu:    &fakeGPUModeStore{cfg: domain.GPUModeSettings{Enabled: true, ControlBaseURL: "http://gpu"}},
 		ctl: &scriptedGPU{
 			fakeGPUModeController: &fakeGPUModeController{},
 			read:                  constRead(chatSt("old-upstream", domain.GPUModeChat, false, "")),
 			setSt:                 chatSt("old-upstream", domain.GPUModeChat, true, "stopping the old model"),
 		},
 	}
-	f.svc = NewActiveChatModelService(f.store, f.models, f.endpoints, f.gpu, f.ctl)
+	f.endpoints = &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "default-model"}, extra: f.models}
+	f.svc = NewActiveChatModelService(f.store, f.endpoints, f.gpu, f.ctl)
 	f.svc.pollInterval = time.Millisecond
 	f.svc.persistDelay = time.Millisecond
 	return f
@@ -175,8 +175,8 @@ func TestActiveChatModel_Switch_Rejections(t *testing.T) {
 	})
 	t.Run("endpoint not configured", func(t *testing.T) {
 		f := newActiveFixture()
-		f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
-		assertSwitchRejected(t, f, "fast", ports.ErrChatEndpointNotConfigured)
+		f.endpoints.getErr = ports.ErrNoDefaultChatModel
+		assertSwitchRejected(t, f, "fast", ports.ErrNoDefaultChatModel)
 	})
 	t.Run("model list error", func(t *testing.T) {
 		f := newActiveFixture()
@@ -514,16 +514,17 @@ func TestActiveChatModel_Switch_ReloadSurvivesCancelledRequestContext(t *testing
 	}
 }
 
-// afterFirstEndpointRead runs hook just before the second GetChatEndpoint
-// call (Switch's own Status read), i.e. after the reload was requested.
-type afterFirstEndpointRead struct {
-	ports.ChatEndpointStore
+// afterFirstModelsRead runs hook just before the second ListChatModels
+// call (Switch's own nested Status read), i.e. after the reload was
+// requested.
+type afterFirstModelsRead struct {
+	ports.ChatModelStore
 	mu    sync.Mutex
 	calls int
 	hook  func()
 }
 
-func (e *afterFirstEndpointRead) GetChatEndpoint(ctx context.Context) (domain.ChatEndpoint, error) {
+func (e *afterFirstModelsRead) ListChatModels(ctx context.Context) ([]domain.ChatModel, error) {
 	e.mu.Lock()
 	e.calls++
 	run := e.calls == 2
@@ -531,7 +532,7 @@ func (e *afterFirstEndpointRead) GetChatEndpoint(ctx context.Context) (domain.Ch
 	if run {
 		e.hook()
 	}
-	return e.ChatEndpointStore.GetChatEndpoint(ctx)
+	return e.ChatModelStore.ListChatModels(ctx)
 }
 
 func TestActiveChatModel_Switch_FastGPUHostStillReportsStarted(t *testing.T) {
@@ -544,7 +545,7 @@ func TestActiveChatModel_Switch_FastGPUHostStillReportsStarted(t *testing.T) {
 		return chatSt("fast-upstream", domain.GPUModeChat, false, ""), nil
 	})
 	// Let the whole reload finish before Switch builds its answer.
-	f.svc.endpoints = &afterFirstEndpointRead{ChatEndpointStore: f.endpoints, hook: func() { f.svc.wg.Wait() }}
+	f.svc.models = &afterFirstModelsRead{ChatModelStore: f.endpoints, hook: func() { f.svc.wg.Wait() }}
 	st, started, err := f.svc.Switch(context.Background(), "fast")
 	if err != nil || !started || !st.InProgress || st.TargetModelID != "fast" || st.TargetModel != "fast-upstream" {
 		t.Fatalf("status %+v started=%v err=%v", st, started, err)
@@ -596,7 +597,7 @@ func TestActiveChatModel_Status_Basics(t *testing.T) {
 // chat endpoint itself isn't configured.
 func assertStatusNoEndpoint(t *testing.T, f *activeFixture) {
 	t.Helper()
-	f.endpoints.getErr = ports.ErrChatEndpointNotConfigured
+	f.endpoints.getErr = ports.ErrNoDefaultChatModel
 	st, err := f.svc.Status(context.Background())
 	if err != nil || st.DefaultModel != "" {
 		t.Errorf("status %+v err %v", st, err)
@@ -794,7 +795,8 @@ func assertReconcileLocalJobBlocksReconcile(t *testing.T, f *activeFixture) {
 	t.Helper()
 	f.store.rec = orphanMarker("fast", time.Minute)
 	f.svc.job = &activeSwitchJob{targetID: "fast"}
-	got := f.svc.reconcile(context.Background(), f.store.rec, chatSt("old-upstream", domain.GPUModeChat, false, ""), testModels, "default-model")
+	modelsWithDefault := append([]domain.ChatModel{{Model: "default-model", IsDefault: true}}, testModels...)
+	got := f.svc.reconcile(context.Background(), f.store.rec, chatSt("old-upstream", domain.GPUModeChat, false, ""), modelsWithDefault)
 	if got.SwitchingSince.IsZero() || f.setCount() != 0 {
 		t.Errorf("reconcile touched a live job: %+v", got)
 	}

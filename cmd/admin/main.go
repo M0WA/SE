@@ -113,7 +113,7 @@ func main() {
 	// (409 busy) and the shared DB marker keeps cmd/search from fighting an
 	// admin switch, so the two binaries never need to call each other.
 	gpuModeDecrypting := bootstrap.NewDecryptingGPUModeStore(repo, settingsEncryptionKey)
-	activeChatModel := application.NewActiveChatModelService(repo, repo, repo, gpuModeDecrypting, httpgpumode.New())
+	activeChatModel := application.NewActiveChatModelService(repo, repo, gpuModeDecrypting, httpgpumode.New())
 
 	handler := restapi.New(restapi.Config{
 		Jobs:                  jobs,
@@ -130,7 +130,6 @@ func main() {
 		SettingsStore:         repo,
 		ScheduledCrawls:       repo,
 		EmbeddingEndpoints:    repo,
-		ChatEndpoints:         repo,
 		ChatVision:            repo,
 		ChatAudioStore:        repo,
 		GPUMode:               repo,

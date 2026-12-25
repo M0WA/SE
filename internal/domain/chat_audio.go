@@ -7,7 +7,7 @@ import "time"
 // of cmd/mcp-audio sends the file to an OpenAI-compatible
 // /audio/transcriptions endpoint (for example IONOS Model Hub with
 // openai/whisper-large-v3) and returns the transcript. Deliberately
-// separate from ChatVisionSettings and from ChatEndpoint: it is a
+// separate from ChatVisionSettings and from ChatModel: it is a
 // different model on a different (usually hosted) service.
 type ChatAudioSettings struct {
 	// TranscribeEnabled turns on the "transcribe" mcp-audio tool.

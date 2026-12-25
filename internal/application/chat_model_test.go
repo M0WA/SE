@@ -11,6 +11,9 @@ import (
 	"searchengine/internal/ports"
 )
 
+// fakeChatModelStore is a general-purpose ports.ChatModelStore fake: a
+// fixed list of rows (scanned for IsDefault, same as a real store) plus an
+// error to return instead of either method.
 type fakeChatModelStore struct {
 	models []domain.ChatModel
 	err    error
@@ -18,6 +21,15 @@ type fakeChatModelStore struct {
 
 func (f *fakeChatModelStore) ListChatModels(ctx context.Context) ([]domain.ChatModel, error) {
 	return f.models, f.err
+}
+func (f *fakeChatModelStore) GetDefaultChatModel(ctx context.Context) (domain.ChatModel, error) {
+	if f.err != nil {
+		return domain.ChatModel{}, f.err
+	}
+	if def, ok := domain.DefaultChatModel(f.models); ok {
+		return def, nil
+	}
+	return domain.ChatModel{}, ports.ErrNoDefaultChatModel
 }
 func (f *fakeChatModelStore) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
 	return nil
@@ -32,9 +44,12 @@ var testModels = []domain.ChatModel{
 	{ID: "off", Name: "Off", Model: "off-upstream", Enabled: false},
 }
 
+// newModelTestService wires a ChatService over a merged chat-models store: a
+// default row ("default-model") plus store's own extra allow-list rows
+// (nil-safe -- see fakeChatEndpointStore.ListChatModels).
 func newModelTestService(completer *fakeChatCompleter, store ports.ChatModelStore, servers ports.MCPServerStore, provider ports.MCPToolProvider) *ChatService {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, Model: "default-model", MaxContextTokens: 1234}}
-	return NewChatService(endpoints, completer, servers, provider, nil, nil, store, VisionConfig{})
+	models := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, Model: "default-model", MaxContextTokens: 1234}, extra: store}
+	return NewChatService(completer, servers, provider, nil, nil, models, VisionConfig{})
 }
 
 var modelTestHistory = []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}

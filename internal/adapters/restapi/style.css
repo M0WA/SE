@@ -2602,8 +2602,6 @@ textarea.field {
 
 .chat-model-sampling .form-row { margin-top: 0; }
 
-.chat-model-detail-note { margin: 0.75rem 0 0; }
-
 .chat-model-detail-actions {
   display: flex;
   align-items: baseline;

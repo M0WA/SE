@@ -111,7 +111,7 @@ func TestDialectSQLIsStableUnderRewrite(t *testing.T) {
 		b := newBinder(d)
 		stmts := append([]string{
 			d.UpsertDocumentSQL(), d.UpsertDocumentEmbeddingSQL(), d.UpsertSettingSQL(),
-			d.UpsertDocumentAliasSQL(), d.UpsertChatEndpointSQL(), d.UpsertChatVisionSettingsSQL(), d.UpsertChatAudioSettingsSQL(),
+			d.UpsertDocumentAliasSQL(), d.UpsertChatVisionSettingsSQL(), d.UpsertChatAudioSettingsSQL(),
 			d.UpsertGPUModeSettingsSQL(), d.UpsertActiveChatModelSQL(), d.SeedContentDedupLockSQL(),
 			d.SeedPageRankLockSQL(),
 		}, d.CreateSchemaSQL()...)

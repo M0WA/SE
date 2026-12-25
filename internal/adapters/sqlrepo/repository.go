@@ -198,10 +198,10 @@ func (r *Repository) migrate(ctx context.Context) error {
 	if err := r.migrateUserMCPServerColumns(ctx); err != nil {
 		return err
 	}
-	if err := r.migrateChatEndpointColumns(ctx); err != nil {
+	if err := r.migrateChatModelColumns(ctx); err != nil {
 		return err
 	}
-	if err := r.migrateChatModelColumns(ctx); err != nil {
+	if err := r.mergeChatEndpointIntoChatModels(ctx); err != nil {
 		return err
 	}
 	if err := r.migrateChatColumns(ctx); err != nil {
@@ -447,12 +447,19 @@ func (r *Repository) migrateEmbeddingEndpointColumns(ctx context.Context) error 
 }
 
 // migrateChatEndpointColumns adds max_context_tokens, the three
-// web_search_* columns, system_prompt, and default_agent_id (see the
-// matching domain.ChatEndpoint fields) to a table predating them. Each
-// default preserves a pre-existing endpoint's old behavior:
-// max_context_tokens/web_search_result_count to 0 ("disabled"/"no cap"),
-// web_search_enabled to false, web_search_base_url/system_prompt/
-// default_agent_id to "" (no web search, no persistent prompt, no default agent).
+// web_search_* columns, system_prompt, and default_agent_id to a legacy
+// chat_endpoint table predating them. Each default preserves a pre-existing
+// endpoint's old behavior: max_context_tokens/web_search_result_count to 0
+// ("disabled"/"no cap"), web_search_enabled to false, web_search_base_url/
+// system_prompt/default_agent_id to "" (no web search, no persistent
+// prompt, no default agent).
+//
+// Not called from migrate()'s own top-level dispatch (chat_endpoint is no
+// longer part of the base schema at all -- see CreateSchemaSQL) -- only
+// from mergeChatEndpointIntoChatModels, as the first step of promoting a
+// pre-existing row: an instance old enough to still have this table may
+// predate columns this release's own history added to it over time, so
+// every one of them must exist before that promotion reads the row.
 func (r *Repository) migrateChatEndpointColumns(ctx context.Context) error {
 	existing, err := r.existingColumns(ctx, "chat_endpoint")
 	if err != nil {
@@ -584,9 +591,241 @@ func (r *Repository) migrateChatModelColumns(ctx context.Context) error {
 	if !addedContext {
 		return nil
 	}
+	// chat_endpoint is no longer part of the base schema (see
+	// CreateSchemaSQL) -- an instance old enough to still need this
+	// backfill but young enough to never have had a chat_endpoint table at
+	// all (a test fixture, mainly) has nothing to backfill from.
+	exists, err := r.tableExists(ctx, "chat_endpoint")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
 	backfill := `UPDATE chat_models SET max_context_tokens = (SELECT max_context_tokens FROM chat_endpoint WHERE id = ?) WHERE max_context_tokens = 0 AND EXISTS (SELECT 1 FROM chat_endpoint WHERE id = ? AND max_context_tokens > 0)`
 	if _, err := r.db.ExecContext(ctx, backfill, chatEndpointRowID, chatEndpointRowID); err != nil {
 		return fmt.Errorf("backfilling chat model context budgets: %w", err)
+	}
+	return nil
+}
+
+// tableExists reports whether table exists as a table or view, across all
+// three dialects -- used to gate a migration step that must do nothing (not
+// error) once its source table is gone, whether because it never existed
+// (a fresh install) or because a previous startup already dropped it (see
+// mergeChatEndpointIntoChatModels). Treating a view as "existing" too
+// matches existingColumns' own behavior (PRAGMA table_info/information_schema
+// both describe a view's columns as readily as a table's).
+func (r *Repository) tableExists(ctx context.Context, table string) (bool, error) {
+	var query string
+	if r.dialect.Name() == "sqlite" {
+		query = `SELECT 1 FROM sqlite_master WHERE type IN ('table', 'view') AND name = ?`
+	} else {
+		query = `SELECT 1 FROM information_schema.tables WHERE table_name = ?`
+	}
+	var one int
+	err := r.db.QueryRowContext(ctx, query, table).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("checking whether %s exists: %w", table, err)
+	}
+	return true, nil
+}
+
+// mergeChatEndpointIntoChatModels is this release's merge of the former
+// singleton domain.ChatEndpoint into domain.ChatModel: every chat_models row
+// now owns its own base_url/api_key/web_search_*/system_prompt/
+// default_agent_id instead of sharing one instance-wide chat_endpoint row,
+// and exactly one row is flagged is_default (the old ""-means-ChatEndpoint
+// sentinel's replacement -- see domain.ResolveActiveChatModel). This first
+// ADDs chat_models' new columns (idempotent, like every other
+// migrate*Columns function -- a no-op on a fresh install, whose
+// CreateSchemaSQL already has them), then promotes any pre-existing
+// chat_endpoint row (see promoteChatEndpointRow) and finally drops the now
+// wholly obsolete table. Safe to call every startup (a no-op once the table
+// is gone), and safe under search/admin/crawl all migrating the same
+// database at once -- see promoteChatEndpointRow's own claim-via-DELETE doc
+// comment, and DROP TABLE IF EXISTS's own idempotence.
+func (r *Repository) mergeChatEndpointIntoChatModels(ctx context.Context) error {
+	existing, err := r.existingColumns(ctx, "chat_models")
+	if err != nil {
+		return err
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"is_default", "is_default BOOLEAN NOT NULL DEFAULT false"},
+		{"base_url", "base_url TEXT NOT NULL DEFAULT ''"},
+		{"api_key", "api_key TEXT NOT NULL DEFAULT ''"},
+		{"web_search_enabled", "web_search_enabled BOOLEAN NOT NULL DEFAULT false"},
+		{"web_search_base_url", "web_search_base_url TEXT NOT NULL DEFAULT ''"},
+		{"web_search_result_count", "web_search_result_count INTEGER NOT NULL DEFAULT 0"},
+		{"system_prompt", "system_prompt TEXT NOT NULL DEFAULT ''"},
+		{"default_agent_id", "default_agent_id TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := r.addColumnIfMissing(ctx, "chat_models", existing, col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+
+	exists, err := r.tableExists(ctx, "chat_endpoint")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return nil
+	}
+	if err := r.migrateChatEndpointColumns(ctx); err != nil {
+		return err
+	}
+	if err := r.promoteChatEndpointRow(ctx); err != nil {
+		return err
+	}
+	if _, err := r.db.ExecContext(ctx, "DROP TABLE IF EXISTS chat_endpoint"); err != nil {
+		return fmt.Errorf("dropping legacy chat_endpoint table: %w", err)
+	}
+	return nil
+}
+
+// defaultChatModelPromotedName derives the promoted row's own Name from the
+// legacy ChatEndpoint's Model string, which had no Name field of its own --
+// "Default (<model>)" so the name can never independently go stale again
+// (the live incident this migration responds to: a hardcoded "Default" row
+// showed a different model than it actually served, since its name and its
+// model were tracked completely separately). An admin may rename the row
+// after promotion like any other -- IsDefault is a plain flag, not tied to
+// this literal name.
+func defaultChatModelPromotedName(model string) string {
+	return "Default (" + model + ")"
+}
+
+// existingChatModelIDs lists every current chat_models row's own ID, for
+// domain.NewChatModelID's collision check during promotion.
+func (r *Repository) existingChatModelIDs(ctx context.Context) (map[string]bool, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT id FROM chat_models`)
+	if err != nil {
+		return nil, fmt.Errorf("listing existing chat model ids: %w", err)
+	}
+	defer rows.Close()
+	ids := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("scanning chat model id: %w", err)
+		}
+		ids[id] = true
+	}
+	return ids, rows.Err()
+}
+
+// minChatModelPosition returns the lowest sort_order among existing
+// chat_models rows, or 0 if the table is empty -- promoteChatEndpointRow
+// subtracts from it so the promoted row always sorts first, regardless of
+// what position every other row already uses.
+func (r *Repository) minChatModelPosition(ctx context.Context) (int, error) {
+	var min sql.NullInt64
+	if err := r.db.QueryRowContext(ctx, `SELECT MIN(sort_order) FROM chat_models`).Scan(&min); err != nil {
+		return 0, fmt.Errorf("finding minimum chat model position: %w", err)
+	}
+	if !min.Valid {
+		return 0, nil
+	}
+	return int(min.Int64), nil
+}
+
+// promotedChatModelPositionGap is subtracted from the lowest existing
+// chat_models position so the promoted row always sorts first, with room
+// to spare either side.
+const promotedChatModelPositionGap = 10
+
+// promoteChatEndpointRow claims (via a one-shot DELETE, see below) and reads
+// the legacy chat_endpoint table's single row, if still present, and
+// inserts its promoted equivalent as a new, IsDefault=true chat_models row
+// -- the one-time migration step mergeChatEndpointIntoChatModels' own doc
+// comment describes. A clean no-op when the row is already gone, whether
+// because this instance never configured chat (nothing to promote) or
+// another of search/admin/crawl already won the race to promote it this
+// same startup.
+//
+// Any ActiveChatModel.ModelID already stored as "" meant "the ChatEndpoint's
+// own default" under the old scheme -- this repoints it at the newly-minted
+// row so an instance's "currently serving the default" state survives this
+// migration exactly. ResolveActiveChatModel/ResolveEffectiveChatModel also
+// keep treating "" as a permanent synonym for the IsDefault row (not just a
+// migration-compatibility shim), so this rewrite is belt-and-suspenders,
+// not the only thing making an old "" value keep working -- but it is still
+// done, so a migrated database is fully self-describing without relying on
+// every future reader remembering that "" has a special meaning.
+func (r *Repository) promoteChatEndpointRow(ctx context.Context) error {
+	query := `SELECT ` + chatEndpointColumns + ` FROM chat_endpoint WHERE id = ?`
+	var baseURL, apiKey, model, webSearchBaseURL, systemPrompt, defaultAgentID, updatedAtUnused string
+	var enabled, ragEnabledUnused, webSearchEnabled, thinkingSupported, thinkingDefault bool
+	var ragResultCountUnused, maxContextTokens, webSearchResultCount, completionTimeoutSeconds int
+	var temperature, topP sql.NullFloat64
+	var topK, maxOutput sql.NullInt64
+	err := r.db.QueryRowContext(ctx, query, chatEndpointRowID).Scan(
+		&baseURL, &apiKey, &model, &enabled, &ragEnabledUnused, &ragResultCountUnused,
+		&maxContextTokens, &webSearchEnabled, &webSearchBaseURL, &webSearchResultCount,
+		&systemPrompt, &defaultAgentID, &completionTimeoutSeconds,
+		&temperature, &topP, &topK, &maxOutput, &thinkingSupported, &thinkingDefault, &updatedAtUnused)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading legacy chat endpoint for promotion: %w", err)
+	}
+
+	// Claim the row via DELETE before acting on it: two of search/admin/
+	// crawl can both reach this point migrating the same database at
+	// startup, but only one of them should actually insert the promoted
+	// row and rewrite chat_active_model -- the loser sees 0 rows affected
+	// and returns cleanly, the same race this package's own locks
+	// (content_dedup_lock/pagerank_lock) serialize with a claim, just a
+	// one-shot claim here instead of a release-able one.
+	res, err := r.db.ExecContext(ctx, `DELETE FROM chat_endpoint WHERE id = ?`, chatEndpointRowID)
+	if err != nil {
+		return fmt.Errorf("claiming legacy chat endpoint row: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+
+	existingIDs, err := r.existingChatModelIDs(ctx)
+	if err != nil {
+		return err
+	}
+	position, err := r.minChatModelPosition(ctx)
+	if err != nil {
+		return err
+	}
+	name := defaultChatModelPromotedName(model)
+	promoted := domain.ChatModel{
+		ID:       domain.NewChatModelID(name, existingIDs),
+		Name:     name,
+		Model:    model,
+		Enabled:  enabled,
+		Position: position - promotedChatModelPositionGap,
+
+		IsDefault:            true,
+		BaseURL:              baseURL,
+		APIKey:               apiKey,
+		WebSearchEnabled:     webSearchEnabled,
+		WebSearchBaseURL:     webSearchBaseURL,
+		WebSearchResultCount: webSearchResultCount,
+		SystemPrompt:         systemPrompt,
+		DefaultAgentID:       defaultAgentID,
+
+		MaxContextTokens:         maxContextTokens,
+		CompletionTimeoutSeconds: completionTimeoutSeconds,
+		Sampling:                 scanSampling(temperature, topP, topK, maxOutput),
+		ThinkingSupported:        thinkingSupported,
+		ThinkingDefault:          thinkingDefault,
+	}
+	if err := r.CreateChatModel(ctx, promoted); err != nil {
+		return fmt.Errorf("inserting promoted default chat model: %w", err)
+	}
+	if _, err := r.db.ExecContext(ctx, `UPDATE chat_active_model SET model_id = ? WHERE model_id = ''`, promoted.ID); err != nil {
+		return fmt.Errorf("repointing the active chat model's \"\" sentinel at the promoted row: %w", err)
 	}
 	return nil
 }
@@ -1914,7 +2153,7 @@ func (r *Repository) PageRankDistribution(ctx context.Context) (minRank, maxRank
 // page shows them.
 var diagnosticsTables = []string{
 	"documents", "postings", "document_versions", "document_embeddings", "links",
-	"app_settings", "scheduled_crawls", "embedding_http_endpoints", "chat_endpoint", "chat_vision_settings", "chat_audio_settings", "gpu_mode_settings", "crawl_jobs", "crawl_job_pages", "sessions",
+	"app_settings", "scheduled_crawls", "embedding_http_endpoints", "chat_models", "chat_vision_settings", "chat_audio_settings", "gpu_mode_settings", "crawl_jobs", "crawl_job_pages", "sessions",
 }
 
 // TableRowCounts reports how many rows each of diagnosticsTables currently
@@ -2659,7 +2898,7 @@ var (
 		ports.SettingsKeyContentDedupStatus, ports.SettingsKeySearchReindexStatus,
 		ports.SettingsKeySearchReindexCancel,
 	}
-	settingsTables = []string{"app_settings", "chat_endpoint", "chat_vision_settings", "chat_audio_settings", "gpu_mode_settings", "embedding_http_endpoints", "scheduled_crawls"}
+	settingsTables = []string{"app_settings", "chat_vision_settings", "chat_audio_settings", "gpu_mode_settings", "embedding_http_endpoints", "scheduled_crawls"}
 )
 
 func deleteAllRows(ctx context.Context, tx *boundTx, tables []string) error {
@@ -3646,77 +3885,17 @@ func scanEmbeddingEndpoint(row scanner) (domain.EmbeddingHTTPEndpoint, error) {
 	return e, nil
 }
 
-// chatEndpointRowID is the fixed sentinel row id chat_endpoint's single row
-// always uses -- chat only ever has one active configuration (unlike
-// embedding_http_endpoints, a list of many blended providers), so
-// Get/SetChatEndpoint address one known row rather than a caller-supplied
-// key.
+// chatEndpointRowID is the fixed sentinel row id the legacy chat_endpoint
+// table's single row always used. Only read by promoteChatEndpointRow now
+// (see mergeChatEndpointIntoChatModels) -- GetChatEndpoint/SetChatEndpoint
+// and the table itself are gone, merged into chat_models.
 const chatEndpointRowID = "default"
 
+// chatEndpointColumns lists the legacy chat_endpoint table's columns in the
+// order promoteChatEndpointRow's Scan reads them -- same column set
+// GetChatEndpoint/SetChatEndpoint used to read/write, kept only for that
+// one-time promotion.
 const chatEndpointColumns = "base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default, updated_at"
-
-// GetChatEndpoint returns the single admin-configured chat endpoint, or
-// ports.ErrChatEndpointNotConfigured if it has never been saved.
-func (r *Repository) GetChatEndpoint(ctx context.Context) (domain.ChatEndpoint, error) {
-	query := `SELECT ` + chatEndpointColumns + ` FROM chat_endpoint WHERE id = ?`
-	row := r.db.QueryRowContext(ctx, query, chatEndpointRowID)
-	e, err := scanChatEndpoint(row)
-	if err == sql.ErrNoRows {
-		return domain.ChatEndpoint{}, ports.ErrChatEndpointNotConfigured
-	}
-	if err != nil {
-		return domain.ChatEndpoint{}, fmt.Errorf("querying chat endpoint: %w", err)
-	}
-	return e, nil
-}
-
-// SetChatEndpoint upserts the single chat_endpoint sentinel row (id =
-// chatEndpointRowID) with e's fields, replacing whatever was saved before --
-// there is only ever one row, so this is a create on first call and an
-// in-place replace on every call after.
-func (r *Repository) SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint) error {
-	_, err := r.db.ExecContext(ctx, r.dialect.UpsertChatEndpointSQL(),
-		// false, 0: rag_enabled/rag_result_count are orphaned columns --
-		// domain.ChatEndpoint no longer has a RAG concept, but the columns
-		// stay (no schema migration needed) so the statement's
-		// column/placeholder count is unchanged. web_search_result_count,
-		// by contrast, is live again -- see domain.ChatEndpoint.
-		// WebSearchResultCount.
-		chatEndpointRowID, e.BaseURL, e.APIKey, e.Model, e.Enabled, false, 0,
-		e.MaxContextTokens, e.WebSearchEnabled, e.WebSearchBaseURL, e.WebSearchResultCount,
-		e.SystemPrompt, e.DefaultAgentID, e.CompletionTimeoutSeconds,
-		nullFloat(e.Sampling.Temperature), nullFloat(e.Sampling.TopP),
-		nullInt(e.Sampling.TopK), nullInt(e.Sampling.MaxOutputTokens),
-		e.ThinkingSupported, e.ThinkingDefault,
-		e.UpdatedAt.UTC().Format(crawledAtLayout),
-	)
-	if err != nil {
-		return fmt.Errorf("setting chat endpoint: %w", err)
-	}
-	return nil
-}
-
-func scanChatEndpoint(row scanner) (domain.ChatEndpoint, error) {
-	var e domain.ChatEndpoint
-	var updatedAt string
-	var temperature, topP sql.NullFloat64
-	var topK, maxOutput sql.NullInt64
-	// ragEnabledUnused/ragResultCountUnused: rag_enabled/rag_result_count
-	// are orphaned columns -- domain.ChatEndpoint has no RAG concept
-	// anymore, but the columns stay (no schema migration needed), so
-	// these throwaway locals just absorb the Scan positionally.
-	var ragEnabledUnused bool
-	var ragResultCountUnused int
-	if err := row.Scan(&e.BaseURL, &e.APIKey, &e.Model, &e.Enabled, &ragEnabledUnused,
-		&ragResultCountUnused, &e.MaxContextTokens, &e.WebSearchEnabled, &e.WebSearchBaseURL,
-		&e.WebSearchResultCount, &e.SystemPrompt, &e.DefaultAgentID, &e.CompletionTimeoutSeconds,
-		&temperature, &topP, &topK, &maxOutput, &e.ThinkingSupported, &e.ThinkingDefault, &updatedAt); err != nil {
-		return domain.ChatEndpoint{}, err
-	}
-	e.Sampling = scanSampling(temperature, topP, topK, maxOutput)
-	e.UpdatedAt = parseCrawledAt(updatedAt)
-	return e, nil
-}
 
 // chatVisionRowID is the fixed sentinel row id chat_vision_settings' single
 // row always uses -- same reasoning as chatEndpointRowID: one active
@@ -3742,7 +3921,9 @@ func (r *Repository) GetChatVisionSettings(ctx context.Context) (domain.ChatVisi
 
 // SetChatVisionSettings upserts the single chat_vision_settings sentinel
 // row (id = chatVisionRowID) with v's fields, replacing whatever was saved
-// before -- there is only ever one row, same convention as SetChatEndpoint.
+// before -- there is only ever one row, same convention as every other
+// single-row settings store in this file (SetChatAudioSettings,
+// SetGPUModeSettings, ...).
 func (r *Repository) SetChatVisionSettings(ctx context.Context, v domain.ChatVisionSettings) error {
 	_, err := r.db.ExecContext(ctx, r.dialect.UpsertChatVisionSettingsSQL(),
 		chatVisionRowID, v.SimilarityEnabled, v.SimilarityProviderID,

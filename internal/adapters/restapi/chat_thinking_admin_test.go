@@ -3,7 +3,6 @@ package restapi_test
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -20,7 +19,7 @@ type thinkingFields struct {
 
 func TestAdminChatModels_ThinkingFlagsRoundTripAndFullReplace(t *testing.T) {
 	store := &fakeChatModelStore{}
-	h, c := settingsHandler(t, store, nil, nil, nil)
+	h, c := settingsHandler(t, store, nil, nil)
 	cookie := c.(*http.Cookie)
 	rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{
 		"name": "Thinker", "model": "think-1", "enabled": true, "thinking_supported": true,
@@ -65,33 +64,5 @@ func TestAdminChatModels_ThinkingEditAllowedOnActiveRow(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK || !f.models.models[0].ThinkingSupported || f.ctl.calls != 0 {
 		t.Errorf("got %d %s (ctl calls=%d)", rec.Code, rec.Body.String(), f.ctl.calls)
-	}
-}
-
-func TestHandleAdminChatEndpoint_ThinkingFlagPersistsThroughGet(t *testing.T) {
-	repo := newSettingsStoreTestRepo(t)
-	h, cookie := adminAuthedHandlerWithChatEndpoints(t, repo)
-	rec := patchChatEndpoint(t, h, cookie, map[string]interface{}{
-		"base_url": "https://example.com/v1", "model": "m", "max_context_tokens": 1000,
-		"thinking_supported": true,
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("got %d %s", rec.Code, rec.Body.String())
-	}
-	greq := httptest.NewRequest(http.MethodGet, "/admin/api/chat-endpoint", nil)
-	greq.AddCookie(cookie)
-	grec := httptest.NewRecorder()
-	h.RoutesAdmin().ServeHTTP(grec, greq)
-	for _, body := range []string{rec.Body.String(), grec.Body.String()} {
-		var got thinkingFields
-		_ = json.Unmarshal([]byte(body), &got)
-		if !got.ThinkingSupported {
-			t.Errorf("flag missing: %s", body)
-		}
-	}
-	// A later PATCH without it resets it (full replace) -- explicit false.
-	rec = patchChatEndpoint(t, h, cookie, map[string]interface{}{"base_url": "https://example.com/v1", "model": "m", "max_context_tokens": 1000})
-	if !strings.Contains(rec.Body.String(), `"thinking_supported":false`) {
-		t.Errorf("reset expected: %s", rec.Body.String())
 	}
 }

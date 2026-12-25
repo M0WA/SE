@@ -89,7 +89,7 @@ func approvalTestChatService(session *fixedMCPSession) *application.ChatService 
 		}
 		return domain.ChatMessage{Role: domain.ChatRoleAssistant, Content: "done"}, nil
 	}}
-	return application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}}, fn, servers, provider, nil, nil, nil, application.VisionConfig{})
+	return application.NewChatService(fn, servers, provider, nil, nil, fixedEndpointStore{domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 }
 
 // TestRunChatJob_ApprovalRequired_ApprovedViaHTTPEndpoint drives the whole
@@ -399,7 +399,7 @@ type blockingThenToolCompleter struct {
 	lastMessages []domain.ChatMessage
 }
 
-func (c *blockingThenToolCompleter) Complete(ctx context.Context, _ domain.ChatEndpoint, messages []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
+func (c *blockingThenToolCompleter) Complete(ctx context.Context, _ domain.ChatModel, messages []domain.ChatMessage, _ []domain.ToolDef) (domain.ChatMessage, error) {
 	c.mu.Lock()
 	c.calls++
 	n := c.calls
@@ -429,7 +429,7 @@ func (c *blockingThenToolCompleter) Complete(ctx context.Context, _ domain.ChatE
 func TestRunChatJob_ApprovalRequired_JobAlreadyFinishedBeforeApprovalCheck(t *testing.T) {
 	session := &fixedMCPSession{}
 	completer := &blockingThenToolCompleter{proceed: make(chan struct{})}
-	svc := application.NewChatService(fixedEndpointStore{domain.ChatEndpoint{Enabled: true, Model: "m"}},
+	svc := application.NewChatService(
 		completer,
 		fixedMCPServerStore{servers: []domain.MCPServer{
 			{ID: "agent1", Name: "local agent", Transport: "http", BaseURL: "http://example.test", Enabled: true, RequireApproval: true},
@@ -437,7 +437,7 @@ func TestRunChatJob_ApprovalRequired_JobAlreadyFinishedBeforeApprovalCheck(t *te
 		fixedMCPToolProvider{
 			tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell"}},
 			session: session,
-		}, nil, nil, nil, application.VisionConfig{})
+		}, nil, nil, fixedEndpointStore{domain.ChatModel{Enabled: true, Model: "m"}}, application.VisionConfig{})
 
 	h := New(Config{Chat: svc})
 	job, _, err := h.chatJobs.create("alice", "", "")

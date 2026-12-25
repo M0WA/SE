@@ -177,14 +177,14 @@ func setupChatJobsEnv(t *testing.T) chatJobsEnv {
 	t.Cleanup(func() { repo.Close() })
 
 	backend := newGatedChatBackend(t)
-	if err := repo.SetChatEndpoint(ctx, domain.ChatEndpoint{
-		BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true, CompletionTimeoutSeconds: 30,
-		UpdatedAt: time.Now().UTC(),
+	if err := repo.CreateChatModel(ctx, domain.ChatModel{
+		ID: "default", Name: "Default", BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true, IsDefault: true, CompletionTimeoutSeconds: 30,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.CreateChatModel(ctx, domain.ChatModel{
 		ID: "secretmodel", Name: "Secret Model Name", Model: "secret-upstream-id", Enabled: true,
+		BaseURL:           backend.srv.URL,
 		Sampling:          domain.ChatSampling{Temperature: ptrF(0.7), MaxOutputTokens: ptrI(100)},
 		ThinkingSupported: true,
 	}); err != nil {
@@ -193,7 +193,7 @@ func setupChatJobsEnv(t *testing.T) chatJobsEnv {
 	if err := repo.SetActiveChatModel(ctx, domain.ActiveChatModel{ModelID: "secretmodel"}); err != nil {
 		t.Fatal(err)
 	}
-	svc := application.NewChatService(repo, httpchat.New(), nil, nil, nil, nil, repo, application.VisionConfig{})
+	svc := application.NewChatService(httpchat.New(), nil, nil, nil, nil, repo, application.VisionConfig{})
 	svc.SetActiveChatModelStore(repo)
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("pw-12345678"), bcrypt.MinCost)

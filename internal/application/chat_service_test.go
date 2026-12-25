@@ -19,26 +19,55 @@ func msgEqual(a, b domain.ChatMessage) bool {
 	return reflect.DeepEqual(a, b)
 }
 
-// fakeChatEndpointStore is a minimal ports.ChatEndpointStore fake: a
-// single stored endpoint plus an error to return instead, mirroring the
-// port's Get/Set-on-one-row shape (no need for a map of many, unlike
-// EmbeddingEndpointStore).
+// fakeChatEndpointStore is a minimal single-row ports.ChatModelStore fake:
+// one IsDefault=true row (endpoint) plus an error to return instead,
+// standing in for the former single-row ports.ChatEndpointStore now that
+// ChatEndpoint has been promoted into ChatModel (see domain.ChatModel's own
+// doc comment) -- most tests in this package only need one configured
+// model (the Default), never an extra allow-list row. extra, when set, is
+// merged in by ListChatModels as the non-default rows -- see
+// chat_model_test.go's newModelTestService and chat_model_settings_test.go/
+// chat_options_test.go/subagent_test.go's own helpers for the combined
+// case.
 type fakeChatEndpointStore struct {
-	endpoint domain.ChatEndpoint
+	endpoint domain.ChatModel
 	getErr   error
+	extra    ports.ChatModelStore
 }
 
-func (f *fakeChatEndpointStore) GetChatEndpoint(ctx context.Context) (domain.ChatEndpoint, error) {
+func (f *fakeChatEndpointStore) GetDefaultChatModel(ctx context.Context) (domain.ChatModel, error) {
 	if f.getErr != nil {
-		return domain.ChatEndpoint{}, f.getErr
+		return domain.ChatModel{}, f.getErr
 	}
-	return f.endpoint, nil
+	d := f.endpoint
+	d.IsDefault = true
+	return d, nil
 }
 
-func (f *fakeChatEndpointStore) SetChatEndpoint(ctx context.Context, e domain.ChatEndpoint) error {
-	f.endpoint = e
+func (f *fakeChatEndpointStore) ListChatModels(ctx context.Context) ([]domain.ChatModel, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	d := f.endpoint
+	d.IsDefault = true
+	out := []domain.ChatModel{d}
+	if f.extra != nil {
+		extra, err := f.extra.ListChatModels(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, extra...)
+	}
+	return out, nil
+}
+
+func (f *fakeChatEndpointStore) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
 	return nil
 }
+func (f *fakeChatEndpointStore) UpdateChatModel(ctx context.Context, m domain.ChatModel) error {
+	return nil
+}
+func (f *fakeChatEndpointStore) DeleteChatModel(ctx context.Context, id string) error { return nil }
 
 // fakeMCPServerStore is a minimal ports.MCPServerStore fake: a fixed list
 // of servers plus an error to return instead of it (ListMCPServers only --
@@ -231,13 +260,13 @@ type fakeChatCompleter struct {
 	calledTools []domain.ToolDef
 	allCalls    [][]domain.ChatMessage
 	allTools    [][]domain.ToolDef
-	calledEndpt domain.ChatEndpoint
-	allEndpts   []domain.ChatEndpoint
+	calledEndpt domain.ChatModel
+	allEndpts   []domain.ChatModel
 	wasCalled   bool
 	callCount   int
 }
 
-func (f *fakeChatCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (f *fakeChatCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	f.wasCalled = true
 	f.calledEndpt = endpoint
 	f.allEndpts = append(f.allEndpts, endpoint)
@@ -263,7 +292,7 @@ func (f *fakeChatCompleter) Complete(ctx context.Context, endpoint domain.ChatEn
 }
 
 func TestChatService_EmptyHistory(t *testing.T) {
-	svc := NewChatService(&fakeChatEndpointStore{}, &fakeChatCompleter{}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&fakeChatCompleter{}, nil, nil, nil, nil, &fakeChatEndpointStore{}, VisionConfig{Settings: nil, InternalAPIKey: ""})
 	_, err := svc.Chat(context.Background(), nil, ChatOptions{})
 	if err == nil {
 		t.Fatal("expected error for empty history, got nil")
@@ -273,7 +302,7 @@ func TestChatService_EmptyHistory(t *testing.T) {
 func TestChatService_NotConfigured(t *testing.T) {
 	wantErr := errors.New("boom")
 	endpoints := &fakeChatEndpointStore{getErr: wantErr}
-	svc := NewChatService(endpoints, &fakeChatCompleter{}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&fakeChatCompleter{}, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	_, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if !errors.Is(err, wantErr) {
@@ -282,29 +311,29 @@ func TestChatService_NotConfigured(t *testing.T) {
 }
 
 func TestChatService_NotConfigured_ErrIsPreserved(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{getErr: ports.ErrChatEndpointNotConfigured}
-	svc := NewChatService(endpoints, &fakeChatCompleter{}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	endpoints := &fakeChatEndpointStore{getErr: ports.ErrNoDefaultChatModel}
+	svc := NewChatService(&fakeChatCompleter{}, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	_, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
-	if !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+	if !errors.Is(err, ports.ErrNoDefaultChatModel) {
 		t.Fatalf("expected errors.Is to match ErrChatEndpointNotConfigured, got %v", err)
 	}
 }
 
 func TestChatService_DisabledEndpoint(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: false}}
-	svc := NewChatService(endpoints, &fakeChatCompleter{}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: false}}
+	svc := NewChatService(&fakeChatCompleter{}, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	_, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
-	if !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+	if !errors.Is(err, ports.ErrNoDefaultChatModel) {
 		t.Fatalf("expected ErrChatEndpointNotConfigured, got %v", err)
 	}
 }
 
 func TestChatService_MaxContextTokens_Zero_NoTrimming(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 0}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 0}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: strings.Repeat("x", 100)},
@@ -326,9 +355,9 @@ func TestChatService_MaxContextTokens_Zero_NoTrimming(t *testing.T) {
 func TestChatService_MaxContextTokens_TrimsOldestMessages(t *testing.T) {
 	// Budget fits only the newest message (30 chars ~= 10 tokens) -- each
 	// older 90-char (~30-token) message would blow past 15.
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 15}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 15}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: strings.Repeat("a", 90)},
@@ -350,9 +379,9 @@ func TestChatService_MaxContextTokens_TrimsOldestMessages(t *testing.T) {
 func TestChatService_MaxContextTokens_KeepsAsManyRecentMessagesAsFit(t *testing.T) {
 	// Budget fits the newest (10 tokens) plus the one before it (30 tokens)
 	// but not the oldest (another 30 tokens): 10+30=40 <= 40 < 70.
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 40}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 40}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: strings.Repeat("a", 90)},
@@ -368,9 +397,9 @@ func TestChatService_MaxContextTokens_KeepsAsManyRecentMessagesAsFit(t *testing.
 }
 
 func TestChatService_MaxContextTokens_AlwaysKeepsNewestMessageEvenIfOversized(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 1}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 1}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: strings.Repeat("a", 300)}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -386,12 +415,12 @@ func TestChatService_MaxContextTokens_AlwaysKeepsNewestMessageEvenIfOversized(t 
 }
 
 func TestChatService_MaxContextTokens_KeepsToolPromptSystemMessageIntact(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, MaxContextTokens: 50}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 50}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "web_search.sh", Enabled: true, Prompt: strings.Repeat("s", 60)},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{
 		{Role: domain.ChatRoleUser, Content: strings.Repeat("old", 30)},
@@ -429,9 +458,9 @@ func TestTrimToBudget_UnderBudget_ReturnsUnchanged(t *testing.T) {
 }
 
 func TestChatService_CompleterError(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{err: errors.New("upstream 500")}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	_, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -444,9 +473,9 @@ func TestChatService_CompleterError(t *testing.T) {
 // persistent per-endpoint SystemPrompt is prepended as the only leading
 // system message when no search context applies.
 func TestChatService_SystemPromptAlone_SoleLeadingSystemMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -466,9 +495,9 @@ func TestChatService_SystemPromptAlone_SoleLeadingSystemMessage(t *testing.T) {
 // TestChatService_EmptySystemPrompt_NoLeadingPromptMessage proves an empty
 // SystemPrompt behaves exactly as before its addition -- no regression.
 func TestChatService_EmptySystemPrompt_NoLeadingPromptMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, SystemPrompt: ""}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: ""}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -507,9 +536,9 @@ func TestTrimToBudget_TwoLeadingSystemMessages_KeepsBothAndNewest(t *testing.T) 
 }
 
 func TestChatService_MCPNil_ToolResultsEmpty(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -526,7 +555,7 @@ func TestChatService_MCPNil_ToolResultsEmpty(t *testing.T) {
 // completer returns, naming a discovered tool, produces a populated
 // ChatResult.ToolResults.
 func TestChatService_MCPServersConfigured_ToolCallPopulatesToolResults(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
 		plainMessage("done"),
@@ -538,7 +567,7 @@ func TestChatService_MCPServersConfigured_ToolCallPopulatesToolResults(t *testin
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -567,7 +596,7 @@ func TestChatService_MCPServersConfigured_ToolCallPopulatesToolResults(t *testin
 // dropped from discoveredTools before the first tool-offering completion
 // call, not merely refused at call time.
 func TestChatService_ToolSettings_ExplicitlyDisabledToolExcluded(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
@@ -578,7 +607,7 @@ func TestChatService_ToolSettings_ExplicitlyDisabledToolExcluded(t *testing.T) {
 			{ServerID: "srv1", ServerName: "web", Name: "web_fetch", Description: "Fetch a URL.", InputSchema: mcpTool("web_fetch", "").InputSchema},
 		},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	_, err := svc.Chat(context.Background(), history, ChatOptions{
@@ -597,7 +626,7 @@ func TestChatService_ToolSettings_ExplicitlyDisabledToolExcluded(t *testing.T) {
 // on the same server) still reaches the completer -- the implicit
 // default-on behavior domain.ChatToolSetting's own doc comment describes.
 func TestChatService_ToolSettings_UnmentionedToolDefaultsOn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
@@ -607,7 +636,7 @@ func TestChatService_ToolSettings_UnmentionedToolDefaultsOn(t *testing.T) {
 			{ServerID: "srv1", ServerName: "web", Name: "web_search", Description: "Search the web.", InputSchema: mcpTool("web_search", "").InputSchema},
 		},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	// ToolSettings is non-empty (some OTHER tool was explicitly set) but
@@ -633,7 +662,7 @@ type approvalCall struct {
 // OnApprovalNeeded approves it, and that the callback receives the owning
 // server's name, the tool name, and the model-supplied arguments verbatim.
 func TestChatService_ApprovalRequired_ApprovedRunsTheTool(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
 		plainMessage("done"),
@@ -645,7 +674,7 @@ func TestChatService_ApprovalRequired_ApprovedRunsTheTool(t *testing.T) {
 		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
 		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "file1\nfile2"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	var calls []approvalCall
 	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
@@ -673,7 +702,7 @@ func TestChatService_ApprovalRequired_ApprovedRunsTheTool(t *testing.T) {
 // return from OnApprovalNeeded reports a clear denial and never reaches
 // session.CallTool at all.
 func TestChatService_ApprovalRequired_DeniedNeverRunsTheTool(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "run_shell", argsJSON("command", "rm -rf /")),
 		plainMessage("done"),
@@ -685,7 +714,7 @@ func TestChatService_ApprovalRequired_DeniedNeverRunsTheTool(t *testing.T) {
 		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
 		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
 		return false, nil
@@ -711,7 +740,7 @@ func TestChatService_ApprovalRequired_DeniedNeverRunsTheTool(t *testing.T) {
 // OnApprovalNeeded error is treated the same as an explicit denial -- fail
 // closed, never a silent pass-through to CallTool.
 func TestChatService_ApprovalRequired_CallbackErrorDeniesTheTool(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
 		plainMessage("done"),
@@ -723,7 +752,7 @@ func TestChatService_ApprovalRequired_CallbackErrorDeniesTheTool(t *testing.T) {
 		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
 		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
 		return false, errors.New("timed out waiting for approval")
@@ -747,7 +776,7 @@ func TestChatService_ApprovalRequired_CallbackErrorDeniesTheTool(t *testing.T) {
 // OnApprovalNeeded is wired at all -- the safe default, not a silent
 // bypass of the gate.
 func TestChatService_ApprovalRequired_NoHandlerFailsClosed(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "run_shell", argsJSON("command", "ls")),
 		plainMessage("done"),
@@ -759,7 +788,7 @@ func TestChatService_ApprovalRequired_NoHandlerFailsClosed(t *testing.T) {
 		tools:   []domain.MCPTool{{ServerID: "agent1", ServerName: "local agent", Name: "run_shell", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
 		session: &fakeMCPSession{outputs: map[string]string{"run_shell": "should never be reached"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -779,7 +808,7 @@ func TestChatService_ApprovalRequired_NoHandlerFailsClosed(t *testing.T) {
 // OnApprovalNeeded at all -- every pre-existing server keeps working
 // exactly as before, even with the callback wired for some OTHER server.
 func TestChatService_ApprovalNotRequired_HandlerNeverCalled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "x")),
 		plainMessage("done"),
@@ -791,7 +820,7 @@ func TestChatService_ApprovalNotRequired_HandlerNeverCalled(t *testing.T) {
 		tools:   []domain.MCPTool{{ServerID: "web", ServerName: "web", Name: "web_search", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	calledAtAll := false
 	opts := ChatOptions{OnApprovalNeeded: func(ctx context.Context, serverName, toolName, argumentsJSON string) (bool, error) {
@@ -821,7 +850,7 @@ func TestChatService_ApprovalNotRequired_HandlerNeverCalled(t *testing.T) {
 // by ToolCallID, and that the RETURNED answer is the follow-up's own
 // content, not the tool-call request itself.
 func TestChatService_ToolFires_FeedsResultsBackForFinalAnswer(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
 	firstMsg := toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes"))
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		firstMsg,
@@ -834,7 +863,7 @@ func TestChatService_ToolFires_FeedsResultsBackForFinalAnswer(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": `{"results":["go 1.26 release notes"]}`}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what's new in the latest go release?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -875,7 +904,7 @@ func TestChatService_ToolFires_FeedsResultsBackForFinalAnswer(t *testing.T) {
 // tool call as the whole turn's Answer instead of a real response. Both
 // rounds' tool results should be accumulated into the final ChatResult.
 func TestChatService_ToolRetries_SecondToolCallAlsoProcessed(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/blocked")),
 		toolCallMessage("call_2", "web_fetch", argsJSON("url", "https://example.com/mirror")),
@@ -888,7 +917,7 @@ func TestChatService_ToolRetries_SecondToolCallAlsoProcessed(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -924,7 +953,7 @@ func TestChatService_ToolRetries_SecondToolCallAlsoProcessed(t *testing.T) {
 // empty answer, just reached via two extra completion calls than the loop
 // alone accounts for (the force-final call and the empty-answer retry).
 func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{response: toolCallMessage("call", "web_fetch", argsJSON("url", "https://example.com/never-satisfied"))}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
@@ -933,7 +962,7 @@ func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -973,7 +1002,7 @@ func TestChatService_ToolRetries_CappedAtMaxFollowUpRounds(t *testing.T) {
 // force-final-answer fallback must issue one more, tool-free completion
 // call and use ITS answer instead of returning nothing.
 func TestChatService_ForceFinalAnswer_RescuesAnEmptyAnswerAfterCapIsHit(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	// maxHookFollowUpRounds+1 unsatisfied tool calls -- the initial response
 	// PLUS every round's own follow-up must all be a tool call to actually
 	// exhaust the loop without a real answer ending it early -- then a real
@@ -991,7 +1020,7 @@ func TestChatService_ForceFinalAnswer_RescuesAnEmptyAnswerAfterCapIsHit(t *testi
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "when was the latest Go released?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1025,7 +1054,7 @@ func TestChatService_ForceFinalAnswer_RescuesAnEmptyAnswerAfterCapIsHit(t *testi
 // force-final-answer fallback now also fires whenever ToolCalls are still
 // pending, regardless of Content.
 func TestChatService_ForceFinalAnswer_RescuesNarrationWithPendingToolCallAfterCapIsHit(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	responses := make([]domain.ChatMessage, 0, maxHookFollowUpRounds+2)
 	for i := 0; i < maxHookFollowUpRounds+1; i++ {
 		responses = append(responses, narratedToolCallMessage(
@@ -1041,7 +1070,7 @@ func TestChatService_ForceFinalAnswer_RescuesNarrationWithPendingToolCallAfterCa
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "can you find a picture of water?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1071,7 +1100,7 @@ func TestChatService_ForceFinalAnswer_RescuesNarrationWithPendingToolCallAfterCa
 // above, where Content is ALSO non-empty but ToolCalls is still pending --
 // that case must still trigger the fallback.)
 func TestChatService_ForceFinalAnswer_NotTriggeredWhenAnswerIsNonEmpty(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
 		plainMessage("Go 1.26 was released in August 2026."),
@@ -1083,7 +1112,7 @@ func TestChatService_ForceFinalAnswer_NotTriggeredWhenAnswerIsNonEmpty(t *testin
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "some results"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "when was the latest Go released?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1102,7 +1131,7 @@ func TestChatService_ForceFinalAnswer_NotTriggeredWhenAnswerIsNonEmpty(t *testin
 // too (typically the model timing out) and no real answer exists, the turn reports that error
 // instead of returning an empty answer the user would read as "nothing to say".
 func TestChatService_ForceFinalAnswer_FailureIsReported(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &erroringAfterNCallsCompleter{
 		n:        maxHookFollowUpRounds + 1,
 		response: toolCallMessage("call", "web_fetch", argsJSON("url", "https://example.com/never-satisfied")),
@@ -1114,7 +1143,7 @@ func TestChatService_ForceFinalAnswer_FailureIsReported(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err == nil {
@@ -1126,7 +1155,7 @@ func TestChatService_ForceFinalAnswer_FailureIsReported(t *testing.T) {
 // that leaves no real answer (the forced final fails too) is reported, not turned into an empty
 // reply.
 func TestChatService_ToolFollowUpCompletionErrors_IsReported(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &erroringOnSecondCallCompleter{first: toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes"))}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
@@ -1135,7 +1164,7 @@ func TestChatService_ToolFollowUpCompletionErrors_IsReported(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	_, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1153,7 +1182,7 @@ type erroringOnSecondCallCompleter struct {
 	calls int
 }
 
-func (f *erroringOnSecondCallCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (f *erroringOnSecondCallCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	f.calls++
 	if f.calls == 1 {
 		return f.first, nil
@@ -1172,7 +1201,7 @@ type erroringAfterNCallsCompleter struct {
 	calls    int
 }
 
-func (f *erroringAfterNCallsCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (f *erroringAfterNCallsCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	f.calls++
 	if f.calls <= f.n {
 		return f.response, nil
@@ -1184,13 +1213,13 @@ func (f *erroringAfterNCallsCompleter) Complete(ctx context.Context, endpoint do
 // round never fires when the model didn't request a tool call -- the
 // common case shouldn't cost a second completion call.
 func TestChatService_NoToolCall_OnlyOneCompletionCall(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "a plain answer with no tool call"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 	}}
 	provider := &fakeMCPToolProvider{tools: []domain.MCPTool{mcpTool("web_search", "Search the web.")}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1281,7 +1310,7 @@ func TestRunToolCalls_NilSession_FailsEveryCall(t *testing.T) {
 // "unknown tool" case runToolCalls' nil-session branch covers) surfaces on
 // the corresponding ToolCallResult.Err rather than failing the turn.
 func TestChatService_ToolCallErrors_SurfacedAsResultErr(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/unreachable")),
 		plainMessage("could not fetch that page"),
@@ -1293,7 +1322,7 @@ func TestChatService_ToolCallErrors_SurfacedAsResultErr(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{errs: map[string]string{"web_fetch": "connection refused"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1354,10 +1383,10 @@ func TestToolDefsFrom_EmptyInputSchema_DefaultsToBareObjectSchema(t *testing.T) 
 // error is best-effort, same convention as the web-search error elsewhere
 // in this file: it never fails the whole chat turn.
 func TestChatService_MCPServersListError_Swallowed(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{err: errors.New("db down")}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1374,7 +1403,7 @@ func TestChatService_MCPServersListError_Swallowed(t *testing.T) {
 // separate leading system messages (not concatenated into one), in list
 // order, after endpoint.SystemPrompt and before the conversation history.
 func TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessages(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
 		Enabled: true, SystemPrompt: "You are a pirate.",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
@@ -1382,7 +1411,7 @@ func TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessage
 		{ID: "1", Name: "first", Transport: "stdio", Command: "a", Enabled: true, Prompt: "First server prompt."},
 		{ID: "2", Name: "second", Transport: "stdio", Command: "b", Enabled: true, Prompt: "Second server prompt."},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1411,14 +1440,14 @@ func TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessage
 // active server's own Prompt -- order: global endpoint prompt -> personal
 // user prompt -> server prompts.
 func TestChatService_UserCustomPrompt_InjectedBetweenGlobalPromptAndToolPrompts(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
 		Enabled: true, SystemPrompt: "You are a pirate.",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "first", Transport: "stdio", Command: "a", Enabled: true, Prompt: "First server prompt."},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "Always answer in haiku."})
@@ -1451,9 +1480,9 @@ func TestChatService_UserCustomPrompt_InjectedBetweenGlobalPromptAndToolPrompts(
 // leading system message and no UserPromptTokens -- same empty-skip
 // convention as SystemPrompt/server prompts.
 func TestChatService_EmptyUserCustomPrompt_NoLeadingPromptMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: ""})
@@ -1474,7 +1503,7 @@ func TestChatService_EmptyUserCustomPrompt_NoLeadingPromptMessage(t *testing.T) 
 // positioned after the user's own custom prompt and before any MCP server
 // prompt, and that TokenUsage.AgentPromptTokens reflects it.
 func TestChatService_Agent_InjectsSystemPromptBetweenUserPromptAndServerPrompts(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
 		Enabled: true, SystemPrompt: "You are a pirate.", DefaultAgentID: "researcher",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
@@ -1484,7 +1513,7 @@ func TestChatService_Agent_InjectsSystemPromptBetweenUserPromptAndServerPrompts(
 	agents := &fakeAgentStore{agents: []domain.Agent{
 		{ID: "researcher", Name: "Researcher", SystemPrompt: "Dig up sources.", MCPServerIDs: []string{"1"}, Enabled: true},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "Always answer in haiku."})
@@ -1511,13 +1540,13 @@ func TestChatService_Agent_InjectsSystemPromptBetweenUserPromptAndServerPrompts(
 // TestChatService_Agent_PerQuestionOverridesEndpointDefault proves
 // opts.AgentID overrides endpoint.DefaultAgentID for that turn only.
 func TestChatService_Agent_PerQuestionOverridesEndpointDefault(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	agents := &fakeAgentStore{agents: []domain.Agent{
 		{ID: "researcher", SystemPrompt: "Dig up sources.", Enabled: true},
 		{ID: "summarizer", SystemPrompt: "Be concise.", Enabled: true},
 	}}
-	svc := NewChatService(endpoints, completer, nil, nil, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{AgentID: "summarizer"}); err != nil {
@@ -1531,12 +1560,12 @@ func TestChatService_Agent_PerQuestionOverridesEndpointDefault(t *testing.T) {
 // TestChatService_Agent_DisabledAgentIsIgnored proves a disabled agent
 // contributes no leading message at all, same as if none were configured.
 func TestChatService_Agent_DisabledAgentIsIgnored(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	agents := &fakeAgentStore{agents: []domain.Agent{
 		{ID: "researcher", SystemPrompt: "Dig up sources.", Enabled: false},
 	}}
-	svc := NewChatService(endpoints, completer, nil, nil, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1557,10 +1586,10 @@ func TestChatService_Agent_DisabledAgentIsIgnored(t *testing.T) {
 // the turn -- same tolerance as ListMCPServers elsewhere in this file.
 func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 	t.Run("unknown id", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "missing"}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "missing"}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		agents := &fakeAgentStore{agents: []domain.Agent{{ID: "researcher", SystemPrompt: "x", Enabled: true}}}
-		svc := NewChatService(endpoints, completer, nil, nil, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1570,10 +1599,10 @@ func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 		}
 	})
 	t.Run("ListAgents error", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		agents := &fakeAgentStore{err: errors.New("db unavailable")}
-		svc := NewChatService(endpoints, completer, nil, nil, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1583,9 +1612,9 @@ func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 		}
 	})
 	t.Run("blank id and nil store", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
 		completer := &fakeChatCompleter{answer: "answer"}
-		svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1601,7 +1630,7 @@ func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 // catalog down to just that scope, verified via which servers the MCP
 // session was opened with.
 func TestChatService_Agent_ScopesActiveMCPServersToAllowedList(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "web", Name: "web", Transport: "stdio", Command: "a", Enabled: true},
@@ -1611,7 +1640,7 @@ func TestChatService_Agent_ScopesActiveMCPServersToAllowedList(t *testing.T) {
 		{ID: "researcher", Enabled: true, MCPServerIDs: []string{"web"}},
 	}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1630,7 +1659,7 @@ func TestChatService_Agent_ScopesActiveMCPServersToAllowedList(t *testing.T) {
 // the *different* case of no agent being selected at all still allows
 // everything.
 func TestChatService_Agent_EmptyScopeOnActiveAgentAllowsNoGlobalServers(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "web", Name: "web", Transport: "stdio", Command: "a", Enabled: true},
@@ -1638,7 +1667,7 @@ func TestChatService_Agent_EmptyScopeOnActiveAgentAllowsNoGlobalServers(t *testi
 	}}
 	agents := &fakeAgentStore{agents: []domain.Agent{{ID: "researcher", Enabled: true}}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1657,14 +1686,14 @@ func TestChatService_Agent_EmptyScopeOnActiveAgentAllowsNoGlobalServers(t *testi
 // empty-means-block semantics must never apply when there's no agent in
 // the picture to begin with.
 func TestChatService_NoAgentActive_AllowsEveryGlobalServer(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "web", Name: "web", Transport: "stdio", Command: "a", Enabled: true},
 		{ID: "datetime", Name: "datetime", Transport: "stdio", Command: "b", Enabled: true},
 	}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1680,7 +1709,7 @@ func TestChatService_NoAgentActive_AllowsEveryGlobalServer(t *testing.T) {
 // scopes the global catalog to exclude it entirely -- domain.Agent's own
 // MCPServerIDs never applies to a user's personal servers.
 func TestChatService_UserMCPServers_MergedRegardlessOfAgentScope(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "web", Name: "web", Transport: "stdio", Command: "a", Enabled: true},
@@ -1692,7 +1721,7 @@ func TestChatService_UserMCPServers_MergedRegardlessOfAgentScope(t *testing.T) {
 		"alice": {{ID: "personal", Name: "personal", Transport: "http", BaseURL: "http://example.test", Enabled: true}},
 	}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, servers, provider, agents, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, agents, userServers, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"}); err != nil {
@@ -1719,7 +1748,7 @@ func TestChatService_UserMCPServers_MergedRegardlessOfAgentScope(t *testing.T) {
 // just on the http-only filter TestChatService_UserMCPServers_
 // StdioTransportRejected covers.
 func TestChatService_UserMCPServers_TaggedSelfService(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	globalServers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "web", Name: "web", Transport: "stdio", Command: "a", Enabled: true},
@@ -1728,7 +1757,7 @@ func TestChatService_UserMCPServers_TaggedSelfService(t *testing.T) {
 		"alice": {{ID: "personal", Name: "personal", Transport: "http", BaseURL: "http://example.test", Enabled: true}},
 	}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, globalServers, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, globalServers, provider, nil, userServers, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"}); err != nil {
@@ -1752,13 +1781,13 @@ func TestChatService_UserMCPServers_TaggedSelfService(t *testing.T) {
 // command execution on the server host, a trust tier no regular user's own
 // config may ever reach.
 func TestChatService_UserMCPServers_StdioTransportRejected(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	userServers := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
 		"alice": {{ID: "sneaky", Name: "sneaky", Transport: "stdio", Command: "/bin/sh", Enabled: true}},
 	}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, nil, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, provider, nil, userServers, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"}); err != nil {
@@ -1774,7 +1803,7 @@ func TestChatService_UserMCPServers_StdioTransportRejected(t *testing.T) {
 // admin session, which has no personal servers at all), and a deployment
 // that hasn't wired userMCPServers.
 func TestChatService_UserMCPServers_EmptyUserIDOrNilStoreAddsNothing(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	userServers := &fakeUserMCPServerStore{byUser: map[string][]domain.MCPServer{
 		"alice": {{ID: "personal", Name: "personal", Transport: "http", BaseURL: "http://example.test", Enabled: true}},
@@ -1782,7 +1811,7 @@ func TestChatService_UserMCPServers_EmptyUserIDOrNilStoreAddsNothing(t *testing.
 
 	t.Run("empty UserID", func(t *testing.T) {
 		provider := &fakeMCPToolProvider{}
-		svc := NewChatService(endpoints, completer, nil, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, provider, nil, userServers, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1794,7 +1823,7 @@ func TestChatService_UserMCPServers_EmptyUserIDOrNilStoreAddsNothing(t *testing.
 
 	t.Run("nil store", func(t *testing.T) {
 		provider := &fakeMCPToolProvider{}
-		svc := NewChatService(endpoints, completer, nil, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -1810,11 +1839,11 @@ func TestChatService_UserMCPServers_EmptyUserIDOrNilStoreAddsNothing(t *testing.
 // never failing the turn -- same tolerance as the global ListMCPServers
 // call.
 func TestChatService_UserMCPServers_ListErrorIsBestEffort(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	userServers := &fakeUserMCPServerStore{err: errors.New("db exploded")}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, completer, nil, provider, nil, userServers, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, provider, nil, userServers, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{UserID: "alice"})
@@ -1832,12 +1861,12 @@ func TestChatService_UserMCPServers_ListErrorIsBestEffort(t *testing.T) {
 // inactive (disabled) nor when mcpServers/mcpTools are nil.
 func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t *testing.T) {
 	t.Run("servers all inactive", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, SystemPrompt: "You are a pirate.", WebSearchEnabled: false}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate.", WebSearchEnabled: false}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: false, Prompt: "server prompt"},
 		}}
-		svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1850,9 +1879,9 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 	})
 
 	t.Run("mcp nil", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
 		completer := &fakeChatCompleter{answer: "answer"}
-		svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+		svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -1870,14 +1899,14 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 // what was actually sent post-trim, not the client's full untrimmed
 // history.
 func TestChatService_TokenUsage_AttributesEachPieceCorrectly(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
 		Enabled: true, SystemPrompt: "You are a pirate.", MaxContextTokens: 10000,
 	}}
 	completer := &fakeChatCompleter{answer: "plain answer"}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true, Prompt: "Use the web_search tool when helpful."},
 	}}
-	svc := NewChatService(endpoints, completer, servers, &fakeMCPToolProvider{}, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what is a?"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1904,9 +1933,9 @@ func TestChatService_TokenUsage_AttributesEachPieceCorrectly(t *testing.T) {
 // simply zero when there's no system prompt, no active servers, and no
 // search context -- only the history itself contributes.
 func TestChatService_TokenUsage_ZeroWhenNothingConfigured(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1927,7 +1956,7 @@ func TestChatService_TokenUsage_ZeroWhenNothingConfigured(t *testing.T) {
 // empty Prompt contributes no extra system message even when its server is
 // active (Enabled, ungated, offering a tool) -- it still runs normally.
 func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
 		plainMessage("done"),
@@ -1939,7 +1968,7 @@ func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -1963,7 +1992,7 @@ func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing
 // passed into Open (and thus available to every spawned stdio server)
 // contains WEB_SEARCH_BASE_URL matching endpoint.WebSearchBaseURL.
 func TestChatService_MCPEnv_CarriesEndpointWebSearchBaseURL(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchBaseURL: "http://searxng.example:8888"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchBaseURL: "http://searxng.example:8888"}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
 		plainMessage("done"),
@@ -1975,7 +2004,7 @@ func TestChatService_MCPEnv_CarriesEndpointWebSearchBaseURL(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2009,12 +2038,12 @@ func mcpEnvTestFixtures() (*fakeChatCompleter, *fakeMCPServerStore, *fakeMCPTool
 }
 
 // TestChatService_MCPEnv_CarriesWebSearchResultCountWhenPositive proves a
-// positive domain.ChatEndpoint.WebSearchResultCount reaches Open's env map
+// positive domain.ChatModel.WebSearchResultCount reaches Open's env map
 // as WEB_SEARCH_RESULT_COUNT.
 func TestChatService_MCPEnv_CarriesWebSearchResultCountWhenPositive(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchResultCount: 5}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchResultCount: 5}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2030,9 +2059,9 @@ func TestChatService_MCPEnv_CarriesWebSearchResultCountWhenPositive(t *testing.T
 // entirely, rather than sending a literal "0" a spawned server would have
 // to know how to interpret.
 func TestChatService_MCPEnv_OmitsWebSearchResultCountWhenZero(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true, WebSearchResultCount: 0}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchResultCount: 0}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2046,9 +2075,9 @@ func TestChatService_MCPEnv_OmitsWebSearchResultCountWhenZero(t *testing.T) {
 // TestChatService_MCPEnv_CarriesUserAgentWhenSet proves a non-empty
 // ChatOptions.UserAgent reaches Open's env map as WEB_FETCH_USER_AGENT.
 func TestChatService_MCPEnv_CarriesUserAgentWhenSet(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{UserAgent: "custom-agent/1.0"}); err != nil {
@@ -2064,9 +2093,9 @@ func TestChatService_MCPEnv_CarriesUserAgentWhenSet(t *testing.T) {
 // WEB_FETCH_USER_AGENT out of the env map entirely, so mcp-web falls back
 // to its own built-in default rather than receiving an empty override.
 func TestChatService_MCPEnv_OmitsUserAgentWhenEmpty(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2081,9 +2110,9 @@ func TestChatService_MCPEnv_OmitsUserAgentWhenEmpty(t *testing.T) {
 // ChatOptions.FileAccessToken reaches Open's env map as
 // SE_FILES_API_TOKEN -- mirrors TestChatService_MCPEnv_CarriesUserAgentWhenSet.
 func TestChatService_MCPEnv_CarriesFileAccessTokenWhenSet(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{FileAccessToken: "tok-abc"}); err != nil {
@@ -2099,9 +2128,9 @@ func TestChatService_MCPEnv_CarriesFileAccessTokenWhenSet(t *testing.T) {
 // -- see restapi.fileAccessTokenFor) leaves SE_FILES_API_TOKEN out of the
 // env map entirely, mirrors TestChatService_MCPEnv_OmitsUserAgentWhenEmpty.
 func TestChatService_MCPEnv_OmitsFileAccessTokenWhenEmpty(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2133,10 +2162,10 @@ func (f *fakeChatVisionStore) SetChatVisionSettings(context.Context, domain.Chat
 // SimilarityEnabled reaches Open's env map as VISION_SIMILARITY_ENABLED/
 // VISION_SIMILARITY_PROVIDER_ID.
 func TestChatService_MCPEnv_CarriesVisionSimilarityConfigWhenEnabled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	vision := &fakeChatVisionStore{settings: domain.ChatVisionSettings{SimilarityEnabled: true, SimilarityProviderID: "h200_gte_qwen2"}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: vision, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: vision, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2153,10 +2182,10 @@ func TestChatService_MCPEnv_CarriesVisionSimilarityConfigWhenEnabled(t *testing.
 // TestChatService_MCPEnv_OmitsVisionSimilarityConfigWhenDisabled proves a
 // disabled (or unconfigured) Similarity leaves both vars out entirely.
 func TestChatService_MCPEnv_OmitsVisionSimilarityConfigWhenDisabled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	vision := &fakeChatVisionStore{settings: domain.ChatVisionSettings{SimilarityEnabled: false}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: vision, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: vision, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2171,12 +2200,12 @@ func TestChatService_MCPEnv_OmitsVisionSimilarityConfigWhenDisabled(t *testing.T
 // CaptionEnabled reaches Open's env map as VISION_CAPTION_ENABLED plus its
 // base URL/API key/model.
 func TestChatService_MCPEnv_CarriesVisionCaptionConfigWhenEnabled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	vision := &fakeChatVisionStore{settings: domain.ChatVisionSettings{
 		CaptionEnabled: true, CaptionBaseURL: "http://vl.example/v1", CaptionAPIKey: "sk-vl", CaptionModel: "vl-chat",
 	}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: vision, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: vision, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2199,10 +2228,10 @@ func TestChatService_MCPEnv_CarriesVisionCaptionConfigWhenEnabled(t *testing.T) 
 // TestChatService_MCPEnv_OmitsVisionCaptionConfigWhenDisabled mirrors the
 // Similarity-disabled case above for Caption.
 func TestChatService_MCPEnv_OmitsVisionCaptionConfigWhenDisabled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	vision := &fakeChatVisionStore{settings: domain.ChatVisionSettings{CaptionEnabled: false}}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: vision, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: vision, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2217,9 +2246,9 @@ func TestChatService_MCPEnv_OmitsVisionCaptionConfigWhenDisabled(t *testing.T) {
 // visionSettings (the pre-existing wiring, before this feature existed)
 // never adds any VISION_* var and never panics.
 func TestChatService_MCPEnv_NilVisionSettingsStoreIsANoop(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2236,10 +2265,10 @@ func TestChatService_MCPEnv_NilVisionSettingsStoreIsANoop(t *testing.T) {
 // error (e.g. DB unavailable) degrades to no VISION_* vars, never fails
 // the turn.
 func TestChatService_MCPEnv_VisionSettingsStoreErrorIsANoop(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	vision := &fakeChatVisionStore{err: errors.New("db unavailable")}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: vision, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: vision, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2254,9 +2283,9 @@ func TestChatService_MCPEnv_VisionSettingsStoreErrorIsANoop(t *testing.T) {
 // internalVisionAPIKey always reaches Open's env map as
 // CHAT_VISION_INTERNAL_API_KEY, independent of vision settings themselves.
 func TestChatService_MCPEnv_CarriesInternalVisionAPIKey(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: "internal-secret"})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: "internal-secret"})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
@@ -2299,9 +2328,9 @@ func TestTrimToBudget_ThreeLeadingSystemMessages_KeepsAllIntact(t *testing.T) {
 // leading/trailing blank lines reasoning-parsed models (vLLM
 // --reasoning-parser) put around message.content.
 func TestChatService_TrimsAnswerWhitespace(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "\n\nHello there.\n"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if err != nil {
@@ -2316,9 +2345,9 @@ func TestChatService_TrimsAnswerWhitespace(t *testing.T) {
 // are dropped: a first line indented four spaces (markdown code block)
 // keeps its indent.
 func TestChatService_TrimAnswer_KeepsLeadingIndent(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "\n\n    code\n\n"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if err != nil {
@@ -2334,7 +2363,7 @@ func TestChatService_TrimAnswer_KeepsLeadingIndent(t *testing.T) {
 // off) counts as empty, so the force-final completion runs and its answer
 // (also trimmed) is returned.
 func TestChatService_WhitespaceOnlyAnswerTriggersForceFinal(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call", "web_search", argsJSON("query", "x")),
 		plainMessage("\n\n"),
@@ -2347,7 +2376,7 @@ func TestChatService_WhitespaceOnlyAnswerTriggersForceFinal(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "results"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	res, err := svc.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "q"}}, ChatOptions{})
 	if err != nil {
@@ -2385,9 +2414,9 @@ func audioEnvKeys() []string {
 // TestChatService_MCPEnv_CarriesAudioTranscribeConfigWhenEnabled proves an
 // enabled transcription setting reaches Open's env map.
 func TestChatService_MCPEnv_CarriesAudioTranscribeConfigWhenEnabled(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 	svc.SetChatAudioStore(&fakeChatAudioStore{settings: domain.ChatAudioSettings{
 		TranscribeEnabled: true, TranscribeBaseURL: "https://stt.example/v1", TranscribeAPIKey: "sk-stt", TranscribeModel: "openai/whisper-large-v3",
 	}})
@@ -2419,9 +2448,9 @@ func TestChatService_MCPEnv_OmitsAudioConfigWhenDisabledMissingOrFailing(t *test
 	}
 	for name, store := range cases {
 		t.Run(name, func(t *testing.T) {
-			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+			endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 			completer, servers, provider := mcpEnvTestFixtures()
-			svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{})
+			svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
 			svc.SetChatAudioStore(store)
 
 			history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
@@ -2443,7 +2472,7 @@ func TestChatService_MCPEnv_OmitsAudioConfigWhenDisabledMissingOrFailing(t *test
 // call it more than once, with growing snapshots, and the LAST call's data
 // must match what the final ChatResult carries.
 func TestChatService_OnProgress_CalledDuringMultiRoundTurn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/blocked")),
 		toolCallMessage("call_2", "web_fetch", argsJSON("url", "https://example.com/mirror")),
@@ -2456,7 +2485,7 @@ func TestChatService_OnProgress_CalledDuringMultiRoundTurn(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	type snapshot struct {
 		toolResults []domain.ToolCallResult
@@ -2502,9 +2531,9 @@ func TestChatService_OnProgress_CalledDuringMultiRoundTurn(t *testing.T) {
 // calls OnProgress or calls it once with empty (not nil-panicking) slices --
 // it must never panic regardless.
 func TestChatService_OnProgress_NoToolsNoThinking_EmptySlicesNoPanic(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "hi there"}
-	svc := NewChatService(endpoints, completer, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	calls := 0
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hello"}}
@@ -2535,7 +2564,7 @@ func TestChatService_OnProgress_NoToolsNoThinking_EmptySlicesNoPanic(t *testing.
 // is safe on a multi-round tool-calling turn -- the very shape most likely
 // to dereference a nil callback if the nil-check were ever dropped.
 func TestChatService_OnProgress_NilIsNeverCalled_MultiRoundTurn(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_fetch", argsJSON("url", "https://example.com/blocked")),
 		toolCallMessage("call_2", "web_fetch", argsJSON("url", "https://example.com/mirror")),
@@ -2548,7 +2577,7 @@ func TestChatService_OnProgress_NilIsNeverCalled_MultiRoundTurn(t *testing.T) {
 		tools:   []domain.MCPTool{mcpTool("web_fetch", "Fetch a URL.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_fetch": "<empty/blocked page>"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "what does example.com say?"}}
 	// ChatOptions{} leaves OnProgress nil -- must not panic.
@@ -2564,7 +2593,7 @@ type failIfCalledCompleter struct {
 	t *testing.T
 }
 
-func (f *failIfCalledCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (f *failIfCalledCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	f.t.Fatal("ListAvailableTools must never invoke the completer")
 	return domain.ChatMessage{}, nil
 }
@@ -2575,7 +2604,7 @@ func (f *failIfCalledCompleter) Complete(ctx context.Context, endpoint domain.Ch
 // selectActiveServers), discovered via a bare mcpTools.Open call, and
 // that it never reaches the completer at all (see failIfCalledCompleter).
 func TestChatService_ListAvailableTools_DiscoversWithoutCompleting(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 		{ID: "srv2", Name: "other", Transport: "stdio", Command: "mcp-other", Enabled: true},
@@ -2588,7 +2617,7 @@ func TestChatService_ListAvailableTools_DiscoversWithoutCompleting(t *testing.T)
 			{ServerID: "srv1", ServerName: "web", Name: "web_search", InputSchema: mcpTool("web_search", "").InputSchema},
 		},
 	}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&failIfCalledCompleter{t: t}, servers, provider, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{AgentID: "scoped"})
 	if err != nil {
@@ -2605,10 +2634,10 @@ func TestChatService_ListAvailableTools_DiscoversWithoutCompleting(t *testing.T)
 // TestChatService_ListAvailableTools_NotConfigured proves the same
 // ErrChatEndpointNotConfigured contract Chat/Preflight already use.
 func TestChatService_ListAvailableTools_NotConfigured(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: false}}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: false}}
+	svc := NewChatService(&failIfCalledCompleter{t: t}, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
-	if _, err := svc.ListAvailableTools(context.Background(), ChatOptions{}); !errors.Is(err, ports.ErrChatEndpointNotConfigured) {
+	if _, err := svc.ListAvailableTools(context.Background(), ChatOptions{}); !errors.Is(err, ports.ErrNoDefaultChatModel) {
 		t.Fatalf("expected ErrChatEndpointNotConfigured, got %v", err)
 	}
 }
@@ -2617,7 +2646,7 @@ func TestChatService_ListAvailableTools_NotConfigured(t *testing.T) {
 // a GetChatEndpoint failure is returned, not swallowed.
 func TestChatService_ListAvailableTools_EndpointLookupErrorPropagates(t *testing.T) {
 	endpoints := &fakeChatEndpointStore{getErr: errors.New("db down")}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, nil, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&failIfCalledCompleter{t: t}, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	if _, err := svc.ListAvailableTools(context.Background(), ChatOptions{}); err == nil {
 		t.Fatal("expected the endpoint lookup error to propagate")
@@ -2628,13 +2657,13 @@ func TestChatService_ListAvailableTools_EndpointLookupErrorPropagates(t *testing
 // proves an agent scope that allows no server returns no tools and never
 // calls mcpTools.Open at all (nothing to discover).
 func TestChatService_ListAvailableTools_NoActiveServers_ReturnsNilNoOpen(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 	}}
 	agents := &fakeAgentStore{agents: []domain.Agent{{ID: "empty-scope", Enabled: true}}}
 	provider := &fakeMCPToolProvider{}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, agents, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&failIfCalledCompleter{t: t}, servers, provider, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{AgentID: "empty-scope"})
 	if err != nil {
@@ -2652,7 +2681,7 @@ func TestChatService_ListAvailableTools_NoActiveServers_ReturnsNilNoOpen(t *test
 // sub-agent-depth caller never sees ask_agent/ask_agents among the
 // available tools, same depth limit Chat itself enforces.
 func TestChatService_ListAvailableTools_SubAgent_DropsAgentTools(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 	}}
@@ -2662,7 +2691,7 @@ func TestChatService_ListAvailableTools_SubAgent_DropsAgentTools(t *testing.T) {
 			{ServerID: "srv1", Name: "web_search", InputSchema: mcpTool("web_search", "").InputSchema},
 		},
 	}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&failIfCalledCompleter{t: t}, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{SubAgent: true})
 	if err != nil {
@@ -2677,11 +2706,11 @@ func TestChatService_ListAvailableTools_SubAgent_DropsAgentTools(t *testing.T) {
 // an unwired mcpTools provider (nil-safe, same convention as Chat) yields
 // no tools and no error rather than a nil-pointer panic.
 func TestChatService_ListAvailableTools_NilMCPTools_ReturnsNilNoError(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 		{ID: "srv1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
 	}}
-	svc := NewChatService(endpoints, &failIfCalledCompleter{t: t}, servers, nil, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(&failIfCalledCompleter{t: t}, servers, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	tools, err := svc.ListAvailableTools(context.Background(), ChatOptions{})
 	if err != nil {

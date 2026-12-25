@@ -194,7 +194,7 @@ type fakeLeakDetectionCompleter struct {
 	callCount int
 }
 
-func (f *fakeLeakDetectionCompleter) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+func (f *fakeLeakDetectionCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
 	f.calls = append(f.calls, messages)
 	idx := f.callCount
 	f.callCount++
@@ -213,7 +213,7 @@ func TestCompleteDetectingLeakedToolCalls_NoLeakReturnsFirstResponseUnchanged(t 
 		errAt:     -1,
 	}}
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -232,7 +232,7 @@ func TestCompleteDetectingLeakedToolCalls_LeakDetectedRetriesWithNudge(t *testin
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "write a file"}}
-	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -263,7 +263,7 @@ func TestCompleteDetectingLeakedToolCalls_SecondRetrySucceeds(t *testing.T) {
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "write a file"}}
-	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestCompleteDetectingLeakedToolCalls_ExhaustsRetryBudgetStillLeaking(t *tes
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "write a file"}}
-	msg, _, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, _, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestCompleteDetectingLeakedToolCalls_LeakDetectedButModelDeclinesOnRetry(t 
 	svc := &ChatService{completer: completer}
 
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	msg, _, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, _, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -321,7 +321,7 @@ func TestCompleteDetectingLeakedToolCalls_FirstCallErrors(t *testing.T) {
 	completer := &fakeLeakDetectionCompleter{responses: nil, errAt: 0}
 	svc := &ChatService{completer: completer}
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	_, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	_, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err == nil {
 		t.Fatal("expected the first call's error to propagate")
 	}
@@ -335,7 +335,7 @@ func TestCompleteDetectingLeakedToolCalls_RetryCallErrorsIsBestEffort(t *testing
 	completer := &fakeLeakDetectionCompleter{responses: []domain.ChatMessage{leaked}, errAt: 1}
 	svc := &ChatService{completer: completer}
 	messages := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatEndpoint{}, messages, []domain.ToolDef{writeFileTool})
+	msg, gotMessages, err := completeDetectingLeakedToolCalls(context.Background(), svc.completer, domain.ChatModel{}, messages, []domain.ToolDef{writeFileTool})
 	if err != nil {
 		t.Fatalf("expected a failed retry to be best-effort, not propagate an error, got %v", err)
 	}
@@ -353,7 +353,7 @@ func TestCompleteDetectingLeakedToolCalls_RetryCallErrorsIsBestEffort(t *testing
 // tool_calls response, which then runs exactly like any other genuine
 // tool call -- populating ToolResults and driving a normal follow-up.
 func TestChatService_LeakedToolCallOnFirstResponseNudgedIntoRealCall(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	leaked := plainMessage(`<tool_call>` + "\n" +
 		`{"name": "web_search", "arguments": {"query": "golang release notes"}}` + "\n" + `</tool_call>`)
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
@@ -368,7 +368,7 @@ func TestChatService_LeakedToolCallOnFirstResponseNudgedIntoRealCall(t *testing.
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "search for golang release notes"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})
@@ -391,7 +391,7 @@ func TestChatService_LeakedToolCallOnFirstResponseNudgedIntoRealCall(t *testing.
 // was only echoing/quoting text, never genuinely attempting one) simply
 // answers normally -- no tool ever runs, and no error results.
 func TestChatService_LeakedToolCallDeclinedByModelAnswersNormally(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatEndpoint{Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	leaked := plainMessage(`<tool_call>` + "\n" +
 		`{"name": "web_search", "arguments": {"query": "x"}}` + "\n" + `</tool_call>`)
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
@@ -405,7 +405,7 @@ func TestChatService_LeakedToolCallDeclinedByModelAnswersNormally(t *testing.T) 
 		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
 		session: &fakeMCPSession{outputs: map[string]string{}},
 	}
-	svc := NewChatService(endpoints, completer, servers, provider, nil, nil, nil, VisionConfig{Settings: nil, InternalAPIKey: ""})
+	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
 	result, err := svc.Chat(context.Background(), history, ChatOptions{})

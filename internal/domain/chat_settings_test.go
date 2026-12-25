@@ -47,14 +47,6 @@ func TestChatSampling_Validate(t *testing.T) {
 	}
 }
 
-func TestChatEndpoint_DefaultModelSettings(t *testing.T) {
-	e := ChatEndpoint{MaxContextTokens: 10, CompletionTimeoutSeconds: 20, SystemPrompt: "global", Sampling: ChatSampling{TopK: iptr(5)}}
-	got := e.DefaultModelSettings()
-	if got.MaxContextTokens != 10 || got.CompletionTimeoutSeconds != 20 || got.SystemPromptAddition != "" || got.Sampling.TopK == nil || *got.Sampling.TopK != 5 {
-		t.Errorf("unexpected default settings: %+v", got)
-	}
-}
-
 func TestChatModel_Settings(t *testing.T) {
 	m := ChatModel{MaxContextTokens: 1, CompletionTimeoutSeconds: 2, SystemPromptAddition: "x", Sampling: ChatSampling{Temperature: fptr(0)}}
 	got := m.Settings()
@@ -63,67 +55,58 @@ func TestChatModel_Settings(t *testing.T) {
 	}
 }
 
+// TestResolveEffectiveChatModel covers the common id resolution cases
+// (enabled/disabled/missing/empty) against a models slice that includes the
+// IsDefault row; TestResolveEffectiveChatModel_PanicsWithoutDefaultRow and
+// chat_model_test.go cover the invariant edge separately.
 func TestResolveEffectiveChatModel(t *testing.T) {
-	endpoint := ChatEndpoint{Model: "default-up", MaxContextTokens: 100, CompletionTimeoutSeconds: 9, Sampling: ChatSampling{TopP: fptr(0.5)}}
+	def := ChatModel{ID: "default-id", IsDefault: true, Model: "default-up", MaxContextTokens: 100, CompletionTimeoutSeconds: 9, Sampling: ChatSampling{TopP: fptr(0.5)}}
 	models := []ChatModel{
+		def,
 		{ID: "on", Model: "on-up", Enabled: true, MaxContextTokens: 7, SystemPromptAddition: "add", CompletionTimeoutSeconds: 3},
 		{ID: "off", Model: "off-up", Enabled: false, MaxContextTokens: 8},
 	}
-	defaultSettings := endpoint.DefaultModelSettings()
+	defaultSettings := def.Settings()
 	cases := []struct {
 		name     string
 		id       string
-		models   []ChatModel
 		upstream string
 		resolved bool
 		ctx      int
 		addition string
 	}{
-		{"default id", "", models, "default-up", true, 100, ""},
-		{"default id with nil models", "", nil, "default-up", true, 100, ""},
-		{"enabled row", "on", models, "on-up", true, 7, "add"},
-		{"disabled row", "off", models, "default-up", false, 100, ""},
-		{"missing row", "gone", models, "default-up", false, 100, ""},
-		{"nil models", "on", nil, "default-up", false, 100, ""},
+		{"default id", "", "default-up", true, 100, ""},
+		{"enabled row", "on", "on-up", true, 7, "add"},
+		{"disabled row", "off", "default-up", false, 100, ""},
+		{"missing row", "gone", "default-up", false, 100, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := ResolveEffectiveChatModel(c.id, c.models, endpoint)
+			got := ResolveEffectiveChatModel(c.id, models)
 			if got.ModelID != c.id || got.Upstream != c.upstream || got.Resolved != c.resolved ||
 				got.Settings.MaxContextTokens != c.ctx || got.Settings.SystemPromptAddition != c.addition {
 				t.Errorf("unexpected result: %+v", got)
 			}
 			if !c.resolved || c.id == "" {
 				if got.Settings.Sampling.TopP == nil || *got.Settings.Sampling.TopP != 0.5 || got.Settings.CompletionTimeoutSeconds != defaultSettings.CompletionTimeoutSeconds {
-					t.Errorf("Default fallback must carry ALL Default values, got %+v", got.Settings)
+					t.Errorf("default fallback must carry ALL default-row values, got %+v", got.Settings)
 				}
 			}
 		})
 	}
 }
 
-func TestChatEndpoint_WithEffective(t *testing.T) {
-	orig := ChatEndpoint{
-		BaseURL: "http://b", APIKey: "k", Model: "m", Enabled: true, SystemPrompt: "sp", DefaultAgentID: "ag",
-		WebSearchEnabled: true, WebSearchBaseURL: "w", WebSearchResultCount: 5,
-		MaxContextTokens: 1, CompletionTimeoutSeconds: 2, Sampling: ChatSampling{TopK: iptr(1)},
-	}
-	eff := EffectiveChatModel{Upstream: "up", Settings: ChatModelSettings{
-		MaxContextTokens: 10, CompletionTimeoutSeconds: 20, SystemPromptAddition: "ignored",
-		Sampling: ChatSampling{Temperature: fptr(0.1)},
-	}}
-	got := orig.WithEffective(eff)
-	if got.Model != "up" || got.MaxContextTokens != 10 || got.CompletionTimeoutSeconds != 20 ||
-		got.Sampling.Temperature == nil || got.Sampling.TopK != nil {
-		t.Errorf("effective values not applied: %+v", got)
-	}
-	if got.BaseURL != "http://b" || got.APIKey != "k" || !got.Enabled || got.SystemPrompt != "sp" || got.DefaultAgentID != "ag" ||
-		!got.WebSearchEnabled || got.WebSearchBaseURL != "w" || got.WebSearchResultCount != 5 {
-		t.Errorf("non-model fields must be kept: %+v", got)
-	}
-	if orig.Model != "m" || orig.MaxContextTokens != 1 {
-		t.Errorf("receiver must not be mutated: %+v", orig)
-	}
+// TestResolveEffectiveChatModel_PanicsWithoutDefaultRow proves the
+// "models must contain exactly one IsDefault row" precondition is enforced
+// as an invariant-violation panic, not a quiet wrong answer -- see the
+// function's own doc comment.
+func TestResolveEffectiveChatModel_PanicsWithoutDefaultRow(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Error("expected a panic with no IsDefault row in models")
+		}
+	}()
+	ResolveEffectiveChatModel("", []ChatModel{{ID: "a"}})
 }
 
 func TestChatSampling_IsZero(t *testing.T) {
@@ -260,13 +243,5 @@ func TestChatThinkingCarriedThroughSettings(t *testing.T) {
 	m2 := ChatModel{ThinkingSupported: false, ThinkingDefault: true}
 	if got := m2.Settings().Thinking; got.Supported || got.Default {
 		t.Errorf("model settings (unsupported): %+v", got)
-	}
-	e := ChatEndpoint{ThinkingSupported: true}
-	if got := e.DefaultModelSettings().Thinking; !got.Supported || !got.Default {
-		t.Errorf("default settings: %+v", got)
-	}
-	got := ChatEndpoint{}.WithEffective(EffectiveChatModel{Settings: ChatModelSettings{Thinking: ChatThinking{Supported: true, Default: true}}})
-	if !got.ThinkingSupported || !got.ThinkingDefault {
-		t.Errorf("WithEffective: %+v", got)
 	}
 }

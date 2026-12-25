@@ -12,7 +12,6 @@ type Dialect interface {
 	UpsertDocumentEmbeddingSQL() string
 	UpsertSettingSQL() string
 	UpsertDocumentAliasSQL() string
-	UpsertChatEndpointSQL() string
 	UpsertChatVisionSettingsSQL() string
 	UpsertChatAudioSettingsSQL() string
 	UpsertGPUModeSettingsSQL() string
@@ -67,21 +66,6 @@ func (sqliteDialect) UpsertDocumentAliasSQL() string {
 	return `INSERT INTO document_aliases (alias_url, canonical_id, reason, created_at, host) VALUES (?, ?, ?, ?, ?)
 	        ON CONFLICT(alias_url) DO UPDATE SET
 	          canonical_id=excluded.canonical_id, reason=excluded.reason, created_at=excluded.created_at, host=excluded.host`
-}
-func (sqliteDialect) UpsertChatEndpointSQL() string {
-	return `INSERT INTO chat_endpoint (id, base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	        ON CONFLICT(id) DO UPDATE SET
-	          base_url=excluded.base_url, api_key=excluded.api_key, model=excluded.model,
-	          enabled=excluded.enabled, rag_enabled=excluded.rag_enabled,
-	          rag_result_count=excluded.rag_result_count, max_context_tokens=excluded.max_context_tokens,
-	          web_search_enabled=excluded.web_search_enabled, web_search_base_url=excluded.web_search_base_url,
-	          web_search_result_count=excluded.web_search_result_count,
-	          system_prompt=excluded.system_prompt,
-	          default_agent_id=excluded.default_agent_id,
-	          completion_timeout_seconds=excluded.completion_timeout_seconds, temperature=excluded.temperature, top_p=excluded.top_p,
-	          top_k=excluded.top_k, max_output_tokens=excluded.max_output_tokens,
-	          thinking_supported=excluded.thinking_supported, thinking_default=excluded.thinking_default,
-	          updated_at=excluded.updated_at`
 }
 func (sqliteDialect) UpsertChatVisionSettingsSQL() string {
 	return `INSERT INTO chat_vision_settings (id, similarity_enabled, similarity_provider_id, caption_enabled, caption_base_url, caption_api_key, caption_model, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -204,26 +188,6 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			chunk_size_tokens INTEGER NOT NULL DEFAULT 0, tokenize_url TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL
 		)`,
-		// chat_endpoint holds the single admin-configured chat-completions
-		// backend (domain.ChatEndpoint) -- unlike embedding_http_endpoints'
-		// list of many providers, this is one sentinel row
-		// (id = chatEndpointRowID) upserted in place, not a growing table.
-		`CREATE TABLE IF NOT EXISTS chat_endpoint (
-			id TEXT PRIMARY KEY, base_url TEXT NOT NULL,
-			api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL,
-			enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
-			rag_result_count INTEGER NOT NULL DEFAULT 0,
-			max_context_tokens INTEGER NOT NULL DEFAULT 0,
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL DEFAULT '',
-			web_search_result_count INTEGER NOT NULL DEFAULT 20,
-			system_prompt TEXT NOT NULL DEFAULT '',
-			default_agent_id TEXT NOT NULL DEFAULT '',
-			completion_timeout_seconds INTEGER NOT NULL DEFAULT 0,
-			temperature REAL, top_p REAL, top_k INTEGER, max_output_tokens INTEGER,
-			thinking_supported BOOLEAN NOT NULL DEFAULT false, thinking_default BOOLEAN NOT NULL DEFAULT false,
-			updated_at TEXT NOT NULL
-		)`,
 		// chat_vision_settings holds the single admin-configured
 		// domain.ChatVisionSettings row (id = chatVisionRowID) -- same
 		// sentinel-row shape as chat_endpoint, for the same reason (one
@@ -277,9 +241,9 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// chat_active_model holds the single instance-wide
 		// domain.ActiveChatModel row (id = chatActiveModelRowID): the chat
 		// model an administrator activated, plus the "switching" marker
-		// cmd/search consults per turn. Its own table (not a chat_endpoint
-		// column) so SetChatEndpoint's upsert can never clobber it and no
-		// ALTER migration is needed.
+		// cmd/search consults per turn. Its own table (not a column on
+		// chat_models itself) so a chat_models row's own upsert can never
+		// clobber it and no ALTER migration is needed.
 		`CREATE TABLE IF NOT EXISTS chat_active_model (
 			id TEXT PRIMARY KEY,
 			model_id TEXT NOT NULL DEFAULT '',
@@ -317,10 +281,22 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			enabled BOOLEAN NOT NULL DEFAULT true
 		)`,
 		// chat_models is the admin-curated allow-list of upstream model ids an
-		// administrator may activate (see domain.ChatModel).
+		// administrator may activate (see domain.ChatModel) -- every row is
+		// fully independent (its own connection, web search defaults,
+		// system prompt, default agent); is_default flags the one row used
+		// when no explicit model id is chosen (domain.ChatModel.IsDefault),
+		// replacing the former separate single-row chat_endpoint table this
+		// release merges in (see Repository.mergeChatEndpointIntoChatModels).
 		`CREATE TABLE IF NOT EXISTS chat_models (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0,
+			is_default BOOLEAN NOT NULL DEFAULT false,
+			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
+			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
+			web_search_base_url TEXT NOT NULL DEFAULT '',
+			web_search_result_count INTEGER NOT NULL DEFAULT 0,
+			system_prompt TEXT NOT NULL DEFAULT '',
+			default_agent_id TEXT NOT NULL DEFAULT '',
 			max_context_tokens INTEGER NOT NULL DEFAULT 0,
 			completion_timeout_seconds INTEGER NOT NULL DEFAULT 0,
 			system_prompt_addition TEXT NOT NULL DEFAULT '',
@@ -490,21 +466,6 @@ func (mysqlDialect) UpsertDocumentAliasSQL() string {
 	return `INSERT INTO document_aliases (alias_url, canonical_id, reason, created_at, host) VALUES (?, ?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE canonical_id=VALUES(canonical_id), reason=VALUES(reason), created_at=VALUES(created_at), host=VALUES(host)`
 }
-func (mysqlDialect) UpsertChatEndpointSQL() string {
-	return `INSERT INTO chat_endpoint (id, base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	        ON DUPLICATE KEY UPDATE
-	          base_url=VALUES(base_url), api_key=VALUES(api_key), model=VALUES(model),
-	          enabled=VALUES(enabled), rag_enabled=VALUES(rag_enabled),
-	          rag_result_count=VALUES(rag_result_count), max_context_tokens=VALUES(max_context_tokens),
-	          web_search_enabled=VALUES(web_search_enabled), web_search_base_url=VALUES(web_search_base_url),
-	          web_search_result_count=VALUES(web_search_result_count),
-	          system_prompt=VALUES(system_prompt),
-	          default_agent_id=VALUES(default_agent_id),
-	          completion_timeout_seconds=VALUES(completion_timeout_seconds), temperature=VALUES(temperature), top_p=VALUES(top_p),
-	          top_k=VALUES(top_k), max_output_tokens=VALUES(max_output_tokens),
-	          thinking_supported=VALUES(thinking_supported), thinking_default=VALUES(thinking_default),
-	          updated_at=VALUES(updated_at)`
-}
 func (mysqlDialect) UpsertChatVisionSettingsSQL() string {
 	return `INSERT INTO chat_vision_settings (id, similarity_enabled, similarity_provider_id, caption_enabled, caption_base_url, caption_api_key, caption_model, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 	        ON DUPLICATE KEY UPDATE
@@ -623,25 +584,6 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			chunk_size_tokens INT NOT NULL DEFAULT 0, tokenize_url TEXT NOT NULL DEFAULT '',
 			created_at VARCHAR(64) NOT NULL
 		) ENGINE=InnoDB`,
-		// See the sqlite dialect's chat_endpoint comment: a single sentinel
-		// row (id = chatEndpointRowID), upserted in place, not a growing
-		// table.
-		`CREATE TABLE IF NOT EXISTS chat_endpoint (
-			id VARCHAR(20) PRIMARY KEY, base_url TEXT NOT NULL,
-			api_key TEXT NOT NULL, model VARCHAR(255) NOT NULL,
-			enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
-			rag_result_count INT NOT NULL DEFAULT 0,
-			max_context_tokens INT NOT NULL DEFAULT 0,
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL,
-			web_search_result_count INT NOT NULL DEFAULT 20,
-			system_prompt TEXT NOT NULL,
-			default_agent_id TEXT NOT NULL,
-			completion_timeout_seconds INT NOT NULL DEFAULT 0,
-			temperature DOUBLE NULL, top_p DOUBLE NULL, top_k INT NULL, max_output_tokens INT NULL,
-			thinking_supported BOOLEAN NOT NULL DEFAULT false, thinking_default BOOLEAN NOT NULL DEFAULT false,
-			updated_at VARCHAR(64) NOT NULL
-		) ENGINE=InnoDB`,
 		// See the sqlite dialect's chat_vision_settings comment.
 		`CREATE TABLE IF NOT EXISTS chat_vision_settings (
 			id VARCHAR(20) PRIMARY KEY,
@@ -699,6 +641,13 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS chat_models (
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, model VARCHAR(255) NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0,
+			is_default BOOLEAN NOT NULL DEFAULT false,
+			base_url TEXT NOT NULL, api_key TEXT NOT NULL,
+			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
+			web_search_base_url TEXT NOT NULL,
+			web_search_result_count INT NOT NULL DEFAULT 0,
+			system_prompt TEXT NOT NULL,
+			default_agent_id TEXT NOT NULL,
 			max_context_tokens INT NOT NULL DEFAULT 0,
 			completion_timeout_seconds INT NOT NULL DEFAULT 0,
 			system_prompt_addition TEXT NOT NULL,
@@ -827,21 +776,6 @@ func (postgresDialect) UpsertDocumentAliasSQL() string {
 	        ON CONFLICT (alias_url) DO UPDATE SET
 	          canonical_id=EXCLUDED.canonical_id, reason=EXCLUDED.reason, created_at=EXCLUDED.created_at, host=EXCLUDED.host`
 }
-func (postgresDialect) UpsertChatEndpointSQL() string {
-	return `INSERT INTO chat_endpoint (id, base_url, api_key, model, enabled, rag_enabled, rag_result_count, max_context_tokens, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, completion_timeout_seconds, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
-	        ON CONFLICT (id) DO UPDATE SET
-	          base_url=EXCLUDED.base_url, api_key=EXCLUDED.api_key, model=EXCLUDED.model,
-	          enabled=EXCLUDED.enabled, rag_enabled=EXCLUDED.rag_enabled,
-	          rag_result_count=EXCLUDED.rag_result_count, max_context_tokens=EXCLUDED.max_context_tokens,
-	          web_search_enabled=EXCLUDED.web_search_enabled, web_search_base_url=EXCLUDED.web_search_base_url,
-	          web_search_result_count=EXCLUDED.web_search_result_count,
-	          system_prompt=EXCLUDED.system_prompt,
-	          default_agent_id=EXCLUDED.default_agent_id,
-	          completion_timeout_seconds=EXCLUDED.completion_timeout_seconds, temperature=EXCLUDED.temperature, top_p=EXCLUDED.top_p,
-	          top_k=EXCLUDED.top_k, max_output_tokens=EXCLUDED.max_output_tokens,
-	          thinking_supported=EXCLUDED.thinking_supported, thinking_default=EXCLUDED.thinking_default,
-	          updated_at=EXCLUDED.updated_at`
-}
 func (postgresDialect) UpsertChatVisionSettingsSQL() string {
 	return `INSERT INTO chat_vision_settings (id, similarity_enabled, similarity_provider_id, caption_enabled, caption_base_url, caption_api_key, caption_model, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 	        ON CONFLICT (id) DO UPDATE SET
@@ -952,25 +886,6 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			chunk_size_tokens INT NOT NULL DEFAULT 0, tokenize_url TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL
 		)`,
-		// See the sqlite dialect's chat_endpoint comment: a single sentinel
-		// row (id = chatEndpointRowID), upserted in place, not a growing
-		// table.
-		`CREATE TABLE IF NOT EXISTS chat_endpoint (
-			id TEXT PRIMARY KEY, base_url TEXT NOT NULL,
-			api_key TEXT NOT NULL DEFAULT '', model TEXT NOT NULL,
-			enabled BOOLEAN NOT NULL DEFAULT false, rag_enabled BOOLEAN NOT NULL DEFAULT false,
-			rag_result_count INT NOT NULL DEFAULT 0,
-			max_context_tokens INT NOT NULL DEFAULT 0,
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL DEFAULT '',
-			web_search_result_count INT NOT NULL DEFAULT 20,
-			system_prompt TEXT NOT NULL DEFAULT '',
-			default_agent_id TEXT NOT NULL DEFAULT '',
-			completion_timeout_seconds INT NOT NULL DEFAULT 0,
-			temperature DOUBLE PRECISION, top_p DOUBLE PRECISION, top_k INT, max_output_tokens INT,
-			thinking_supported BOOLEAN NOT NULL DEFAULT false, thinking_default BOOLEAN NOT NULL DEFAULT false,
-			updated_at TEXT NOT NULL
-		)`,
 		// See the sqlite dialect's chat_vision_settings comment.
 		`CREATE TABLE IF NOT EXISTS chat_vision_settings (
 			id TEXT PRIMARY KEY,
@@ -1029,6 +944,13 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS chat_models (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0,
+			is_default BOOLEAN NOT NULL DEFAULT false,
+			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
+			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
+			web_search_base_url TEXT NOT NULL DEFAULT '',
+			web_search_result_count INT NOT NULL DEFAULT 0,
+			system_prompt TEXT NOT NULL DEFAULT '',
+			default_agent_id TEXT NOT NULL DEFAULT '',
 			max_context_tokens INT NOT NULL DEFAULT 0,
 			completion_timeout_seconds INT NOT NULL DEFAULT 0,
 			system_prompt_addition TEXT NOT NULL DEFAULT '',

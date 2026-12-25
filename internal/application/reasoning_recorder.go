@@ -25,8 +25,8 @@ type reasoningRecorder struct {
 	blocks  []domain.ReasoningBlock
 }
 
-func (r *reasoningRecorder) Complete(ctx context.Context, endpoint domain.ChatEndpoint, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
-	msg, err := r.inner.Complete(ctx, endpoint, messages, tools)
+func (r *reasoningRecorder) Complete(ctx context.Context, model domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+	msg, err := r.inner.Complete(ctx, model, messages, tools)
 	if err != nil {
 		return msg, err
 	}

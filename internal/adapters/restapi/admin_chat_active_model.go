@@ -122,7 +122,7 @@ func (h *Handler) writeActiveChatModelError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, application.ErrActiveModelSwitchFailed):
 		http.Error(w, err.Error(), http.StatusBadGateway)
-	case errors.Is(err, ports.ErrChatEndpointNotConfigured):
+	case errors.Is(err, ports.ErrNoDefaultChatModel):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	default:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
