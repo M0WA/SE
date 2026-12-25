@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"searchengine/internal/adapters/mcpshared"
 )
 
 // connectedTestServer wires newServer's mcp.Server to a real mcp.Client
@@ -918,22 +920,39 @@ func TestNewServer_ExposesBothTools(t *testing.T) {
 	}
 }
 
-func TestWebOffFromEnv(t *testing.T) {
-	for _, c := range []struct {
-		env  string
-		want bool
-	}{{"0", true}, {"1", false}, {"", false}, {"off", false}} {
-		t.Run("SE_WEB_ENABLED="+c.env, func(t *testing.T) {
-			t.Setenv("SE_WEB_ENABLED", c.env)
-			if got := webOffFromEnv(); got != c.want {
-				t.Errorf("webOffFromEnv() = %v, want %v", got, c.want)
-			}
-		})
+func TestParseChatToolSettingsEnv(t *testing.T) {
+	if got := mcpshared.ParseEnv(""); got != nil {
+		t.Errorf("expected nil for an empty env var, got %+v", got)
+	}
+	if got := mcpshared.ParseEnv("not json"); got != nil {
+		t.Errorf("expected nil for an unparseable env var, got %+v", got)
+	}
+	got := mcpshared.ParseEnv(`{"vision_similarity":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]mcpshared.ToolSetting{"vision_similarity": {Enabled: true, NetworkEnabled: false}}
+	if len(got) != len(want) || got["vision_similarity"] != want["vision_similarity"] {
+		t.Errorf("mcpshared.ParseEnv(...) = %+v, want %+v", got, want)
 	}
 }
 
-// With Web off, vision_similarity must not fetch a pasted image URL: it would reach the internet.
-func TestVisionSimilarityTool_WebOffRefusesImageURLWithoutFetching(t *testing.T) {
+func TestNetworkOff(t *testing.T) {
+	if networkOff("vision_similarity", nil) {
+		t.Error("expected a nil settings map to leave every tool network-enabled")
+	}
+	settings := map[string]mcpshared.ToolSetting{"vision_similarity": {NetworkEnabled: false}, "vision_caption": {NetworkEnabled: true}}
+	if !networkOff("vision_similarity", settings) {
+		t.Error("expected vision_similarity to be network-off")
+	}
+	if networkOff("vision_caption", settings) {
+		t.Error("expected vision_caption (network_enabled:true) to not be network-off")
+	}
+	if networkOff("vision_caption_other", settings) {
+		t.Error("expected a tool with no entry at all to default to network-enabled")
+	}
+}
+
+// With this tool's own Network access off, vision_similarity must not fetch a pasted image URL: it
+// would reach the internet.
+func TestVisionSimilarityTool_NetworkOffRefusesImageURLWithoutFetching(t *testing.T) {
 	var fetched int
 	imgSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fetched++
@@ -942,7 +961,7 @@ func TestVisionSimilarityTool_WebOffRefusesImageURLWithoutFetching(t *testing.T)
 	}))
 	defer imgSrv.Close()
 	similarity := &similarityTool{
-		webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), urlFetcher: testURLFetcher(),
+		networkOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), urlFetcher: testURLFetcher(),
 		enabled: true, baseURL: "http://unused.invalid", http: http.DefaultClient,
 	}
 	cs := connectedTestServer(t, similarity, disabledCaptionTool())
@@ -952,16 +971,17 @@ func TestVisionSimilarityTool_WebOffRefusesImageURLWithoutFetching(t *testing.T)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !result.IsError || !strings.Contains(textContent(t, result), "Internet access is switched off") {
-		t.Fatalf("expected the Web-off error, got IsError=%v %q", result.IsError, textContent(t, result))
+	if !result.IsError || !strings.Contains(textContent(t, result), "Network access is off") {
+		t.Fatalf("expected the network-off error, got IsError=%v %q", result.IsError, textContent(t, result))
 	}
 	if fetched != 0 {
-		t.Errorf("the image URL was fetched %d time(s) with Web off", fetched)
+		t.Errorf("the image URL was fetched %d time(s) with Network access off", fetched)
 	}
 }
 
-// With Web off, vision_similarity on an attached image still works: it only searches this index.
-func TestVisionSimilarityTool_WebOffStillSearchesAnAttachedImage(t *testing.T) {
+// With this tool's own Network access off, vision_similarity on an attached image still works: it
+// only searches this index.
+func TestVisionSimilarityTool_NetworkOffStillSearchesAnAttachedImage(t *testing.T) {
 	filesSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		_, _ = w.Write([]byte{0x89, 0x50, 0x4e, 0x47})
@@ -972,7 +992,7 @@ func TestVisionSimilarityTool_WebOffStillSearchesAnAttachedImage(t *testing.T) {
 	}))
 	defer simSrv.Close()
 	similarity := &similarityTool{
-		webOff: true, files: testFilesClient(filesSrv.URL, "tok-123"), enabled: true,
+		networkOff: true, files: testFilesClient(filesSrv.URL, "tok-123"), enabled: true,
 		baseURL: simSrv.URL, http: http.DefaultClient,
 	}
 	cs := connectedTestServer(t, similarity, disabledCaptionTool())
@@ -983,12 +1003,13 @@ func TestVisionSimilarityTool_WebOffStillSearchesAnAttachedImage(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 	if result.IsError {
-		t.Fatalf("expected success with Web off, got error: %s", textContent(t, result))
+		t.Fatalf("expected success with Network access off, got error: %s", textContent(t, result))
 	}
 }
 
-// With Web off, vision_caption must not call the hosted captioning model, even for an attached image.
-func TestVisionCaptionTool_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
+// With this tool's own Network access off, vision_caption must not call the hosted captioning
+// model, even for an attached image.
+func TestVisionCaptionTool_NetworkOffRefusesWithoutCallingTheModel(t *testing.T) {
 	var calls int
 	capSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -996,7 +1017,7 @@ func TestVisionCaptionTool_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
 	}))
 	defer capSrv.Close()
 	caption := &captionTool{
-		webOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: true,
+		networkOff: true, files: testFilesClient("http://unused.invalid", "tok-123"), enabled: true,
 		baseURL: capSrv.URL, http: http.DefaultClient,
 	}
 	cs := connectedTestServer(t, disabledSimilarityTool(), caption)
@@ -1006,10 +1027,10 @@ func TestVisionCaptionTool_WebOffRefusesWithoutCallingTheModel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !result.IsError || !strings.Contains(textContent(t, result), "internet access is switched off") {
-		t.Fatalf("expected the Web-off error, got IsError=%v %q", result.IsError, textContent(t, result))
+	if !result.IsError || !strings.Contains(textContent(t, result), "network access is off") {
+		t.Fatalf("expected the network-off error, got IsError=%v %q", result.IsError, textContent(t, result))
 	}
 	if calls != 0 {
-		t.Errorf("the captioning model was called %d time(s) with Web off", calls)
+		t.Errorf("the captioning model was called %d time(s) with Network access off", calls)
 	}
 }

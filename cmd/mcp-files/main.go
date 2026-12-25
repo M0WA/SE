@@ -31,6 +31,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"searchengine/internal/adapters/mcpshared"
 	"searchengine/internal/bootstrap"
 )
 
@@ -83,7 +84,7 @@ func newServer(c *client) *mcp.Server {
 			"and made available for inspection -- returns each file's id, filename, content type, and size. " +
 			"Use this to discover what's available before calling read_file.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args struct{}) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.listFiles(ctx))
+		return mcpshared.ToolResult(c.listFiles(ctx))
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -94,7 +95,7 @@ func newServer(c *client) *mcp.Server {
 			"process a binary file with run_python/run_go, passing its id in file_ids (the file is then readable " +
 			"inside the sandbox under its real filename).",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args readFileArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.readFile(ctx, args.FileID))
+		return mcpshared.ToolResult(c.readFile(ctx, args.FileID))
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -104,7 +105,7 @@ func newServer(c *client) *mcp.Server {
 			"generated code, reformatted data) rather than only pasting it into the chat reply. Returns the " +
 			"new file's id, filename, and size.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args writeFileArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.writeFile(ctx, args.Filename, args.Content))
+		return mcpshared.ToolResult(c.writeFile(ctx, args.Filename, args.Content))
 	})
 
 	return server
@@ -112,13 +113,6 @@ func newServer(c *client) *mcp.Server {
 
 // toolResult wraps a (text, error) pair into an MCP tool result --
 // IsError only for a genuine call failure, never ordinary content.
-func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
-}
-
 // client is a thin HTTP client for search-server's /account/api/files
 // endpoints, authenticated with a per-turn bearer token (see package doc).
 type client struct {

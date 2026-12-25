@@ -1869,7 +1869,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 		svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-		if _, err := svc.Chat(context.Background(), history, ChatOptions{WebSearch: bptr(false)}); err != nil {
+		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		if len(completer.calledWith) != 2 || completer.calledWith[0].Content != "You are a pirate." {
@@ -1988,8 +1988,8 @@ func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing
 }
 
 // mcpEnvTestFixtures factors out the fixture shared by the env tests below
-// (WEB_FETCH_USER_AGENT, SE_WEB_ENABLED) -- a "web" MCPServer row active
-// behind a web_search tool call. mcp-web's own SearXNG base URL/result cap
+// (WEB_FETCH_USER_AGENT) -- a "web" MCPServer row active behind a
+// web_search tool call. mcp-web's own SearXNG base URL/result cap
 // are NOT among the env vars this layer computes (see buildMCPEnv's own
 // doc comment): they're static command-line flags on that server's own
 // row (its Args field), not exercised here.

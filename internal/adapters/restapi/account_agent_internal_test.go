@@ -26,8 +26,7 @@ func (s *stubAgentStore) DeleteAgent(context.Context, string) error       { retu
 
 func TestAgentTokenStore_IssueAndBegin(t *testing.T) {
 	s := newAgentTokenStore()
-	ws := true
-	tok := s.issue(agentTokenRecord{userID: "u1", chatID: "c1", agentID: "a", webSearch: &ws, active: 9, runs: 9})
+	tok := s.issue(agentTokenRecord{userID: "u1", chatID: "c1", agentID: "a", active: 9, runs: 9})
 	if tok == "" {
 		t.Fatal("empty token")
 	}
@@ -35,7 +34,7 @@ func TestAgentTokenStore_IssueAndBegin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec.userID != "u1" || rec.chatID != "c1" || rec.agentID != "a" || rec.webSearch == nil || !*rec.webSearch {
+	if rec.userID != "u1" || rec.chatID != "c1" || rec.agentID != "a" {
 		t.Errorf("claims not preserved: %+v", rec)
 	}
 	release(true)
@@ -155,18 +154,14 @@ func TestAgentAccessTokenFor(t *testing.T) {
 	if (&Handler{}).agentAccessTokenFor(ctx, "u1", chatRequest{}) != "" {
 		t.Error("nil store must mint nothing")
 	}
-	ws := false
-	tok := h.agentAccessTokenFor(ctx, "u1", chatRequest{ChatID: "mine", AgentID: "a", WebSearch: &ws})
+	tok := h.agentAccessTokenFor(ctx, "u1", chatRequest{ChatID: "mine", AgentID: "a"})
 	rec := h.agentTokens.tokens[tok]
 	if rec == nil || rec.userID != "u1" || rec.chatID != "mine" || rec.agentID != "a" {
 		t.Fatalf("record: %+v", rec)
 	}
-	if rec.webSearch == nil || *rec.webSearch || rec.webSearch == &ws {
-		t.Errorf("webSearch must be a copy of false: %v", rec.webSearch)
-	}
 	tok = h.agentAccessTokenFor(ctx, "u1", chatRequest{ChatID: "foreign"})
-	if rec := h.agentTokens.tokens[tok]; rec.chatID != "" || rec.webSearch != nil {
-		t.Errorf("foreign chat id must be dropped and nil webSearch kept nil: %+v", rec)
+	if rec := h.agentTokens.tokens[tok]; rec.chatID != "" {
+		t.Errorf("foreign chat id must be dropped: %+v", rec)
 	}
 }
 

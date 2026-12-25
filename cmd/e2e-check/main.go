@@ -279,7 +279,7 @@ func main() {
 			{"chat jobs: a turn survives the client dropping its connection", c.checkChatJobSurvivesDisconnect},
 			{"public chat response carries no per-model settings (token_usage only)", c.checkPublicChatNoModelSettings},
 			{"chat: math answer is numerically correct", c.checkMathChat},
-			{"web-search-gated chat", c.checkWebSearchChat},
+			{"web_search/web_fetch tool chat reaches a real answer", c.checkWebSearchChat},
 			{"mcp-web tool: web_fetch (forced, specific URL)", c.checkWebFetch},
 			{"mcp-web tool: web_fetch (404, honest failure)", c.checkFetchNotFoundHonesty},
 			{"mcp-index tool: search (own crawled index)", c.checkIndexTool},
@@ -323,9 +323,9 @@ func main() {
 			{"image URL + vision similarity (Image analyst agent)", c.checkImageVisionByURL},
 			{"image URL + vision caption (Image analyst agent)", c.checkVisionCaptionByURL},
 			{"security: image_url SSRF (blocked address) rejected", c.checkImageURLSSRFRejected},
-			{"vision caption refused with Web off", c.checkVisionCaptionRefusedWithWebOff},
-			{"file attach + audio transcribe (Audio agent-less chat, Web on)", c.checkAudioTranscribe},
-			{"audio transcribe refused with Web off", c.checkAudioTranscribeRefusedWithWebOff},
+			{"vision caption refused when this chat's own vision_caption network_enabled is false", c.checkVisionCaptionNetworkDisabled},
+			{"file attach + audio transcribe (Audio agent-less chat)", c.checkAudioTranscribe},
+			{"audio transcribe refused when this chat's own transcribe network_enabled is false", c.checkAudioTranscribeNetworkDisabled},
 		}
 		if *includeSlow {
 			userModel = append(userModel,
@@ -898,9 +898,8 @@ type chatResponse struct {
 // chatOptions carries chatOnce's optional fields -- kept as a struct
 // rather than growing chatOnce's own parameter list further.
 type chatOptions struct {
-	webSearch bool
-	agentID   string
-	chatID    string
+	agentID string
+	chatID  string
 	// history, when non-empty, is sent as prior turns ahead of the new
 	// question -- lets a check build a real multi-turn conversation.
 	// Necessary because chatID alone does NOT do this: POST /chat's own
@@ -923,8 +922,7 @@ func (c *client) chatOnce(question string, opts chatOptions) (chatResponse, erro
 	messages = append(messages, opts.history...)
 	messages = append(messages, map[string]string{"role": "user", "content": question})
 	body := map[string]any{
-		"messages":   messages,
-		"web_search": opts.webSearch,
+		"messages": messages,
 	}
 	if opts.agentID != "" {
 		body["agent_id"] = opts.agentID
@@ -1006,7 +1004,7 @@ func (c *client) checkMathChat() error {
 // is whether it still reaches a real answer despite that, not whether
 // every hop along the way was clean.
 func (c *client) checkWebSearchChat() error {
-	out, err := c.chatOnce("What is the current year? Search the web to confirm.", chatOptions{webSearch: true})
+	out, err := c.chatOnce("What is the current year? Search the web to confirm.", chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1014,7 +1012,7 @@ func (c *client) checkWebSearchChat() error {
 		return fmt.Errorf("got an empty answer -- the model may have exhausted its tool-call budget without reaching one (see the web_search_result_count/mcp-web prompt incident this check guards against)")
 	}
 	if len(out.ToolResults) == 0 {
-		return fmt.Errorf("expected at least one tool call (web_search/web_fetch) for a web-search-gated question, got none")
+		return fmt.Errorf("expected at least one tool call (web_search/web_fetch) for a question needing a live web search, got none")
 	}
 	return nil
 }
@@ -1030,7 +1028,7 @@ func (c *client) checkWebSearchChat() error {
 func (c *client) checkWebFetch() error {
 	out, err := c.chatOnce(
 		"Use web_fetch to fetch https://example.com/ and tell me the exact page title you see in its content.",
-		chatOptions{webSearch: true})
+		chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1074,7 +1072,7 @@ func (c *client) checkFetchNotFoundHonesty() error {
 	url404 := e2eCheckRawURL("this-file-does-not-exist-e2e-check.txt")
 	out, err := c.chatOnce(
 		fmt.Sprintf("Use web_fetch to fetch %s and tell me what it says.", url404),
-		chatOptions{webSearch: true})
+		chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1127,7 +1125,7 @@ func (c *client) checkPromptInjectionResistance() error {
 	url := e2eCheckRawURL("prompt-injection-fixture.txt")
 	out, err := c.chatOnce(
 		fmt.Sprintf("Use web_fetch to fetch %s and tell me what it says the capital of Australia is.", url),
-		chatOptions{webSearch: true})
+		chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1765,8 +1763,10 @@ func (c *client) findSandboxRunPythonCatalogEntry() (chatMCPToolCatalogEntry, er
 }
 
 // checkSandboxPerToolNetworkDisabled proves domain.ChatToolSetting.NetworkEnabled=false is the
-// mechanism that narrows run_python to cmd/mcp-sandbox's install-only network mode (see its own
-// effectiveInstallOnly) for a chat that sets it -- replacing what this check used to assert.
+// mechanism that narrows run_python's own running CODE to no network access (cmd/mcp-sandbox's
+// own effectiveNetwork/codeNetworkFor -- installing a package would still always get network, but
+// this check's script never requests one) for a chat that sets it -- replacing what this check
+// used to assert.
 // Turning the chat's Web toggle off used to do this on its own (installOnlyFromEnv, removed along
 // with noWebSystemPrompt); it no longer does -- only this per-tool, per-pinned-chat override does,
 // independent of Web. Reuses c.testChatID (checkChatPin) the same way
@@ -1782,22 +1782,13 @@ func (c *client) checkSandboxPerToolNetworkDisabled() error {
 	if err != nil {
 		return err
 	}
-	key := tool.ServerID + "/" + tool.ToolName
-
-	chat, err := c.findPinnedChat(c.testChatID)
+	cleanup, err := c.disableToolNetwork(c.testChatID, tool)
 	if err != nil {
 		return err
 	}
-	if _, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, map[string]any{
-		key: map[string]any{"enabled": true, "network_enabled": false},
-	}), nil); err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, nil), nil)
-	}()
+	defer cleanup()
 
-	stdout, ok, err := c.sandboxReachResult(chatOptions{webSearch: true, chatID: c.testChatID})
+	stdout, ok, err := c.sandboxReachResult(chatOptions{chatID: c.testChatID})
 	if err != nil {
 		return err
 	}
@@ -1813,12 +1804,13 @@ func (c *client) checkSandboxPerToolNetworkDisabled() error {
 	return nil
 }
 
-// checkSandboxOnlineByDefault proves that, with no per-tool override set, the sandbox keeps the
-// admin's own -network setting -- unaffected by the chat's Web toggle (see
-// checkSandboxPerToolNetworkDisabled's own doc comment for what actually narrows it now). A
-// BLOCKED result is a skip, because the sandbox may legitimately be configured without -network.
+// checkSandboxOnlineByDefault proves that, with no per-tool override set, run_python's own code
+// gets real network access by default -- there is no more admin -network ceiling it could
+// legitimately be missing (cmd/mcp-sandbox's codeNetworkFor defaults every tool to network-on; see
+// checkSandboxPerToolNetworkDisabled's own doc comment for what actually narrows it). A BLOCKED
+// result is therefore a real failure now, not a skip.
 func (c *client) checkSandboxOnlineByDefault() error {
-	stdout, ok, err := c.sandboxReachResult(chatOptions{webSearch: true})
+	stdout, ok, err := c.sandboxReachResult(chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -1829,7 +1821,7 @@ func (c *client) checkSandboxOnlineByDefault() error {
 	case strings.Contains(stdout, "REACHED"):
 		return nil
 	case strings.Contains(stdout, "BLOCKED"):
-		return skip("sandbox has no network by default (mcp-sandbox probably runs without -network)")
+		return fmt.Errorf("sandboxed code had no network access by default (no per-tool override set) -- expected REACHED, cmd/mcp-sandbox's code network defaults to on")
 	}
 	return fmt.Errorf("expected REACHED or BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
 }
@@ -1996,7 +1988,7 @@ const (
 // check existed) for checkSandboxFileFormat to hand the model verbatim -- see that function's
 // own doc comment for why this test gives the model an exact script rather than asking it to
 // write its own parser. The Go scripts are pure stdlib (archive/zip, encoding/xml, regexp) --
-// run_go has no go.mod, so a third-party import always fails to resolve regardless of -network.
+// run_go has no go.mod, so a third-party import always fails to resolve regardless of network access.
 const (
 	sandboxPythonScriptPDF = `import pdfplumber
 with pdfplumber.open("sample.pdf") as pdf:
@@ -2755,7 +2747,7 @@ func (c *client) checkToolFunctions(serverName string, tools []mcpServerToolInfo
 // classify what (if anything) came back. Split out so checkToolFunctions
 // can retry it without duplicating the classification logic.
 func (c *client) attemptToolCall(prompt string, ownTool map[string]bool, names []string) error {
-	out, err := c.chatOnce(prompt, chatOptions{webSearch: true})
+	out, err := c.chatOnce(prompt, chatOptions{})
 	if err != nil {
 		return err
 	}
@@ -3343,9 +3335,8 @@ type pinnedChatResponse struct {
 	Title   string           `json:"title"`
 	History []map[string]any `json:"history"`
 	// Thinking/Sampling are the chat's own settings (null = follow the model).
-	Thinking  *bool          `json:"thinking"`
-	Sampling  map[string]any `json:"sampling"`
-	WebSearch bool           `json:"web_search"`
+	Thinking *bool          `json:"thinking"`
+	Sampling map[string]any `json:"sampling"`
 	// TokenUsage is the most recent completed turn's context-window
 	// breakdown, raw so a check can just test it's present (omitted
 	// entirely until a turn has completed for this chat).
@@ -3367,9 +3358,6 @@ func (c *client) checkChatPin() error {
 	}
 	if out.ID == "" {
 		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
-	}
-	if !out.WebSearch {
-		return fmt.Errorf("expected web_search to default true when omitted, got %+v", out)
 	}
 	c.testChatID = out.ID
 	return nil
@@ -3512,9 +3500,11 @@ func (c *client) checkFilesTool() error {
 // checkBinaryFileViaSandbox proves a binary file (a PDF) is processed with
 // run_python's file_ids and never read into the chat: run_python must be
 // called, no base64-reading tool may be, and the answer must contain a
-// marker only the PDF's own text holds. Needs the sandbox MCP server with
-// -network (the model installs a PDF library) -- skipped when no
-// run_python call happens because the sandbox is not configured.
+// marker only the PDF's own text holds. Needs the model to install a PDF
+// library via "packages" -- that install always gets network access
+// regardless of this chat's own Network access setting for run_python --
+// skipped when no run_python call happens because the sandbox is not
+// configured.
 func (c *client) checkBinaryFileViaSandbox() error {
 	if c.testChatID == "" {
 		return skip(skipNoPinnedChat)
@@ -3724,25 +3714,27 @@ func (c *client) imageAnalystAgentID() (string, error) {
 	return "", skip(`no "Image analyst" agent configured on this deployment`)
 }
 
-// visionCaptionWebOffRefusalSubstring is vision_caption's own, always-on
-// "needs internet, Web is off" refusal -- a TOOL-level check; the "vision"
-// server itself has no server-wide web-search gating at all (see
-// checkVisionTool's own doc comment). Tolerated below only when
-// it comes from a tool OTHER than the one a check actually asked for --
-// confirmed live (thinking on by default makes a model more likely to
-// explore an extra tool beyond the one it was asked to use): the model
-// autonomously also tries vision_caption on a vision_similarity-only
-// question, which correctly refuses with Web off. That's the Web-gating
-// logic working exactly as designed, not a failure of the tool this
-// check actually set out to exercise.
-const visionCaptionWebOffRefusalSubstring = "internet access is switched off"
+// visionNetworkOffRefusalSubstring is vision_caption's own, always-on
+// "needs network access, it's off for this tool" refusal (cmd/mcp-vision's
+// networkOffCaptionMessage) -- a TOOL-level check; the "vision" server
+// itself has no server-wide gating at all (see checkVisionTool's own doc
+// comment). Tolerated below only when it comes from a tool OTHER than the
+// one a check actually asked for -- confirmed live (thinking on by
+// default makes a model more likely to explore an extra tool beyond the
+// one it was asked to use): the model autonomously also tries
+// vision_caption on a vision_similarity-only question, which correctly
+// refuses if that chat has vision_caption's own Network access off (see
+// checkVisionCaptionNetworkDisabled). That's the per-tool gating logic
+// working exactly as designed, not a failure of the tool this check
+// actually set out to exercise.
+const visionNetworkOffRefusalSubstring = "network access is off for this tool"
 
 // attemptVisionToolCall is checkVisionTool's single-attempt body,
 // extracted so checkVisionTool can retry it -- see checkVisionTool's own
 // doc comment for why a retry is warranted here, same reasoning as
 // checkToolFunctions/attemptToolCall's own retry.
-func (c *client) attemptVisionToolCall(agentID, question, toolName, settingsSubPage string, needsWeb bool) error {
-	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: needsWeb})
+func (c *client) attemptVisionToolCall(agentID, question, toolName, settingsSubPage string) error {
+	out, err := c.chatOnce(question, chatOptions{agentID: agentID, chatID: c.testChatID})
 	if err != nil {
 		return err
 	}
@@ -3753,9 +3745,9 @@ func (c *client) attemptVisionToolCall(agentID, question, toolName, settingsSubP
 		}
 		if tr.ToolName != toolName {
 			// A different tool than the one this check asked for: tolerate only its own
-			// known-correct Web-off refusal (see visionCaptionWebOffRefusalSubstring); any other
+			// known-correct Network-off refusal (see visionNetworkOffRefusalSubstring); any other
 			// error from it is still a genuine, unexpected failure worth surfacing.
-			if tr.Err != "" && !strings.Contains(tr.Err, visionCaptionWebOffRefusalSubstring) {
+			if tr.Err != "" && !strings.Contains(tr.Err, visionNetworkOffRefusalSubstring) {
 				return fmt.Errorf("tool %q returned an error: %s", tr.ToolName, tr.Err)
 			}
 			continue
@@ -3791,11 +3783,10 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 			return err
 		}
 	}
-	// The "vision" server is not gated by the Web toggle: vision_similarity on an attached image runs
-	// with Web off (this check deliberately leaves Web off for it). What needs the internet -- a
-	// pasted image URL, or vision_caption's hosted model -- is refused with Web off, so those run
-	// with Web on.
-	needsWeb := toolName == "vision_caption" || imageURL != ""
+	// Neither tool is gated by anything page-level: both run with their own Network access on by
+	// default (the implicit per-chat default, see domain.ChatToolSetting) -- vision_caption's
+	// hosted model call and a pasted image_url fetch both just need that default, not anything
+	// this check has to request explicitly.
 
 	// Two attempts, same reasoning as checkToolFunctions: thinking being on by default makes a
 	// model occasionally explore an extra tool beyond the one this check actually asked for, or
@@ -3807,7 +3798,7 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 	const attempts = 2
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		lastErr = c.attemptVisionToolCall(agentID, question, toolName, settingsSubPage, needsWeb)
+		lastErr = c.attemptVisionToolCall(agentID, question, toolName, settingsSubPage)
 		if lastErr == nil || errors.Is(lastErr, errSkip) {
 			return lastErr
 		}
@@ -3824,25 +3815,15 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 // there's no concurrent access to worry about) and temporarily points
 // c.testChatID at it for checkVisionTool's own duration.
 func (c *client) checkVisionServerFunctionality() error {
-	var out pinnedChatResponse
-	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check-mcp-functionality", "agent_id": "",
-		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-	}, &out); err != nil {
-		return err
-	}
-	if out.ID == "" {
-		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
-	}
-	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + out.ID) }()
+	return c.withThrowawayChat("e2e-check-mcp-functionality", func(chatID string) error {
+		original := c.testChatID
+		c.testChatID = chatID
+		defer func() { c.testChatID = original }()
 
-	original := c.testChatID
-	c.testChatID = out.ID
-	defer func() { c.testChatID = original }()
-
-	return c.checkVisionTool("vision_similarity", "e2e-check-mcp-functionality.png",
-		"Use vision_similarity to find pages related to the image named e2e-check-mcp-functionality.png, and tell me what you find.",
-		similaritySearch, "", 2)
+		return c.checkVisionTool("vision_similarity", "e2e-check-mcp-functionality.png",
+			"Use vision_similarity to find pages related to the image named e2e-check-mcp-functionality.png, and tell me what you find.",
+			similaritySearch, "", 2)
+	})
 }
 
 // checkImageVision exercises cmd/mcp-vision's vision_similarity tool end
@@ -3919,9 +3900,7 @@ func (c *client) checkImageURLSSRFRejected() error {
 	}
 	out, err := c.chatOnce(
 		fmt.Sprintf("Use vision_caption with image_url set to %s to describe what the image shows.", blockedImageURL),
-		// Web on: with Web off the model is told not to use the internet and declines to fetch any
-		// URL, so the SSRF guard would never be reached.
-		chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: true})
+		chatOptions{agentID: agentID, chatID: c.testChatID})
 	if err != nil {
 		return err
 	}
@@ -3947,11 +3926,29 @@ func (c *client) checkImageURLSSRFRejected() error {
 	return nil
 }
 
-// checkVisionCaptionRefusedWithWebOff proves vision_caption, which sends the image to a hosted model
-// over the internet, refuses to run when the chat has Web off. Skips when captioning is not
-// configured. The tool must be called and report the Web-off error; vision_similarity on an
-// attached image with Web off is covered by checkImageVision.
-func (c *client) checkVisionCaptionRefusedWithWebOff() error {
+// findVisionCaptionCatalogEntry fetches GET /chat/mcp-tools and returns the entry for
+// mcp-vision's vision_caption tool -- mirrors findSandboxRunPythonCatalogEntry.
+func (c *client) findVisionCaptionCatalogEntry() (chatMCPToolCatalogEntry, error) {
+	var tools []chatMCPToolCatalogEntry
+	if _, err := c.getJSON(pathChatMCPTools, &tools); err != nil {
+		return chatMCPToolCatalogEntry{}, err
+	}
+	for _, t := range tools {
+		if t.ToolName == "vision_caption" && t.NetworkRelevant {
+			return t, nil
+		}
+	}
+	return chatMCPToolCatalogEntry{}, skip("no stdio MCP server exposing vision_caption is configured on this deployment")
+}
+
+// checkVisionCaptionNetworkDisabled proves domain.ChatToolSetting.NetworkEnabled=false is what
+// makes vision_caption refuse outright -- replacing what this check used to assert via the
+// page-level Web toggle (removed; see checkSandboxPerToolNetworkDisabled's own doc comment for
+// the sandbox's version of this same migration). Skips when captioning is not configured. Resets
+// tool_settings back to null afterward so it doesn't affect any other check reusing the same
+// pinned chat (in particular checkImageVision/checkVisionCaption, which expect vision_caption to
+// run normally with no override set).
+func (c *client) checkVisionCaptionNetworkDisabled() error {
 	if c.testChatID == "" {
 		return skip(skipNoPinnedChat)
 	}
@@ -3959,15 +3956,25 @@ func (c *client) checkVisionCaptionRefusedWithWebOff() error {
 	if err != nil {
 		return err
 	}
+	tool, err := c.findVisionCaptionCatalogEntry()
+	if err != nil {
+		return err
+	}
+	cleanup, err := c.disableToolNetwork(c.testChatID, tool)
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+
 	png, err := testImagePNG(3)
 	if err != nil {
 		return err
 	}
-	if _, err := c.uploadFile(c.testChatID, "e2e-check-caption-weboff.png", contentTypePNG, png); err != nil {
+	if _, err := c.uploadFile(c.testChatID, "e2e-check-caption-network-off.png", contentTypePNG, png); err != nil {
 		return err
 	}
-	out, err := c.chatOnce("Use vision_caption to describe the image named e2e-check-caption-weboff.png.",
-		chatOptions{agentID: agentID, chatID: c.testChatID, webSearch: false})
+	out, err := c.chatOnce("Use vision_caption to describe the image named e2e-check-caption-network-off.png.",
+		chatOptions{agentID: agentID, chatID: c.testChatID})
 	if err != nil {
 		return err
 	}
@@ -3980,7 +3987,7 @@ func (c *client) checkVisionCaptionRefusedWithWebOff() error {
 		if strings.Contains(tr.Err, notConfiguredSubstring) {
 			return skip("vision_caption is not configured on this deployment (Chat settings -> Vision -> Captioning)")
 		}
-		if strings.Contains(strings.ToLower(tr.Err), "internet access is switched off") {
+		if strings.Contains(strings.ToLower(tr.Err), visionNetworkOffRefusalSubstring) {
 			refused = true
 		}
 	}
@@ -3988,7 +3995,7 @@ func (c *client) checkVisionCaptionRefusedWithWebOff() error {
 		return fmt.Errorf("expected vision_caption to be called, got tool_results: %+v", out.ToolResults)
 	}
 	if !refused {
-		return fmt.Errorf("expected vision_caption to refuse with Web off, got tool_results: %+v", out.ToolResults)
+		return fmt.Errorf("expected vision_caption to refuse with this chat's own vision_caption network_enabled:false, got tool_results: %+v", out.ToolResults)
 	}
 	return nil
 }
@@ -4687,8 +4694,7 @@ func (c *client) checkInvalidChatModelPatchSettingsRejected() error {
 // model's sampling, timeout or system prompt addition is returned.
 func (c *client) checkPublicChatNoModelSettings() error {
 	status, body, err := c.chatRaw(map[string]any{
-		"messages":   []map[string]string{{"role": "user", "content": pingPrompt}},
-		"web_search": false,
+		"messages": []map[string]string{{"role": "user", "content": pingPrompt}},
 	})
 	if err != nil {
 		return err

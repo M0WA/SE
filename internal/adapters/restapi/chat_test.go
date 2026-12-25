@@ -311,14 +311,16 @@ func mcpTool(name, description string) domain.MCPTool {
 // calls Complete more than once). answer is a shortcut for a single
 // plain-text response with no tool call.
 type fakeChatCompleter struct {
-	answer    string
-	response  domain.ChatMessage
-	responses []domain.ChatMessage
-	err       error
-	callCount int
+	answer      string
+	response    domain.ChatMessage
+	responses   []domain.ChatMessage
+	err         error
+	callCount   int
+	calledTools []domain.ToolDef
 }
 
 func (f *fakeChatCompleter) Complete(ctx context.Context, endpoint domain.ChatModel, messages []domain.ChatMessage, tools []domain.ToolDef) (domain.ChatMessage, error) {
+	f.calledTools = tools
 	if f.err != nil {
 		return domain.ChatMessage{}, f.err
 	}
@@ -713,6 +715,56 @@ func TestHandleChat_UserIDReachesChatOptionsForPersonalMCPServers(t *testing.T) 
 	}
 	if !found {
 		t.Errorf("expected alice's own personal MCP server to be active for her chat turn, got %+v", provider.openedServers)
+	}
+}
+
+// TestHandleChat_PinnedChatToolSettingsDisablesATool is a regression test:
+// startChatJob once never read the pinned chat's own stored ToolSettings
+// at all, so a disabled tool (e.g. "datetime/get_datetime") kept being
+// offered to the model on every real turn despite the per-chat Tools panel
+// showing it off -- filterToolSettings itself was correct and already
+// covered at the application layer, but nothing wired ChatOptions.ToolSettings
+// from storage for a real running turn, since a client never sends
+// tool_settings on a plain POST /chat body (unlike Thinking/Sampling, which
+// it does resend from its own tab state every turn). Proven via the
+// completer's own calledTools never containing the disabled tool's name.
+func TestHandleChat_PinnedChatToolSettingsDisablesATool(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{newTestUser("user1", "alice")}}
+	completer := &fakeChatCompleter{answer: "plain answer"}
+	provider := &fakeMCPToolProvider{tools: []domain.MCPTool{
+		{ServerID: "datetime", ServerName: "datetime", Name: "get_datetime", ModelName: "get_datetime", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)},
+	}}
+	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
+		{ID: "datetime", Name: "datetime", Transport: "stdio", Command: "mcp-datetime", Enabled: true},
+	}}
+	const testChatID = "chat1"
+	chats := &fakeChatStore{byOwner: map[string][]domain.PersistedChat{
+		"user1": {{ID: testChatID, OwnerUserID: "user1", ToolSettings: map[string]domain.ChatToolSetting{
+			"datetime/get_datetime": {Enabled: false},
+		}}},
+	}}
+	svc := application.NewChatService(completer, servers, provider, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, application.VisionConfig{Settings: nil, InternalAPIKey: ""})
+	h := restapi.New(restapi.Config{Search: &fakeSearch{}, Chat: svc, Users: store, Chats: chats})
+	body, _ := json.Marshal(map[string]string{"username": store.users[0].Username, "password": testUserPassword})
+	req := httptest.NewRequest(http.MethodPost, "/login", bytes.NewReader(body))
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user login failed: %d %s", rec.Code, rec.Body.String())
+	}
+	cookie := rec.Result().Cookies()[0]
+
+	chatRec := postChat(t, h, cookie, map[string]interface{}{
+		"chat_id":  testChatID,
+		"messages": []map[string]string{{"role": "user", "content": "hi"}},
+	})
+	if chatRec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", chatRec.Code, chatRec.Body.String())
+	}
+	for _, tl := range completer.calledTools {
+		if tl.Name == "get_datetime" {
+			t.Errorf("expected get_datetime filtered out (disabled for this chat), got tools %+v", completer.calledTools)
+		}
 	}
 }
 

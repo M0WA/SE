@@ -47,7 +47,7 @@ var (
 // agentTokenRecord is what one per-turn agent token stands for. Every
 // claim is fixed at mint time from the parent turn's own request --
 // never taken from tool arguments or the callback's HTTP body, so a
-// sub-run cannot widen its own scope (web search, user, chat).
+// sub-run cannot widen its own scope (user, chat).
 type agentTokenRecord struct {
 	userID string
 	// chatID is set only when the parent's chat_id was verified as one of
@@ -57,8 +57,7 @@ type agentTokenRecord struct {
 	// default, which Chat resolves identically for the sub-run). There is
 	// no model claim: every turn, sub-runs included, uses the one global
 	// admin-activated chat model, which ChatService resolves itself.
-	agentID   string
-	webSearch *bool
+	agentID string
 	// subRun marks a token belonging to a sub-agent run, which the
 	// callback refuses (depth limit). Nothing mints one today -- a
 	// sub-run never even receives a token -- it is defense in depth.
@@ -152,10 +151,6 @@ func (h *Handler) agentAccessTokenFor(ctx context.Context, userID string, req ch
 	rec := agentTokenRecord{userID: userID, agentID: req.AgentID}
 	if req.ChatID != "" && h.userOwnsChat(ctx, userID, req.ChatID) {
 		rec.chatID = req.ChatID
-	}
-	if req.WebSearch != nil {
-		ws := *req.WebSearch
-		rec.webSearch = &ws
 	}
 	return h.agentTokens.issue(rec)
 }
@@ -314,8 +309,8 @@ func (h *Handler) handleAgentRun(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	ran = true
 	result, err := h.chat.Chat(ctx, []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: task}}, application.ChatOptions{
-		WebSearch: rec.webSearch, UserCustomPrompt: h.userCustomPromptForUser(ctx, rec.userID),
-		UserAgent: h.userAgentForMCPFetch(), AgentID: agentID,
+		UserCustomPrompt: h.userCustomPromptForUser(ctx, rec.userID),
+		UserAgent:        h.userAgentForMCPFetch(), AgentID: agentID,
 		UserID: rec.userID, FileAccessToken: h.fileAccessTokenFor(ctx, rec.userID, rec.chatID),
 		SubAgent: true, SkipModelEnsure: true,
 	})

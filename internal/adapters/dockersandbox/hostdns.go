@@ -7,9 +7,10 @@ import (
 )
 
 // DetectHostDNS returns the DNS nameservers this host actually uses (for
-// Limits.DNS, see cmd/mcp-sandbox's -host-dns flag), so a network-enabled
-// sandbox resolves the same way the host does rather than via Docker's own
-// embedded DNS (127.0.0.11), which can differ (e.g. corporate/VPN DNS).
+// Limits.DNS -- cmd/mcp-sandbox calls this unconditionally as its own default now, merging in
+// -dns as an explicit override), so a network-enabled sandbox resolves the same way the host does
+// rather than via Docker's own embedded DNS (127.0.0.11), which can differ (e.g. corporate/VPN
+// DNS).
 //
 // Prefers /run/systemd/resolve/resolv.conf over /etc/resolv.conf: on a
 // systemd-resolved host (Debian/Ubuntu default), /etc/resolv.conf points

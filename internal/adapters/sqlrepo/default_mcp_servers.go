@@ -21,10 +21,13 @@ const (
 // binary is the substring that identifies "a row already runs this server".
 // Seeded with no per-server Web gating -- "audio" (hosted transcription
 // service) and "vision" (Web-aware itself, refuses only the tools that
-// need the internet when SE_WEB_ENABLED is "0") used to differ here via
-// MCPServer.WebGated; that field is gone, replaced by per-chat, per-tool
-// settings (domain.ChatToolSetting) a user sets explicitly rather than a
-// seed-time default.
+// need the internet when their own Network access checkbox is off) used to
+// differ here via MCPServer.WebGated; that field is gone, replaced by
+// per-chat, per-tool settings (domain.ChatToolSetting.NetworkEnabled) a
+// user sets explicitly, per tool, rather than a seed-time default. Both
+// rows are "stdio" transport, so handleChatMCPTools (restapi/chat.go)
+// already flags their tools NetworkRelevant the same generic way as
+// cmd/mcp-sandbox's -- no per-tool-name special-casing needed.
 var defaultMCPServers = []struct {
 	name    string
 	command string

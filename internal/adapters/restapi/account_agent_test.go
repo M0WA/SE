@@ -144,8 +144,6 @@ type agentRunFixture struct {
 	endpoint  *fakeChatEndpointStore
 }
 
-func webSearchPtr(v bool) *bool { return &v }
-
 // newAgentRunFixture wires a search-server Handler with a real
 // ChatService over fakes: an mcp-agent server (dropped for sub-runs), a
 // mcp-web server and an mcp-files server, two agents,
@@ -186,7 +184,7 @@ func newAgentRunFixture(t *testing.T) *agentRunFixture {
 }
 
 func (f *agentRunFixture) token() string {
-	return restapi.AgentTokenForTest(f.h, "u1", testChatID, "a2", webSearchPtr(true))
+	return restapi.AgentTokenForTest(f.h, "u1", testChatID, "a2")
 }
 
 func postAgentRun(h *restapi.Handler, token string, body any) *httptest.ResponseRecorder {
@@ -235,7 +233,7 @@ func assertSubRunRouting(t *testing.T, f *agentRunFixture) {
 		ids = append(ids, s.ID)
 	}
 	if strings.Join(ids, ",") != "web,files" {
-		t.Errorf("sub-run servers = %v, want web (web_search claim true) and files, never agent", ids)
+		t.Errorf("sub-run servers = %v, want web and files, never agent", ids)
 	}
 	if _, ok := env["SE_AGENT_API_TOKEN"]; ok {
 		t.Error("sub-run must never receive SE_AGENT_API_TOKEN")
@@ -540,7 +538,7 @@ func TestAgentRun_FullChain(t *testing.T) {
 	}
 	chatBody, _ := json.Marshal(map[string]any{
 		"messages": []map[string]string{{"role": "user", "content": "hi"}},
-		"agent_id": "a1", "chat_id": testChatID, "web_search": false,
+		"agent_id": "a1", "chat_id": testChatID,
 	})
 	req := httptest.NewRequest(http.MethodPost, "/chat", bytes.NewReader(chatBody))
 	req.AddCookie(login.Result().Cookies()[0])
@@ -560,7 +558,7 @@ func TestAgentRun_FullChain(t *testing.T) {
 		parentIDs = append(parentIDs, s.ID)
 	}
 	if strings.Join(parentIDs, ",") != "agent,web,files" {
-		t.Errorf("parent servers = %v (web_search no longer gates server selection)", parentIDs)
+		t.Errorf("parent servers = %v", parentIDs)
 	}
 	if f.ensurer.count() != 1 {
 		t.Fatalf("parent must ensure the model once, got %d", f.ensurer.count())

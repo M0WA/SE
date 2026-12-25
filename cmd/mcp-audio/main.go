@@ -14,10 +14,11 @@
 // transcription endpoint is called directly, the same way mcp-vision calls
 // its captioning endpoint.
 //
-// The transcription model is a hosted service, so the tool needs internet
-// access. The chat service passes SE_WEB_ENABLED=0 on a turn where Web is
-// off, and the tool then refuses. The seeded MCP server row is also gated by
-// web search, so on such a turn the tool is normally not offered at all.
+// The transcription model is a hosted service, so the tool needs network
+// access. The chat page's Tools panel has a per-tool Network access
+// checkbox for transcribe, sent as this tool's own entry in
+// SE_CHAT_TOOL_SETTINGS_JSON (same mechanism cmd/mcp-sandbox already uses
+// for its own per-tool network gating); with it off, the tool refuses.
 package main
 
 import (
@@ -38,6 +39,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"searchengine/internal/adapters/mcpshared"
 	"searchengine/internal/bootstrap"
 )
 
@@ -80,14 +82,21 @@ func main() {
 	// The AUDIO_TRANSCRIBE_* env vars below are set by application.ChatService's
 	// addAudioEnv, sourced from domain.ChatAudioSettings. A tool that is not
 	// enabled reports itself unconfigured rather than failing the process.
+	//
+	// SE_CHAT_TOOL_SETTINGS_JSON is set per turn by the chat service (addChatToolSettingsEnv in
+	// internal/application/chat_service.go), keyed by this server's own bare tool name
+	// ("transcribe") -- same mechanism cmd/mcp-sandbox already uses for its own per-tool network
+	// gating. Missing/empty/unparseable means no override at all: the tool behaves as fully
+	// network-enabled.
+	toolSettings := mcpshared.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	transcribe := &transcribeTool{
-		webOff:  webOffFromEnv(),
-		files:   files,
-		enabled: bootstrap.GetEnv("AUDIO_TRANSCRIBE_ENABLED", "") == "true",
-		baseURL: strings.TrimRight(bootstrap.GetEnv("AUDIO_TRANSCRIBE_BASE_URL", ""), "/"),
-		apiKey:  bootstrap.GetEnv("AUDIO_TRANSCRIBE_API_KEY", ""),
-		model:   bootstrap.GetEnv("AUDIO_TRANSCRIBE_MODEL", ""),
-		http:    &http.Client{Timeout: transcribeCallTimeout},
+		networkOff: networkOff("transcribe", toolSettings),
+		files:      files,
+		enabled:    bootstrap.GetEnv("AUDIO_TRANSCRIBE_ENABLED", "") == "true",
+		baseURL:    strings.TrimRight(bootstrap.GetEnv("AUDIO_TRANSCRIBE_BASE_URL", ""), "/"),
+		apiKey:     bootstrap.GetEnv("AUDIO_TRANSCRIBE_API_KEY", ""),
+		model:      bootstrap.GetEnv("AUDIO_TRANSCRIBE_MODEL", ""),
+		http:       &http.Client{Timeout: transcribeCallTimeout},
 	}
 
 	server := newServer(transcribe)
@@ -96,13 +105,16 @@ func main() {
 	}
 }
 
-// webOffFromEnv reports whether the chat service marked Web off for this turn (SE_WEB_ENABLED=0).
-// An unset or any other value means Web is on, so a server started by hand behaves as before.
-func webOffFromEnv() bool {
-	return bootstrap.GetEnv("SE_WEB_ENABLED", "") == "0"
+// networkOff reports whether toolName has an explicit network_enabled=false entry in
+// toolSettings -- mirrors cmd/mcp-sandbox's own codeNetworkFor "ok && !NetworkEnabled"
+// convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
+// default-on contract.
+func networkOff(toolName string, toolSettings map[string]mcpshared.ToolSetting) bool {
+	setting, ok := toolSettings[toolName]
+	return ok && !setting.NetworkEnabled
 }
 
-const webOffMessage = "audio transcription needs internet access (the transcription model is a hosted service), and internet access is switched off for this chat -- tell the user to switch Web on to get audio transcribed"
+const networkOffMessage = "transcribe needs network access (the transcription model is a hosted service), and network access is off for this tool -- tell the user to turn on transcribe's own Network access checkbox in the chat page's Tools panel to get audio transcribed"
 
 // newServer builds the mcp.Server exposing "transcribe", factored out of
 // main so a test can connect via an in-memory transport instead of a real
@@ -117,20 +129,14 @@ func newServer(transcribe *transcribeTool) *mcp.Server {
 			"from list_files) and asks what is said in it, or wants it transcribed or summarized -- you cannot " +
 			"hear the audio yourself, so this is the only way to know what it contains. Optionally pass " +
 			"language (an ISO-639-1 code such as de or en) to improve accuracy. Returns the transcript text. " +
-			"Needs Web switched on, because the transcription model is a hosted service. Reports itself " +
-			"unavailable if the admin hasn't configured a transcription endpoint on the Chat settings page.",
+			"Needs this tool's own Network access switched on, because the transcription model is a hosted " +
+			"service. Reports itself unavailable if the admin hasn't configured a transcription endpoint on " +
+			"the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args transcribeArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(transcribe.run(ctx, args))
+		return mcpshared.ToolResult(transcribe.run(ctx, args))
 	})
 
 	return server
-}
-
-func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 }
 
 // errNoToken mirrors cmd/mcp-files' identical message.
@@ -194,13 +200,13 @@ func (c *filesClient) fetch(ctx context.Context, fileID string) (fetchedAudio, e
 // it as multipart/form-data to the configured endpoint's
 // /audio/transcriptions, the OpenAI-compatible transcription API.
 type transcribeTool struct {
-	webOff  bool
-	files   *filesClient
-	enabled bool
-	baseURL string
-	apiKey  string
-	model   string
-	http    *http.Client
+	networkOff bool
+	files      *filesClient
+	enabled    bool
+	baseURL    string
+	apiKey     string
+	model      string
+	http       *http.Client
 }
 
 type transcribeResponse struct {
@@ -211,8 +217,8 @@ func (t *transcribeTool) run(ctx context.Context, args transcribeArgs) (string, 
 	if !t.enabled {
 		return "", errors.New("audio transcription is not configured -- an admin needs to set up a transcription endpoint on the Chat settings page")
 	}
-	if t.webOff {
-		return "", errors.New(webOffMessage)
+	if t.networkOff {
+		return "", errors.New(networkOffMessage)
 	}
 	audio, err := t.files.fetch(ctx, args.FileID)
 	if err != nil {
