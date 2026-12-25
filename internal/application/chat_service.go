@@ -522,7 +522,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 // vars via addVisionEnv/addAudioEnv) -- mcp-web's own SearXNG base URL and
 // result cap are NOT among them: those are static, single-server config,
 // passed to it as its own command-line flags (its row's own Args field),
-// the same way mcp-sandbox's -network or mcp-agent's -max-tasks are, not a
+// the same way mcp-sandbox's -host-network or mcp-agent's -max-tasks are, not a
 // per-turn value this layer computes (see cmd/mcp-web's own doc comment).
 // Extracted out of Chat, which was growing too many inline concerns (see
 // this repo's own Cognitive complexity guidance), as a self-contained

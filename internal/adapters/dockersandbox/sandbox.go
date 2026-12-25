@@ -80,7 +80,7 @@ type Limits struct {
 	// DNS is zero or more Docker --dns nameserver IPs, applied to every
 	// container -- only meaningful when RunOptions.Network is true. Empty
 	// leaves Docker's own embedded DNS (127.0.0.11) in place -- see
-	// cmd/mcp-sandbox's -dns/-host-dns flags and DetectHostDNS.
+	// cmd/mcp-sandbox's -dns flag and DetectHostDNS (called unconditionally there as the default).
 	DNS []string
 	// HostNetwork runs with Docker's --network host instead of bridge --
 	// only meaningful when RunOptions.Network is true. DNS then "just

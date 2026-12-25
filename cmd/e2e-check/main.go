@@ -1763,8 +1763,10 @@ func (c *client) findSandboxRunPythonCatalogEntry() (chatMCPToolCatalogEntry, er
 }
 
 // checkSandboxPerToolNetworkDisabled proves domain.ChatToolSetting.NetworkEnabled=false is the
-// mechanism that narrows run_python to cmd/mcp-sandbox's install-only network mode (see its own
-// effectiveInstallOnly) for a chat that sets it -- replacing what this check used to assert.
+// mechanism that narrows run_python's own running CODE to no network access (cmd/mcp-sandbox's
+// own effectiveNetwork/codeNetworkFor -- installing a package would still always get network, but
+// this check's script never requests one) for a chat that sets it -- replacing what this check
+// used to assert.
 // Turning the chat's Web toggle off used to do this on its own (installOnlyFromEnv, removed along
 // with noWebSystemPrompt); it no longer does -- only this per-tool, per-pinned-chat override does,
 // independent of Web. Reuses c.testChatID (checkChatPin) the same way
@@ -1811,10 +1813,11 @@ func (c *client) checkSandboxPerToolNetworkDisabled() error {
 	return nil
 }
 
-// checkSandboxOnlineByDefault proves that, with no per-tool override set, the sandbox keeps the
-// admin's own -network setting (see checkSandboxPerToolNetworkDisabled's own doc comment for
-// what actually narrows it). A BLOCKED result is a skip, because the sandbox may legitimately be
-// configured without -network.
+// checkSandboxOnlineByDefault proves that, with no per-tool override set, run_python's own code
+// gets real network access by default -- there is no more admin -network ceiling it could
+// legitimately be missing (cmd/mcp-sandbox's codeNetworkFor defaults every tool to network-on; see
+// checkSandboxPerToolNetworkDisabled's own doc comment for what actually narrows it). A BLOCKED
+// result is therefore a real failure now, not a skip.
 func (c *client) checkSandboxOnlineByDefault() error {
 	stdout, ok, err := c.sandboxReachResult(chatOptions{})
 	if err != nil {
@@ -1827,7 +1830,7 @@ func (c *client) checkSandboxOnlineByDefault() error {
 	case strings.Contains(stdout, "REACHED"):
 		return nil
 	case strings.Contains(stdout, "BLOCKED"):
-		return skip("sandbox has no network by default (mcp-sandbox probably runs without -network)")
+		return fmt.Errorf("sandboxed code had no network access by default (no per-tool override set) -- expected REACHED, cmd/mcp-sandbox's code network defaults to on")
 	}
 	return fmt.Errorf("expected REACHED or BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
 }
@@ -1994,7 +1997,7 @@ const (
 // check existed) for checkSandboxFileFormat to hand the model verbatim -- see that function's
 // own doc comment for why this test gives the model an exact script rather than asking it to
 // write its own parser. The Go scripts are pure stdlib (archive/zip, encoding/xml, regexp) --
-// run_go has no go.mod, so a third-party import always fails to resolve regardless of -network.
+// run_go has no go.mod, so a third-party import always fails to resolve regardless of network access.
 const (
 	sandboxPythonScriptPDF = `import pdfplumber
 with pdfplumber.open("sample.pdf") as pdf:
@@ -3506,9 +3509,11 @@ func (c *client) checkFilesTool() error {
 // checkBinaryFileViaSandbox proves a binary file (a PDF) is processed with
 // run_python's file_ids and never read into the chat: run_python must be
 // called, no base64-reading tool may be, and the answer must contain a
-// marker only the PDF's own text holds. Needs the sandbox MCP server with
-// -network (the model installs a PDF library) -- skipped when no
-// run_python call happens because the sandbox is not configured.
+// marker only the PDF's own text holds. Needs the model to install a PDF
+// library via "packages" -- that install always gets network access
+// regardless of this chat's own Network access setting for run_python --
+// skipped when no run_python call happens because the sandbox is not
+// configured.
 func (c *client) checkBinaryFileViaSandbox() error {
 	if c.testChatID == "" {
 		return skip(skipNoPinnedChat)

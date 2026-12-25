@@ -168,7 +168,7 @@ func parseChatToolSettingsEnv(raw string) map[string]chatToolSetting {
 }
 
 // networkOff reports whether toolName has an explicit network_enabled=false entry in
-// toolSettings -- mirrors cmd/mcp-sandbox's own effectiveInstallOnly "ok && !NetworkEnabled"
+// toolSettings -- mirrors cmd/mcp-sandbox's own codeNetworkFor "ok && !NetworkEnabled"
 // convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
 // default-on contract.
 func networkOff(toolName string, toolSettings map[string]chatToolSetting) bool {

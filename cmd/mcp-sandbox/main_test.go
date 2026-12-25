@@ -29,14 +29,15 @@ func requireDockerTests(t *testing.T) {
 // own test helper -- exercises each tool exactly as a real chat turn
 // would, through CallTool, not by calling runInSandbox directly.
 // toolSettings is variadic purely so every call site that doesn't care about per-tool settings
-// can omit it -- at most one value is ever passed.
-func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient, toolSettings ...map[string]chatToolSetting) *mcp.ClientSession {
+// can omit it -- at most one value is ever passed. There is no more admin network flag to pass:
+// each tool call's own network access is decided solely by toolSettings, see effectiveNetwork.
+func connectedTestServer(t *testing.T, runner *dockersandbox.Runner, systemPackages bool, files *filesClient, toolSettings ...map[string]chatToolSetting) *mcp.ClientSession {
 	t.Helper()
 	var settings map[string]chatToolSetting
 	if len(toolSettings) > 0 {
 		settings = toolSettings[0]
 	}
-	server := newServer(runner, network, systemPackages, files, settings)
+	server := newServer(runner, systemPackages, files, settings)
 	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1"}, nil)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
@@ -69,7 +70,7 @@ func textContent(t *testing.T, result *mcp.CallToolResult) string {
 
 func TestRunPythonTool_Success(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "print('hi')"},
@@ -91,7 +92,7 @@ func TestRunPythonTool_Success(t *testing.T) {
 
 func TestRunGoTool_Success(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, nil)
 	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_go",
@@ -114,7 +115,7 @@ func TestRunGoTool_Success(t *testing.T) {
 
 func TestRunPythonTool_NonZeroExitIsNotAToolError(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "import sys\nsys.exit(3)\n"},
@@ -137,7 +138,7 @@ func TestRunPythonTool_NonZeroExitIsNotAToolError(t *testing.T) {
 func TestRunPythonTool_InfrastructureFailureIsToolError(t *testing.T) {
 	requireDockerTests(t)
 	t.Setenv("PATH", t.TempDir())
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "print(1)"},
@@ -150,9 +151,39 @@ func TestRunPythonTool_InfrastructureFailureIsToolError(t *testing.T) {
 	}
 }
 
-func TestRunPythonTool_NetworkBlockedByDefault(t *testing.T) {
+// TestRunPythonTool_NetworkAllowedByDefault proves the new default-on contract: with no per-tool
+// setting at all (nil toolSettings, the common case for a chat that never touched this tool's
+// Network access checkbox), the code gets real network access -- there is no more admin -network
+// flag that would otherwise leave it blocked.
+func TestRunPythonTool_NetworkAllowedByDefault(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil)
+	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "run_python",
+		Arguments: map[string]any{"code": "import urllib.request\n" +
+			"r = urllib.request.urlopen('http://example.com', timeout=5)\n" +
+			"print('status', r.status)\n"},
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got runResult
+	if err := json.Unmarshal([]byte(textContent(t, result)), &got); err != nil {
+		t.Fatalf("decoding tool result: %v", err)
+	}
+	if got.ExitCode != 0 {
+		t.Errorf("expected a successful network fetch by default (no per-tool setting), got %+v", got)
+	}
+}
+
+// TestRunPythonTool_NetworkBlockedWhenExplicitlyDisabled proves the chat's own per-tool
+// network_enabled:false setting is now the SOLE thing that can take the code's network away --
+// with no packages requested, there's nothing to install either, so the call gets no network at
+// all (network=false, see effectiveNetwork's own truth table).
+func TestRunPythonTool_NetworkBlockedWhenExplicitlyDisabled(t *testing.T) {
+	requireDockerTests(t)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
+		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{"code": "import urllib.request\ntry:\n" +
@@ -169,81 +200,58 @@ func TestRunPythonTool_NetworkBlockedByDefault(t *testing.T) {
 		t.Fatalf("decoding tool result: %v", err)
 	}
 	if got.Stdout != "blocked\n" {
-		t.Errorf("expected network blocked by default, got %+v", got)
+		t.Errorf("expected network blocked by an explicit network_enabled:false setting, got %+v", got)
 	}
 }
 
-func TestRunPythonTool_NetworkAllowedWhenServerConfiguredWithIt(t *testing.T) {
+// TestListTools_PackagesParamAlwaysPresent proves the "packages" input-schema property is always
+// offered now, never gated behind an admin network flag the way it used to be -- installing a
+// requested package always has network regardless of a tool's own Network access setting (see
+// effectiveNetwork), including when that setting is explicitly off.
+func TestListTools_PackagesParamAlwaysPresent(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), true, false, nil)
-	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
-		Name: "run_python",
-		Arguments: map[string]any{"code": "import urllib.request\n" +
-			"r = urllib.request.urlopen('http://example.com', timeout=5)\n" +
-			"print('status', r.status)\n"},
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+
+	cases := []struct {
+		name     string
+		settings map[string]chatToolSetting
+	}{
+		{"no settings at all (default-on code network)", nil},
+		{"this tool's own Network access explicitly off", map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}, "run_go": {Enabled: true, NetworkEnabled: false}}},
 	}
-	var got runResult
-	if err := json.Unmarshal([]byte(textContent(t, result)), &got); err != nil {
-		t.Fatalf("decoding tool result: %v", err)
-	}
-	if got.ExitCode != 0 {
-		t.Errorf("expected a successful network fetch when this server is configured with -network, got %+v", got)
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil, c.settings)
+			list, err := cs.ListTools(context.Background(), nil)
+			if err != nil {
+				t.Fatalf("listing tools: %v", err)
+			}
+			for _, tool := range list.Tools {
+				if !strings.Contains(tool.Description, "packages") {
+					t.Errorf("expected a mention of packages in %q's description, got %q", tool.Name, tool.Description)
+				}
+				schema, _ := tool.InputSchema.(map[string]any)
+				props, _ := schema["properties"].(map[string]any)
+				if _, ok := props["packages"]; !ok {
+					t.Errorf("expected a \"packages\" input property on %q, got schema %+v", tool.Name, tool.InputSchema)
+				}
+			}
+		})
 	}
 }
 
-// TestListTools_PackagesParamOnlyPresentWhenNetworkEnabled proves the
-// "packages" input-schema property (and the "Pass \"packages\"..."
-// description sentence) exist only for a network-enabled server -- never
-// exposed-but-silently-ignored (see runArgsWithPackages' own doc comment).
-func TestListTools_PackagesParamOnlyPresentWhenNetworkEnabled(t *testing.T) {
+// TestListTools_SystemPackagesParamOnlyPresentWhenSystemPackagesEnabled proves "system_packages"
+// is gated solely on -system-packages now -- there is no more admin network flag for it to also
+// depend on. Schema-only (ListTools), no container ever spawned, so this doesn't touch the
+// provisioning path main_test.go's SystemPackages tests do.
+func TestListTools_SystemPackagesParamOnlyPresentWhenSystemPackagesEnabled(t *testing.T) {
 	requireDockerTests(t)
 
-	withoutNetwork := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil)
-	listWithout, err := withoutNetwork.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("listing tools (no network): %v", err)
-	}
-	for _, tool := range listWithout.Tools {
-		if strings.Contains(tool.Description, "packages") {
-			t.Errorf("expected no mention of packages in %q's description without -network, got %q", tool.Name, tool.Description)
-		}
-		schema, _ := tool.InputSchema.(map[string]any)
-		props, _ := schema["properties"].(map[string]any)
-		if _, ok := props["packages"]; ok {
-			t.Errorf("expected no \"packages\" input property on %q without -network, got schema %+v", tool.Name, tool.InputSchema)
-		}
-	}
-
-	withNetwork := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), true, false, nil)
-	listWith, err := withNetwork.ListTools(context.Background(), nil)
-	if err != nil {
-		t.Fatalf("listing tools (with network): %v", err)
-	}
-	for _, tool := range listWith.Tools {
-		schema, _ := tool.InputSchema.(map[string]any)
-		props, _ := schema["properties"].(map[string]any)
-		if _, ok := props["packages"]; !ok {
-			t.Errorf("expected a \"packages\" input property on %q with -network, got schema %+v", tool.Name, tool.InputSchema)
-		}
-	}
-}
-
-// TestListTools_SystemPackagesParamOnlyPresentWhenBothNetworkAndSystemPackagesEnabled proves
-// "system_packages" is gated on BOTH flags together, not just -network the way "packages" is --
-// network alone must not leak it. Schema-only (ListTools), no container ever spawned, so this
-// doesn't touch the provisioning path main_test.go's SystemPackages tests do.
-func TestListTools_SystemPackagesParamOnlyPresentWhenBothNetworkAndSystemPackagesEnabled(t *testing.T) {
-	requireDockerTests(t)
-
-	hasSystemPackagesProp := func(t *testing.T, network, systemPackages bool) bool {
+	hasSystemPackagesProp := func(t *testing.T, systemPackages bool) bool {
 		t.Helper()
-		cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), network, systemPackages, nil)
+		cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), systemPackages, nil)
 		list, err := cs.ListTools(context.Background(), nil)
 		if err != nil {
-			t.Fatalf("listing tools (network=%v, systemPackages=%v): %v", network, systemPackages, err)
+			t.Fatalf("listing tools (systemPackages=%v): %v", systemPackages, err)
 		}
 		for _, tool := range list.Tools {
 			schema, _ := tool.InputSchema.(map[string]any)
@@ -255,14 +263,11 @@ func TestListTools_SystemPackagesParamOnlyPresentWhenBothNetworkAndSystemPackage
 		return false
 	}
 
-	if hasSystemPackagesProp(t, false, false) {
-		t.Error("expected no system_packages property with neither flag set")
+	if hasSystemPackagesProp(t, false) {
+		t.Error("expected no system_packages property with -system-packages unset")
 	}
-	if hasSystemPackagesProp(t, true, false) {
-		t.Error("expected no system_packages property with -network alone (matches -packages' own gating, not this)")
-	}
-	if !hasSystemPackagesProp(t, true, true) {
-		t.Error("expected a system_packages property with both -network and -system-packages set")
+	if !hasSystemPackagesProp(t, true) {
+		t.Error("expected a system_packages property with -system-packages set")
 	}
 }
 
@@ -274,7 +279,7 @@ func TestListTools_SystemPackagesParamOnlyPresentWhenBothNetworkAndSystemPackage
 // Runner.Run directly).
 func TestRunPythonTool_PackagesInstalledEndToEnd(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), true, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), false, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{
@@ -300,7 +305,7 @@ func TestRunPythonTool_PackagesInstalledEndToEnd(t *testing.T) {
 // small, fast-installing real apt package, not present in python:3-slim by default.
 func TestRunPythonTool_SystemPackagesInstalledEndToEnd(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), true, true, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), true, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
 		Arguments: map[string]any{
@@ -322,7 +327,7 @@ func TestRunPythonTool_SystemPackagesInstalledEndToEnd(t *testing.T) {
 
 func TestRunPythonTool_TimeoutReported(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 2 * time.Second}), false, false, nil)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 2 * time.Second}), false, nil)
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "import time\ntime.sleep(30)\n"},
@@ -512,7 +517,7 @@ func TestRunPythonTool_FileIDsMakesAnUploadedFileReadable(t *testing.T) {
 	requireDockerTests(t)
 	srv := fakeFilesServer(t, "tok123", "input.csv", []byte("a,b\n1,2\n"))
 	fc := &filesClient{baseURL: srv.URL, token: "tok123", http: srv.Client()}
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, fc)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, fc)
 
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
@@ -536,7 +541,7 @@ func TestRunPythonTool_FileIDsMakesAnUploadedFileReadable(t *testing.T) {
 func TestRunPythonTool_FileIDsWithoutASignedInUserIsAToolError(t *testing.T) {
 	// No docker needed: resolveFiles's no-token check fails before runInSandbox ever calls
 	// runner.Run, so this never actually touches Docker.
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, &filesClient{})
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, &filesClient{})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
 		Arguments: map[string]any{"code": "print('unused')", "file_ids": []string{"f1"}},
@@ -552,15 +557,16 @@ func TestRunPythonTool_FileIDsWithoutASignedInUserIsAToolError(t *testing.T) {
 	}
 }
 
-// TestListTools_InstallOnlyDescribesPackagesOnlyNetwork proves a tool whose own
-// network_enabled:false override narrows it to install-only tells the model the network is only
-// for package installs, still offers "packages", and does not claim full network access.
-func TestListTools_InstallOnlyDescribesPackagesOnlyNetwork(t *testing.T) {
+// TestListTools_DescribesCodeNetworkOffStillOffersPackages proves a tool whose own
+// network_enabled:false setting takes its code's network away still tells the model installs
+// always get network regardless, still offers "packages", and does not claim the code itself has
+// network access.
+func TestListTools_DescribesCodeNetworkOffStillOffersPackages(t *testing.T) {
 	settings := map[string]chatToolSetting{
 		"run_python": {Enabled: true, NetworkEnabled: false},
 		"run_go":     {Enabled: true, NetworkEnabled: false},
 	}
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), true, true, nil, settings)
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), true, nil, settings)
 	tools, err := cs.ListTools(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
@@ -569,7 +575,7 @@ func TestListTools_InstallOnlyDescribesPackagesOnlyNetwork(t *testing.T) {
 		t.Fatalf("expected 2 tools, got %d", len(tools.Tools))
 	}
 	for _, tool := range tools.Tools {
-		if !strings.Contains(tool.Description, "Internet access has been switched off") || strings.Contains(tool.Description, "DOES have network access") {
+		if !strings.Contains(tool.Description, "switched Network access off") || strings.Contains(tool.Description, "code DOES have network access") {
 			t.Errorf("%s: unexpected network note in %q", tool.Name, tool.Description)
 		}
 		schema, err := json.Marshal(tool.InputSchema)
@@ -615,24 +621,64 @@ func TestToolDisabled(t *testing.T) {
 	}
 }
 
-func TestEffectiveInstallOnly(t *testing.T) {
+func TestCodeNetworkFor(t *testing.T) {
+	if !codeNetworkFor("run_python", nil) {
+		t.Error("expected a nil settings map to default every tool's code to network-on")
+	}
+	settings := map[string]chatToolSetting{"run_python": {NetworkEnabled: false}, "run_go": {NetworkEnabled: true}}
+	if codeNetworkFor("run_python", settings) {
+		t.Error("expected an explicit network_enabled:false to turn this tool's code network off")
+	}
+	if !codeNetworkFor("run_go", settings) {
+		t.Error("expected an explicit network_enabled:true to leave this tool's code network on")
+	}
+	if !codeNetworkFor("run_go_other", settings) {
+		t.Error("expected a tool with no entry at all to default to network-on")
+	}
+}
+
+func TestRequestsInstall(t *testing.T) {
+	if requestsInstall(nil, nil) {
+		t.Error("expected no packages and no system_packages to not request an install")
+	}
+	if !requestsInstall([]string{"six"}, nil) {
+		t.Error("expected a non-empty packages to request an install")
+	}
+	if !requestsInstall(nil, []string{"jq"}) {
+		t.Error("expected a non-empty system_packages to request an install")
+	}
+}
+
+// TestEffectiveNetwork covers the full truth table: codeNetwork (via toolSettings) crossed with
+// wantsInstall, see effectiveNetwork's own doc comment for the table this mirrors.
+func TestEffectiveNetwork(t *testing.T) {
 	cases := []struct {
-		name     string
-		toolName string
-		settings map[string]chatToolSetting
-		network  bool
-		want     bool
+		name            string
+		toolName        string
+		settings        map[string]chatToolSetting
+		wantsInstall    bool
+		wantNetwork     bool
+		wantInstallOnly bool
 	}{
-		{"no settings, network on", "run_python", nil, true, false},
-		{"network off is a no-op even with network_enabled:false", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, false, false},
-		{"tool's own network_enabled:false narrows it on", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, true},
-		{"a different tool's network_enabled:false doesn't affect this one", "run_go", map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, false},
-		{"explicit network_enabled:true leaves it unnarrowed", "run_python", map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, true, false},
+		{"no settings, no packages: default-on code network, nothing to install", "run_python", nil, false, true, false},
+		{"no settings, with packages: still full network, matches the default anyway", "run_python", nil, true, true, false},
+		{"explicit network off, no packages: no network needed, none given", "run_python",
+			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, false, false, false},
+		{"explicit network off, with packages: install-only, code stays isolated", "run_python",
+			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, true, true},
+		{"explicit network on, with packages: full network, matches the default anyway", "run_python",
+			map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, true, true, false},
+		{"explicit network on, no packages: full network, nothing to install", "run_python",
+			map[string]chatToolSetting{"run_python": {NetworkEnabled: true}}, false, true, false},
+		{"a different tool's network-off setting doesn't affect this one", "run_go",
+			map[string]chatToolSetting{"run_python": {NetworkEnabled: false}}, true, true, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := effectiveInstallOnly(c.toolName, c.settings, c.network); got != c.want {
-				t.Errorf("effectiveInstallOnly(%q, %+v, network=%v) = %v, want %v", c.toolName, c.settings, c.network, got, c.want)
+			network, installOnly := effectiveNetwork(c.toolName, c.settings, c.wantsInstall)
+			if network != c.wantNetwork || installOnly != c.wantInstallOnly {
+				t.Errorf("effectiveNetwork(%q, %+v, wantsInstall=%v) = (network=%v, installOnly=%v), want (network=%v, installOnly=%v)",
+					c.toolName, c.settings, c.wantsInstall, network, installOnly, c.wantNetwork, c.wantInstallOnly)
 			}
 		})
 	}
@@ -643,7 +689,7 @@ func TestEffectiveInstallOnly(t *testing.T) {
 // a clear tool error without ever reaching dockersandbox -- no SE_DOCKER_TESTS gate needed, since
 // a disabled tool must never get as far as spawning a container.
 func TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun(t *testing.T) {
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil,
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
 		map[string]chatToolSetting{"run_python": {Enabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
@@ -664,7 +710,7 @@ func TestRunPythonTool_DisabledByChatToolSettingsRefusesToRun(t *testing.T) {
 // run_python disabled, run_go on the very same server still runs normally.
 func TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, false, nil,
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, nil,
 		map[string]chatToolSetting{"run_python": {Enabled: false}})
 	code := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n"
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
@@ -679,12 +725,13 @@ func TestRunGoTool_OtherToolStaysEnabledWhenOnlyRunPythonIsDisabled(t *testing.T
 	}
 }
 
-// TestRunPythonTool_PerToolNetworkDisabledBlocksNetworkEvenWithDashNetwork proves the per-tool
-// network_enabled:false override actually narrows the sandbox's own network access for that call,
-// even though the admin's -network flag is on.
-func TestRunPythonTool_PerToolNetworkDisabledBlocksNetworkEvenWithDashNetwork(t *testing.T) {
+// TestRunPythonTool_PerToolNetworkDisabledBlocksCodeNetwork proves the per-tool
+// network_enabled:false setting actually blocks the sandbox's own code network access for that
+// call -- the chat's own setting is now the sole, authoritative decision, with no admin ceiling
+// involved at all.
+func TestRunPythonTool_PerToolNetworkDisabledBlocksCodeNetwork(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), true, false, nil,
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 30 * time.Second}), false, nil,
 		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
@@ -706,12 +753,13 @@ func TestRunPythonTool_PerToolNetworkDisabledBlocksNetworkEvenWithDashNetwork(t 
 	}
 }
 
-// TestRunPythonTool_PerToolNetworkDisabledIsANoOpWithoutDashNetwork proves a per-tool
-// network_enabled:false can never grant MORE than the admin's own -network ceiling: with -network
-// itself off, the override is simply a no-op, not an error.
-func TestRunPythonTool_PerToolNetworkDisabledIsANoOpWithoutDashNetwork(t *testing.T) {
+// TestRunPythonTool_NetworkDisabledDoesNotBreakCodeThatDoesntNeedNetwork proves a tool whose own
+// network_enabled:false setting takes its code's network away still runs completely normally when
+// the code never actually tries to use the network -- network=false is simply what the call gets,
+// not an error.
+func TestRunPythonTool_NetworkDisabledDoesNotBreakCodeThatDoesntNeedNetwork(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, false, nil,
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{}), false, nil,
 		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name:      "run_python",
@@ -730,7 +778,7 @@ func TestRunPythonTool_PerToolNetworkDisabledIsANoOpWithoutDashNetwork(t *testin
 // access is blocked.
 func TestRunPythonTool_InstallOnlyBlocksNetworkForTheCode(t *testing.T) {
 	requireDockerTests(t)
-	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), true, false, nil,
+	cs := connectedTestServer(t, dockersandbox.New(dockersandbox.Limits{Timeout: 60 * time.Second}), false, nil,
 		map[string]chatToolSetting{"run_python": {Enabled: true, NetworkEnabled: false}})
 	result, err := cs.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "run_python",
