@@ -311,10 +311,7 @@ func TestDeleteUser_NotFound(t *testing.T) {
 
 // TestUsersTable_CreatedFreshByNewInstallation is a lightweight smoke test
 // proving a brand new database (no pre-existing users table at all) gets
-// one from CreateSchemaSQL directly, with custom_prompt already present, no
-// migration needed. (custom_prompt itself DOES have a pre-existing-table
-// upgrade scenario, since the users table predates it -- see
-// TestMigrateUserColumns_UpgradesPreExistingTable below.)
+// one from CreateSchemaSQL directly, with custom_prompt already present.
 func TestUsersTable_CreatedFreshByNewInstallation(t *testing.T) {
 	dsn := uniqueSQLiteDSN(t)
 	repo := reopenSQLiteTestRepo(t, dsn)
@@ -333,67 +330,5 @@ func TestUsersTable_CreatedFreshByNewInstallation(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("expected 1 row in the users table, got %d", count)
-	}
-}
-
-// TestMigrateUserColumns_UpgradesPreExistingTable is a real-upgrade
-// regression test proving se.mo-sys.de's own live users rows (pre-dating
-// custom_prompt) won't break on the next deploy -- mirrors
-// TestMigrateSessionColumns_UpgradesPreExistingTable's exact pattern
-// (session_test.go): a users table created before custom_prompt existed,
-// seeded by hand via a raw connection, must gain the column -- a
-// pre-existing row defaulting to custom_prompt=” (correct: no user could
-// have set one before the column existed) without erroring, and the table
-// must still work normally (create/get/update) for a fresh write
-// afterward too.
-func TestMigrateUserColumns_UpgradesPreExistingTable(t *testing.T) {
-	dsn := uniqueSQLiteDSN(t)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("failed to open raw db: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	// The pre-migration shape: no custom_prompt column.
-	if _, err := db.Exec(`CREATE TABLE users (
-		id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE,
-		password_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-	)`); err != nil {
-		t.Fatalf("failed to create legacy-shape table: %v", err)
-	}
-	now := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := db.Exec(`INSERT INTO users (id, username, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-		"user1", "alice", "bcrypt-hash-placeholder", now, now); err != nil {
-		t.Fatalf("failed to seed a pre-existing row: %v", err)
-	}
-
-	ctx := context.Background()
-	repo := reopenSQLiteTestRepo(t, dsn) // migrate() runs here, including migrateUserColumns
-
-	var customPrompt string
-	if err := db.QueryRowContext(ctx, `SELECT custom_prompt FROM users WHERE id = ?`, "user1").Scan(&customPrompt); err != nil {
-		t.Fatalf("unexpected error reading the pre-existing row's new column after migration: %v", err)
-	}
-	if customPrompt != "" {
-		t.Errorf("expected a pre-existing user row to default to custom_prompt=\"\", got %q", customPrompt)
-	}
-
-	// The table must still work normally for a fresh write afterward too.
-	if err := repo.CreateUser(ctx, newUser("user2", "bob")); err != nil {
-		t.Fatalf("unexpected error creating after migration: %v", err)
-	}
-	got, err := repo.GetUser(ctx, "user1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	got.CustomPrompt = "Be terse."
-	if err := repo.UpdateUser(ctx, got); err != nil {
-		t.Fatalf("unexpected error updating after migration: %v", err)
-	}
-	got, err = repo.GetUser(ctx, "user1")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got.CustomPrompt != "Be terse." {
-		t.Errorf("expected a fresh update's CustomPrompt to round trip, got %q", got.CustomPrompt)
 	}
 }

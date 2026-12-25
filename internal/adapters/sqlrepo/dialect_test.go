@@ -149,10 +149,8 @@ func assertChatModelSettingsColumnsForDriver(t *testing.T, driver string) {
 }
 
 // TestAllDialects_CreateSchemaSQLNeverCreatesChatEndpoint proves the legacy
-// chat_endpoint table is no longer part of any dialect's fresh-install
-// schema -- only mergeChatEndpointIntoChatModels's one-time promotion
-// migration (repository.go) still knows its name, for an instance upgrading
-// from before this release's merge.
+// chat_endpoint table (merged into chat_models) is no longer part of any
+// dialect's fresh-install schema.
 func TestAllDialects_CreateSchemaSQLNeverCreatesChatEndpoint(t *testing.T) {
 	for _, driver := range []string{"sqlite", "mysql", "postgres"} {
 		for _, stmt := range sqlrepo.NewDialect(driver).CreateSchemaSQL() {

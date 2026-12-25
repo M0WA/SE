@@ -3090,8 +3090,9 @@ paths:
       tags: [admin]
       summary: Permanently delete every settings row
       description: >-
-        Deletes every row of app_settings, chat_endpoint,
-        embedding_http_endpoints, and scheduled_crawls -- the admin
+        Deletes every row of app_settings, chat_vision_settings,
+        chat_audio_settings, gpu_mode_settings, embedding_http_endpoints,
+        and scheduled_crawls -- the admin
         database page's "Clear settings" button. Crawled content is left
         untouched. Takes effect immediately on the admin-server instance
         handling this request; search-server and crawl-server only pick up

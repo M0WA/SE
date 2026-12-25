@@ -236,8 +236,8 @@ func dropCrawledAtIndex(b *testing.B, dsn string) {
 // beneficiaries -- DocumentsOverview's four age-bucket range-COUNT queries,
 // and a recency-sorted top-candidate fetch via
 // DocumentsByIDsSortedByCrawledAt -- with the index present (the default
-// every database gets via ensureCrawledAtIndex) against the same corpus
-// with the index dropped (the pre-fix state).
+// every database gets from CreateSchemaSQL) against the same corpus with
+// the index dropped (the pre-fix state).
 func BenchmarkRecencyQueries(b *testing.B) {
 	ctx := context.Background()
 	dsn := benchDSN("benchrecency")

@@ -29,12 +29,9 @@ import (
 // recommendation is recorded in this repo, so every backend keeps its own
 // defaults.
 //
-// seedHereticID is flagged IsDefault=true: a brand-new instance has no
-// chat_endpoint row to promote (see Repository.mergeChatEndpointIntoChatModels),
-// so SeedDefaultChatModels is the only other place a fresh deployment's
-// chat_models table ever gets its required IsDefault row from. Picking the
-// first one (rather than inventing a third, unlisted "Default" entry the
-// way the former singleton ChatEndpoint was) keeps every row fully
+// seedHereticID is flagged IsDefault=true: SeedDefaultChatModels is the only
+// place a fresh deployment's chat_models table ever gets its required
+// IsDefault row from. Picking the first one keeps every row fully
 // equivalent from the start -- an admin can freely re-point IsDefault at
 // huihui or a later row instead, the same as on any other instance.
 //
@@ -43,18 +40,14 @@ import (
 // chat template takes enable_thinking -- thinking defaults on for every user
 // on both (domain.ChatModel.Settings ignores ThinkingDefault entirely and
 // always mirrors ThinkingSupported; the literal below is vestigial, kept
-// only because the column still exists). migrateChatModelColumns backfills
-// the Huihui row's ThinkingSupported once on an already-seeded database; the
-// Heretic row needs no backfill, since it is only ever created by
-// SeedDefaultChatModels on an empty table, i.e. after the thinking columns
-// exist.
+// only because the column still exists). Both rows get it straight from
+// this seed, since SeedDefaultChatModels only ever runs on an empty table.
 //
 // seedHereticID is "heretic_qwen3_6_27b", not "qwen3_6_27b_heretic_vllm":
 // domain.SlugIDPattern allows at most 20 characters and the longer form has 24.
 const (
-	seedHereticID           = "heretic_qwen3_6_27b"
-	seedHuihuiID            = "huihui_qwen3_6_27b_u"
-	seedThinkingDefaultOnID = seedHuihuiID
+	seedHereticID = "heretic_qwen3_6_27b"
+	seedHuihuiID  = "huihui_qwen3_6_27b_u"
 )
 
 var defaultChatModels = []domain.ChatModel{

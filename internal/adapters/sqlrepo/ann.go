@@ -274,8 +274,8 @@ func (r *Repository) ANNAvailable(provider string) bool {
 }
 
 // enablePgVectorExtension runs CREATE EXTENSION IF NOT EXISTS vector,
-// tolerating the same concurrent-startup race as ensureHostIndex/
-// ensureCrawledAtIndex: racing processes can hit a unique-violation on the
+// tolerating the same concurrent-startup race as migrate()'s own
+// CreateSchemaSQL loop: racing processes can hit a unique-violation on the
 // loser even though it ends up enabled.
 func (r *Repository) enablePgVectorExtension(ctx context.Context) error {
 	_, err := r.db.ExecContext(ctx, `CREATE EXTENSION IF NOT EXISTS vector`)
