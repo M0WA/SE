@@ -140,7 +140,6 @@ func TestAdminChatModels_SettingsValidation(t *testing.T) {
 		{"top_k negative", map[string]interface{}{"top_k": -1}, "top_k must not be negative"},
 		{"max_output zero", map[string]interface{}{"max_output_tokens": 0}, "max_output_tokens must be greater than 0"},
 		{"addition too long", map[string]interface{}{"system_prompt_addition": long}, "system_prompt_addition too long"},
-		{"web search count", map[string]interface{}{"web_search_result_count": -1}, "web_search_result_count must not be negative"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"searchengine/internal/ports"
 )
 
-const chatModelColumns = "id, name, model, enabled, sort_order, is_default, base_url, api_key, web_search_enabled, web_search_base_url, web_search_result_count, system_prompt, default_agent_id, max_context_tokens, completion_timeout_seconds, system_prompt_addition, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default"
+const chatModelColumns = "id, name, model, enabled, sort_order, is_default, base_url, api_key, system_prompt, default_agent_id, max_context_tokens, completion_timeout_seconds, system_prompt_addition, temperature, top_p, top_k, max_output_tokens, thinking_supported, thinking_default"
 
 // nullFloat/nullInt turn an unset (nil) sampling value into SQL NULL, never 0:
 // an explicit 0 (temperature 0, top_k 0) is a real value distinct from unset.
@@ -83,7 +83,7 @@ func scanChatModel(row scanner) (domain.ChatModel, error) {
 	var temperature, topP sql.NullFloat64
 	var topK, maxOutput sql.NullInt64
 	if err := row.Scan(&m.ID, &m.Name, &m.Model, &m.Enabled, &m.Position,
-		&m.IsDefault, &m.BaseURL, &m.APIKey, &m.WebSearchEnabled, &m.WebSearchBaseURL, &m.WebSearchResultCount,
+		&m.IsDefault, &m.BaseURL, &m.APIKey,
 		&m.SystemPrompt, &m.DefaultAgentID,
 		&m.MaxContextTokens, &m.CompletionTimeoutSeconds, &m.SystemPromptAddition,
 		&temperature, &topP, &topK, &maxOutput, &m.ThinkingSupported, &m.ThinkingDefault); err != nil {
@@ -95,9 +95,9 @@ func scanChatModel(row scanner) (domain.ChatModel, error) {
 
 // CreateChatModel inserts a new chat model row.
 func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) error {
-	insertSQL := `INSERT INTO chat_models (` + chatModelColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	insertSQL := `INSERT INTO chat_models (` + chatModelColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, insertSQL, m.ID, m.Name, m.Model, m.Enabled, m.Position,
-		m.IsDefault, m.BaseURL, m.APIKey, m.WebSearchEnabled, m.WebSearchBaseURL, m.WebSearchResultCount,
+		m.IsDefault, m.BaseURL, m.APIKey,
 		m.SystemPrompt, m.DefaultAgentID,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),
@@ -111,9 +111,9 @@ func (r *Repository) CreateChatModel(ctx context.Context, m domain.ChatModel) er
 // UpdateChatModel replaces m's editable fields, returning
 // ports.ErrChatModelNotFound if no row with m.ID exists.
 func (r *Repository) UpdateChatModel(ctx context.Context, m domain.ChatModel) error {
-	updateSQL := `UPDATE chat_models SET name = ?, model = ?, enabled = ?, sort_order = ?, is_default = ?, base_url = ?, api_key = ?, web_search_enabled = ?, web_search_base_url = ?, web_search_result_count = ?, system_prompt = ?, default_agent_id = ?, max_context_tokens = ?, completion_timeout_seconds = ?, system_prompt_addition = ?, temperature = ?, top_p = ?, top_k = ?, max_output_tokens = ?, thinking_supported = ?, thinking_default = ? WHERE id = ?`
+	updateSQL := `UPDATE chat_models SET name = ?, model = ?, enabled = ?, sort_order = ?, is_default = ?, base_url = ?, api_key = ?, system_prompt = ?, default_agent_id = ?, max_context_tokens = ?, completion_timeout_seconds = ?, system_prompt_addition = ?, temperature = ?, top_p = ?, top_k = ?, max_output_tokens = ?, thinking_supported = ?, thinking_default = ? WHERE id = ?`
 	res, err := r.db.ExecContext(ctx, updateSQL, m.Name, m.Model, m.Enabled, m.Position,
-		m.IsDefault, m.BaseURL, m.APIKey, m.WebSearchEnabled, m.WebSearchBaseURL, m.WebSearchResultCount,
+		m.IsDefault, m.BaseURL, m.APIKey,
 		m.SystemPrompt, m.DefaultAgentID,
 		m.MaxContextTokens, m.CompletionTimeoutSeconds, m.SystemPromptAddition,
 		nullFloat(m.Sampling.Temperature), nullFloat(m.Sampling.TopP),

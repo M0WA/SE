@@ -51,10 +51,9 @@ const (
 
 type chatRequest struct {
 	Messages []domain.ChatMessage `json:"messages"`
-	// WebSearch, when present, overrides the admin default for this
-	// question: it gates WebGated MCP servers, not a direct search.
-	// Omitted (nil) falls back to the serving domain.ChatModel's own
-	// WebSearchEnabled.
+	// WebSearch, when present, overrides this turn's Web toggle default
+	// for this question only. Omitted (nil) defaults to on -- see
+	// application.effectiveWebSearch.
 	WebSearch *bool `json:"web_search,omitempty"`
 	// AgentID, when non-empty, overrides the serving domain.ChatModel's own
 	// DefaultAgentID for this question; empty means use the model's own default.

@@ -298,9 +298,6 @@
       base_url: m.base_url || '',
       api_key: m.api_key || '',
       clear_api_key: !!m.clear_api_key,
-      web_search_enabled: !!m.web_search_enabled,
-      web_search_base_url: m.web_search_base_url || '',
-      web_search_result_count: m.web_search_result_count || 0,
       system_prompt: m.system_prompt || '',
       default_agent_id: m.default_agent_id || '',
       max_context_tokens: m.max_context_tokens || 0,
@@ -400,9 +397,6 @@
   const HINT_BASE_URL = 'OpenAI-compatible chat-completions API base URL, e.g. http://localhost:8000/v1 -- POSTed to <base_url>/chat/completions.';
   const HINT_API_KEY = 'Sent as an Authorization: Bearer header. Optional for a local server. Leave blank when editing to keep the currently stored key.';
   const HINT_CLEAR_API_KEY = 'Removes the stored key on save instead of keeping it.';
-  const HINT_WEB_SEARCH_ENABLED = 'When on (as this row\'s default, or the chat page\'s own per-question Web toggle while this row is active), every MCP server gated to web search becomes available to the model -- it decides whether to invoke a "web_search"/"web_fetch" tool, not this setting.';
-  const HINT_WEB_SEARCH_BASE_URL = 'A self-hosted SearXNG instance\'s base URL, e.g. http://127.0.0.1:8888 -- passed to every active "stdio" MCP server as the WEB_SEARCH_BASE_URL environment variable while this row is active, so a "web_search" tool knows which instance to query.';
-  const HINT_WEB_SEARCH_RESULT_COUNT = 'Caps how many results the "web_search" tool returns per call while this row is active, passed to every active "stdio" MCP server as the WEB_SEARCH_RESULT_COUNT environment variable. 0 means no cap. Keep this generous (50 or more): too small a cap can leave the model with only a couple of same-domain results, and if that domain blocks fetching, it has nothing else to fall back to.';
   const HINT_SYSTEM_PROMPT = 'Injected as a system message before every turn this row serves, on every question -- never shown in the chat itself, and never dropped even when older messages are trimmed to fit the context budget.';
   const HINT_DEFAULT_AGENT = 'Selects an admin-defined agent (Settings -> Chat -> Agents) whose own specialization system prompt is injected on every turn this row serves, in addition to the System prompt above -- overridable per question from the chat page itself. "(none)" means no agent specialization at all.';
 
@@ -467,9 +461,6 @@
     add('baseURL', detailInput(prefix + '-base-url', 'text', v.base_url || '', { placeholder: 'http://localhost:8000/v1' }), 'Base URL', HINT_BASE_URL);
     add('apiKey', detailInput(prefix + '-api-key', 'password', '', { autocomplete: 'new-password', placeholder: v.has_api_key ? 'Leave blank to keep the current key' : '' }), 'API key', HINT_API_KEY);
     checkRow('clearAPIKey', prefix + '-clear-api-key', false, 'Remove the stored API key', HINT_CLEAR_API_KEY).disabled = !v.has_api_key;
-    checkRow('webSearchEnabled', prefix + '-web-search-enabled', v.web_search_enabled, 'Search the web', HINT_WEB_SEARCH_ENABLED);
-    add('webSearchBaseURL', detailInput(prefix + '-web-search-base-url', 'text', v.web_search_base_url || '', { placeholder: 'http://127.0.0.1:8888' }), 'SearXNG base URL', HINT_WEB_SEARCH_BASE_URL);
-    add('webSearchResultCount', detailInput(prefix + '-web-search-result-count', 'number', v.web_search_result_count || 0, { step: '1', min: '0' }), 'Web search result count', HINT_WEB_SEARCH_RESULT_COUNT);
     add('systemPrompt', detailInput(prefix + '-system-prompt', 'textarea', v.system_prompt || '', { rows: '8' }), 'System prompt', HINT_SYSTEM_PROMPT, true);
     add('defaultAgent', agentSelectInput(prefix + '-default-agent', v.default_agent_id), 'Default agent', HINT_DEFAULT_AGENT);
     add('maxContext', detailInput(prefix + '-max-context', 'number', v.max_context_tokens || 0, { step: '1', min: '0' }), 'Max context tokens', HINT_CONTEXT);
@@ -510,9 +501,6 @@
       base_url: inputs.baseURL.value,
       api_key: inputs.apiKey.value,
       clear_api_key: inputs.clearAPIKey.checked,
-      web_search_enabled: inputs.webSearchEnabled.checked,
-      web_search_base_url: inputs.webSearchBaseURL.value,
-      web_search_result_count: Number.parseInt(inputs.webSearchResultCount.value, 10) || 0,
       system_prompt: inputs.systemPrompt.value,
       default_agent_id: inputs.defaultAgent.value,
       max_context_tokens: Number.parseInt(inputs.maxContext.value, 10) || 0,

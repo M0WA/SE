@@ -124,8 +124,10 @@ func TestMergeChatEndpointIntoChatModels_PromotesLegacyRow(t *testing.T) {
 // TestMergeChatEndpointIntoChatModels_PromotesEveryField is a focused
 // round-trip test (separate from the correctness test above, which keeps
 // its own fixture minimal/legacy-shaped) proving every optional field a
-// modern chat_endpoint row can carry -- web search, system prompt, default
-// agent, completion timeout, sampling, thinking -- survives promotion.
+// modern chat_endpoint row can carry -- system prompt, default agent,
+// completion timeout, sampling, thinking -- survives promotion (the
+// legacy row's own web_search_* columns are read but deliberately not
+// among them -- see the assertion below).
 func TestMergeChatEndpointIntoChatModels_PromotesEveryField(t *testing.T) {
 	dsn := uniqueSQLiteDSN(t)
 	db, err := sql.Open("sqlite", dsn)
@@ -168,9 +170,9 @@ func TestMergeChatEndpointIntoChatModels_PromotesEveryField(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetDefaultChatModel: %v", err)
 	}
-	if !def.WebSearchEnabled || def.WebSearchBaseURL != "http://127.0.0.1:8888" || def.WebSearchResultCount != 50 {
-		t.Errorf("web search fields not promoted: %+v", def)
-	}
+	// The legacy row's own web_search_* values are deliberately NOT
+	// promoted -- see mergeChatEndpointIntoChatModels' own doc comment:
+	// that config lives on the "web" MCP server now, not on a chat model.
 	if def.SystemPrompt != "You are helpful." || def.DefaultAgentID != "researcher" {
 		t.Errorf("system prompt/agent not promoted: %+v", def)
 	}

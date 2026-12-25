@@ -14,22 +14,18 @@ func iptr(v int) *int         { return &v }
 
 // settingsModels is a row with every model-dependent property set, next to a
 // row with none, so each test can tell whose values were applied.
-// WebSearchEnabled is set on every row here (now a per-row property, unlike
-// the old shared ChatEndpoint's single toggle) purely so these tests --
-// about budget/sampling/timeout, not the Web toggle -- see the same
-// no-noWebSystemPrompt leading-message shape regardless of which row is
-// active; TestChatService_ModelSettings_NonDefaultRowOwnConnectionFields
-// below is the one that actually exercises a row's own, independent
-// WebSearchEnabled/BaseURL/APIKey/SystemPrompt/DefaultAgentID.
+// TestChatService_ModelSettings_NonDefaultRowOwnConnectionFields below is
+// the one that actually exercises a row's own, independent
+// BaseURL/APIKey/SystemPrompt/DefaultAgentID.
 func settingsModels() []domain.ChatModel {
 	return []domain.ChatModel{
 		{
-			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true, WebSearchEnabled: true,
+			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true,
 			MaxContextTokens: 40, CompletionTimeoutSeconds: 77, SystemPromptAddition: "Extra rules.",
 			Sampling: domain.ChatSampling{Temperature: fptr(0), TopP: fptr(0.9), TopK: iptr(0), MaxOutputTokens: iptr(512)},
 		},
-		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true, WebSearchEnabled: true},
-		{ID: "off", Name: "Off", Model: "off-upstream", Enabled: false, WebSearchEnabled: true, MaxContextTokens: 5},
+		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true},
+		{ID: "off", Name: "Off", Model: "off-upstream", Enabled: false, MaxContextTokens: 5},
 	}
 }
 
@@ -52,7 +48,7 @@ func longHistory() []domain.ChatMessage {
 func TestChatService_ModelSettings_ActiveRowBudgetTrimsAndIsEchoed(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
 	// The endpoint (Default entry) has a huge budget that must not apply.
-	svc := newSettingsService(domain.ChatModel{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", MaxContextTokens: 100000}, "tuned", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +83,7 @@ func TestChatService_ModelSettings_DefaultActiveUsesEndpointValues(t *testing.T)
 
 func TestChatService_ModelSettings_RowWithZeroBudgetDoesNotTrimDespiteEndpointBudget(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
-	svc := newSettingsService(domain.ChatModel{WebSearchEnabled: true, Model: "default-model", MaxContextTokens: 1}, "bare", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", MaxContextTokens: 1}, "bare", completer)
 	res, err := svc.Chat(context.Background(), longHistory(), ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -146,18 +142,18 @@ func TestChatService_ModelSettings_CompleterReceivesRowTimeoutAndSampling(t *tes
 }
 
 // TestChatService_NonDefaultModelOwnConnectionFields proves Chat uses a
-// non-IsDefault model's OWN BaseURL/APIKey/SystemPrompt/DefaultAgentID/
-// WebSearchEnabled when that model is active -- real, new behavior this
-// refactor adds (every row is now fully self-contained), not just a
-// mechanical rename: formerly every row, including a non-default one,
-// shared the single ChatEndpoint's connection/system-prompt/agent config.
+// non-IsDefault model's OWN BaseURL/APIKey/SystemPrompt/DefaultAgentID
+// when that model is active -- real, new behavior this refactor adds
+// (every row is now fully self-contained), not just a mechanical rename:
+// formerly every row, including a non-default one, shared the single
+// ChatEndpoint's connection/system-prompt/agent config.
 func TestChatService_NonDefaultModelOwnConnectionFields(t *testing.T) {
 	completer := &fakeChatCompleter{answer: "ok"}
 	agents := &fakeAgentStore{agents: []domain.Agent{{ID: "row-agent", Enabled: true, SystemPrompt: "row agent prompt"}}}
 	models := &fakeChatEndpointStore{
-		endpoint: domain.ChatModel{Enabled: true, Model: "default-model", BaseURL: "http://default", APIKey: "default-key", SystemPrompt: "default prompt", WebSearchEnabled: false},
+		endpoint: domain.ChatModel{Enabled: true, Model: "default-model", BaseURL: "http://default", APIKey: "default-key", SystemPrompt: "default prompt"},
 		extra: &fakeChatModelStore{models: []domain.ChatModel{
-			{ID: "row", Model: "row-upstream", Enabled: true, BaseURL: "http://row", APIKey: "row-key", SystemPrompt: "row prompt", DefaultAgentID: "row-agent", WebSearchEnabled: true},
+			{ID: "row", Model: "row-upstream", Enabled: true, BaseURL: "http://row", APIKey: "row-key", SystemPrompt: "row prompt", DefaultAgentID: "row-agent"},
 		}},
 	}
 	svc := NewChatService(completer, nil, nil, agents, nil, models, VisionConfig{})
@@ -171,11 +167,6 @@ func TestChatService_NonDefaultModelOwnConnectionFields(t *testing.T) {
 	}
 	if len(completer.calledWith) < 2 || completer.calledWith[0].Content != "row prompt" || completer.calledWith[1].Content != "row agent prompt" {
 		t.Errorf("expected the row's own SystemPrompt and its own DefaultAgentID's agent prompt, got %+v", completer.calledWith)
-	}
-	for _, m := range completer.calledWith {
-		if m.Content == noWebSystemPrompt {
-			t.Error("expected the row's own WebSearchEnabled=true to apply, not the Default entry's false")
-		}
 	}
 }
 
@@ -195,7 +186,7 @@ func TestChatService_ModelSettings_SystemPromptAdditionOrderAndAccounting(t *tes
 	completer := &fakeChatCompleter{answer: "ok"}
 	servers, provider := modelToolFixtures()
 	servers.servers[0].Prompt = "server prompt"
-	svc := newSettingsService(domain.ChatModel{WebSearchEnabled: true, Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
+	svc := newSettingsService(domain.ChatModel{Model: "default-model", SystemPrompt: "global prompt"}, "tuned", completer)
 	svc.mcpServers, svc.mcpTools = servers, provider
 	// A tiny trim budget on top: the leading run must survive it.
 	history := longHistory()
@@ -224,9 +215,9 @@ func TestChatService_ModelSettings_SystemPromptAdditionAbsentWhenEmptyOrBlank(t 
 		t.Run(name, func(t *testing.T) {
 			completer := &fakeChatCompleter{answer: "ok"}
 			models := &fakeChatEndpointStore{
-				endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, Model: "d", SystemPrompt: "g"},
+				endpoint: domain.ChatModel{Enabled: true, Model: "d", SystemPrompt: "g"},
 				extra: &fakeChatModelStore{models: []domain.ChatModel{
-					{ID: "m", Model: "u", Enabled: true, WebSearchEnabled: true, SystemPrompt: "g", SystemPromptAddition: addition},
+					{ID: "m", Model: "u", Enabled: true, SystemPrompt: "g", SystemPromptAddition: addition},
 				}},
 			}
 			svc := NewChatService(completer, nil, nil, nil, nil, models, VisionConfig{})

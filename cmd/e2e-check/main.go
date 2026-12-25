@@ -4058,21 +4058,21 @@ type adminChatModel struct {
 	// IsDefault flags the one row used when no explicit model id is chosen
 	// (see domain.ChatModel.IsDefault) -- there is no more separate
 	// singleton "chat endpoint": every row, including this one, owns its
-	// own connection/web-search/system-prompt/agent settings below.
+	// own connection/system-prompt/agent settings below.
 	IsDefault bool `json:"is_default"`
-	// BaseURL/WebSearch*/SystemPrompt/DefaultAgentID are this row's own
-	// connection and chat-turn defaults, promoted from the former singleton
-	// ChatEndpoint onto every row (see domain.ChatModel's own doc comment).
-	// e2e-check never exercises these directly (its scratch rows are never
+	// BaseURL/SystemPrompt/DefaultAgentID are this row's own connection and
+	// chat-turn defaults, promoted from the former singleton ChatEndpoint
+	// onto every row (see domain.ChatModel's own doc comment). e2e-check
+	// never exercises these directly (its scratch rows are never
 	// activated), so they're carried here only to keep requestBody() a
 	// faithful full-replace body -- a PATCH that omitted them would reset
-	// them on whatever row it targets.
-	BaseURL              string `json:"base_url"`
-	WebSearchEnabled     bool   `json:"web_search_enabled"`
-	WebSearchBaseURL     string `json:"web_search_base_url"`
-	WebSearchResultCount int    `json:"web_search_result_count"`
-	SystemPrompt         string `json:"system_prompt"`
-	DefaultAgentID       string `json:"default_agent_id"`
+	// them on whatever row it targets. The web-search fields the former
+	// ChatEndpoint also carried moved to the "web" MCP server's own row
+	// instead (see domain.MCPServer.BaseURL's doc comment) -- not a
+	// per-model setting any more, so not carried here.
+	BaseURL        string `json:"base_url"`
+	SystemPrompt   string `json:"system_prompt"`
+	DefaultAgentID string `json:"default_agent_id"`
 	// Per-model settings. Sampling values are pointers: null (unset, the
 	// backend's own default) is a different thing from an explicit 0.
 	MaxContextTokens         int      `json:"max_context_tokens"`
@@ -4100,9 +4100,6 @@ func (m adminChatModel) requestBody() map[string]any {
 	return map[string]any{
 		"name": m.Name, "model": m.Model, "enabled": m.Enabled, "position": m.Position,
 		"base_url":                   m.BaseURL,
-		"web_search_enabled":         m.WebSearchEnabled,
-		"web_search_base_url":        m.WebSearchBaseURL,
-		"web_search_result_count":    m.WebSearchResultCount,
 		"system_prompt":              m.SystemPrompt,
 		"default_agent_id":           m.DefaultAgentID,
 		"max_context_tokens":         m.MaxContextTokens,

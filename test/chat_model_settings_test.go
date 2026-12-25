@@ -105,7 +105,7 @@ func setupChatModelSettingsEnv(t *testing.T) chatModelSettingsEnv {
 
 	backend := newStubChatBackend(t)
 	if err := repo.CreateChatModel(ctx, domain.ChatModel{
-		ID: "default", Name: "Default", WebSearchEnabled: true,
+		ID: "default", Name: "Default",
 		BaseURL: backend.srv.URL, Model: "default-upstream", Enabled: true, IsDefault: true,
 		SystemPrompt: "global prompt", MaxContextTokens: 100000, CompletionTimeoutSeconds: 30,
 		Sampling: domain.ChatSampling{Temperature: ptrF(0.3)},
@@ -114,12 +114,12 @@ func setupChatModelSettingsEnv(t *testing.T) chatModelSettingsEnv {
 	}
 	for _, m := range []domain.ChatModel{
 		{
-			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true, BaseURL: backend.srv.URL, WebSearchEnabled: true,
+			ID: "tuned", Name: "Tuned", Model: "tuned-upstream", Enabled: true, BaseURL: backend.srv.URL,
 			SystemPrompt:     "global prompt",
 			MaxContextTokens: 60, CompletionTimeoutSeconds: 20, SystemPromptAddition: "model specific rules",
 			Sampling: domain.ChatSampling{Temperature: ptrF(0), TopP: ptrF(0.9), TopK: ptrI(0), MaxOutputTokens: ptrI(256)},
 		},
-		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true, BaseURL: backend.srv.URL, WebSearchEnabled: true, SystemPrompt: "global prompt"},
+		{ID: "bare", Name: "Bare", Model: "bare-upstream", Enabled: true, BaseURL: backend.srv.URL, SystemPrompt: "global prompt"},
 	} {
 		if err := repo.CreateChatModel(ctx, m); err != nil {
 			t.Fatal(err)

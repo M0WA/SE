@@ -1029,8 +1029,9 @@ type ChatModelStore interface {
 // the whole turn. A tool name collision across servers is resolved by
 // skipping the later one, never misrouting a call.
 //
-// env carries ADMIN-CONFIGURED configuration (e.g. WebSearchBaseURL) as
-// process environment variables for every spawned stdio server -- never
+// env carries ADMIN-CONFIGURED configuration (e.g. mcp-web's own
+// WEB_SEARCH_BASE_URL, sourced from its own MCPServer row) as process
+// environment variables for every spawned stdio server -- never
 // anything derived from the model's output, so this doesn't reopen the
 // injection surface CallTool's arguments guard against.
 type MCPToolProvider interface {

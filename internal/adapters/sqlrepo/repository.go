@@ -636,10 +636,16 @@ func (r *Repository) tableExists(ctx context.Context, table string) (bool, error
 
 // mergeChatEndpointIntoChatModels is this release's merge of the former
 // singleton domain.ChatEndpoint into domain.ChatModel: every chat_models row
-// now owns its own base_url/api_key/web_search_*/system_prompt/
-// default_agent_id instead of sharing one instance-wide chat_endpoint row,
-// and exactly one row is flagged is_default (the old ""-means-ChatEndpoint
-// sentinel's replacement -- see domain.ResolveActiveChatModel). This first
+// now owns its own base_url/api_key/system_prompt/default_agent_id instead
+// of sharing one instance-wide chat_endpoint row, and exactly one row is
+// flagged is_default (the old ""-means-ChatEndpoint sentinel's replacement
+// -- see domain.ResolveActiveChatModel). The legacy row's own web_search_*
+// values are read (migrateChatEndpointColumns still ensures those columns
+// exist on the OLD table) but deliberately NOT carried onto the promoted
+// row -- they never belonged to "which model is active" at all; see
+// domain.MCPServer.BaseURL's own doc comment for where that config lives
+// now (the mcp-web server's own row, a design fix landing in the same
+// release as this migration). This first
 // ADDs chat_models' new columns (idempotent, like every other
 // migrate*Columns function -- a no-op on a fresh install, whose
 // CreateSchemaSQL already has them), then promotes any pre-existing
@@ -657,9 +663,6 @@ func (r *Repository) mergeChatEndpointIntoChatModels(ctx context.Context) error 
 		{"is_default", "is_default BOOLEAN NOT NULL DEFAULT false"},
 		{"base_url", "base_url TEXT NOT NULL DEFAULT ''"},
 		{"api_key", "api_key TEXT NOT NULL DEFAULT ''"},
-		{"web_search_enabled", "web_search_enabled BOOLEAN NOT NULL DEFAULT false"},
-		{"web_search_base_url", "web_search_base_url TEXT NOT NULL DEFAULT ''"},
-		{"web_search_result_count", "web_search_result_count INTEGER NOT NULL DEFAULT 0"},
 		{"system_prompt", "system_prompt TEXT NOT NULL DEFAULT ''"},
 		{"default_agent_id", "default_agent_id TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -758,14 +761,14 @@ const promotedChatModelPositionGap = 10
 // every future reader remembering that "" has a special meaning.
 func (r *Repository) promoteChatEndpointRow(ctx context.Context) error {
 	query := `SELECT ` + chatEndpointColumns + ` FROM chat_endpoint WHERE id = ?`
-	var baseURL, apiKey, model, webSearchBaseURL, systemPrompt, defaultAgentID, updatedAtUnused string
-	var enabled, ragEnabledUnused, webSearchEnabled, thinkingSupported, thinkingDefault bool
-	var ragResultCountUnused, maxContextTokens, webSearchResultCount, completionTimeoutSeconds int
+	var baseURL, apiKey, model, webSearchBaseURLUnused, systemPrompt, defaultAgentID, updatedAtUnused string
+	var enabled, ragEnabledUnused, webSearchEnabledUnused, thinkingSupported, thinkingDefault bool
+	var ragResultCountUnused, maxContextTokens, webSearchResultCountUnused, completionTimeoutSeconds int
 	var temperature, topP sql.NullFloat64
 	var topK, maxOutput sql.NullInt64
 	err := r.db.QueryRowContext(ctx, query, chatEndpointRowID).Scan(
 		&baseURL, &apiKey, &model, &enabled, &ragEnabledUnused, &ragResultCountUnused,
-		&maxContextTokens, &webSearchEnabled, &webSearchBaseURL, &webSearchResultCount,
+		&maxContextTokens, &webSearchEnabledUnused, &webSearchBaseURLUnused, &webSearchResultCountUnused,
 		&systemPrompt, &defaultAgentID, &completionTimeoutSeconds,
 		&temperature, &topP, &topK, &maxOutput, &thinkingSupported, &thinkingDefault, &updatedAtUnused)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -806,14 +809,11 @@ func (r *Repository) promoteChatEndpointRow(ctx context.Context) error {
 		Enabled:  enabled,
 		Position: position - promotedChatModelPositionGap,
 
-		IsDefault:            true,
-		BaseURL:              baseURL,
-		APIKey:               apiKey,
-		WebSearchEnabled:     webSearchEnabled,
-		WebSearchBaseURL:     webSearchBaseURL,
-		WebSearchResultCount: webSearchResultCount,
-		SystemPrompt:         systemPrompt,
-		DefaultAgentID:       defaultAgentID,
+		IsDefault:      true,
+		BaseURL:        baseURL,
+		APIKey:         apiKey,
+		SystemPrompt:   systemPrompt,
+		DefaultAgentID: defaultAgentID,
 
 		MaxContextTokens:         maxContextTokens,
 		CompletionTimeoutSeconds: completionTimeoutSeconds,

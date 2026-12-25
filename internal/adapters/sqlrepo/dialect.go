@@ -282,8 +282,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		)`,
 		// chat_models is the admin-curated allow-list of upstream model ids an
 		// administrator may activate (see domain.ChatModel) -- every row is
-		// fully independent (its own connection, web search defaults,
-		// system prompt, default agent); is_default flags the one row used
+		// fully independent (its own connection, system prompt, default
+		// agent); is_default flags the one row used
 		// when no explicit model id is chosen (domain.ChatModel.IsDefault),
 		// replacing the former separate single-row chat_endpoint table this
 		// release merges in (see Repository.mergeChatEndpointIntoChatModels).
@@ -292,9 +292,6 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0,
 			is_default BOOLEAN NOT NULL DEFAULT false,
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL DEFAULT '',
-			web_search_result_count INTEGER NOT NULL DEFAULT 0,
 			system_prompt TEXT NOT NULL DEFAULT '',
 			default_agent_id TEXT NOT NULL DEFAULT '',
 			max_context_tokens INTEGER NOT NULL DEFAULT 0,
@@ -643,9 +640,6 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0,
 			is_default BOOLEAN NOT NULL DEFAULT false,
 			base_url TEXT NOT NULL, api_key TEXT NOT NULL,
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL,
-			web_search_result_count INT NOT NULL DEFAULT 0,
 			system_prompt TEXT NOT NULL,
 			default_agent_id TEXT NOT NULL,
 			max_context_tokens INT NOT NULL DEFAULT 0,
@@ -946,9 +940,6 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INT NOT NULL DEFAULT 0,
 			is_default BOOLEAN NOT NULL DEFAULT false,
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
-			web_search_enabled BOOLEAN NOT NULL DEFAULT false,
-			web_search_base_url TEXT NOT NULL DEFAULT '',
-			web_search_result_count INT NOT NULL DEFAULT 0,
 			system_prompt TEXT NOT NULL DEFAULT '',
 			default_agent_id TEXT NOT NULL DEFAULT '',
 			max_context_tokens INT NOT NULL DEFAULT 0,

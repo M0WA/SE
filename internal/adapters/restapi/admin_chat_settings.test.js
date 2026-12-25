@@ -47,7 +47,6 @@ const sampleModels = () => [
   {
     id: 'def', name: 'Llama', model: 'llama-3', enabled: true, position: 0, is_default: true,
     base_url: 'http://localhost:8000/v1', has_api_key: true,
-    web_search_enabled: true, web_search_base_url: 'http://127.0.0.1:8888', web_search_result_count: 5,
     system_prompt: 'You are a helpful assistant.', default_agent_id: '',
     max_context_tokens: 6000, completion_timeout_seconds: 120, system_prompt_addition: '',
     temperature: null, top_p: null, top_k: null, max_output_tokens: null,
@@ -56,7 +55,6 @@ const sampleModels = () => [
   {
     id: 'fast', name: 'Fast <b>', model: 'org/fast-7b', enabled: true, position: 1, is_default: false,
     base_url: '', has_api_key: false,
-    web_search_enabled: false, web_search_base_url: '', web_search_result_count: 0,
     system_prompt: '', default_agent_id: '',
     max_context_tokens: 24576, completion_timeout_seconds: 120, system_prompt_addition: 'Be brief.',
     temperature: 0, top_p: null, top_k: 0, max_output_tokens: null,
@@ -65,7 +63,6 @@ const sampleModels = () => [
   {
     id: 'big', name: 'Big', model: 'org/big-70b', enabled: false, position: 2, is_default: false,
     base_url: '', has_api_key: false,
-    web_search_enabled: false, web_search_base_url: '', web_search_result_count: 0,
     system_prompt: '', default_agent_id: '',
     max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
     temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
@@ -302,9 +299,6 @@ test('a row detail form is prefilled from the row, including the new connection/
   assert.equal(field('api-key').value, '', 'a stored key is never echoed');
   assert.equal(field('api-key').placeholder, 'Leave blank to keep the current key');
   assert.equal(field('clear-api-key').disabled, false);
-  assert.equal(field('web-search-enabled').checked, true);
-  assert.equal(field('web-search-base-url').value, 'http://127.0.0.1:8888');
-  assert.equal(field('web-search-result-count').value, '5');
   assert.equal(field('system-prompt').value, 'You are a helpful assistant.');
   assert.equal(field('system-prompt').tagName, 'TEXTAREA');
   assert.equal(field('default-agent').tagName, 'SELECT');
@@ -343,7 +337,7 @@ test('a failed agents fetch leaves every row\'s Default agent select with just "
   assert.equal(tableRows().length, 3, 'the models list still loaded');
 });
 
-test('saving a row detail sends the full body: connection, web search, system prompt, agent, sampling', async () => {
+test('saving a row detail sends the full body: connection, system prompt, agent, sampling', async () => {
   const state = baseState();
   loadFixture(makeFetch(state));
   await tick(); await tick();
@@ -353,9 +347,6 @@ test('saving a row detail sends the full body: connection, web search, system pr
   field('position').value = '5';
   field('base-url').value = 'http://localhost:9000/v1';
   field('api-key').value = 'sk-new-key';
-  field('web-search-enabled').checked = true;
-  field('web-search-base-url').value = 'http://127.0.0.1:8888';
-  field('web-search-result-count').value = '10';
   field('system-prompt').value = 'Answer tersely.';
   field('max-context').value = '8000';
   field('timeout').value = '60';
@@ -372,7 +363,6 @@ test('saving a row detail sends the full body: connection, web search, system pr
     body: {
       name: 'Faster', model: 'org/faster-7b', enabled: true, position: 5, is_default: false,
       base_url: 'http://localhost:9000/v1', api_key: 'sk-new-key', clear_api_key: false,
-      web_search_enabled: true, web_search_base_url: 'http://127.0.0.1:8888', web_search_result_count: 10,
       system_prompt: 'Answer tersely.', default_agent_id: '',
       max_context_tokens: 8000, completion_timeout_seconds: 60, system_prompt_addition: 'Answer in German.',
       temperature: 0, top_p: null, top_k: 40, max_output_tokens: null,
@@ -433,7 +423,7 @@ test('a blank sampling value reads as unset (null), never 0', async () => {
   assert.equal(state.calls[0].body.top_k, null);
 });
 
-test('a row without the newer fields opens a detail form with defaults (position 0, budget 0, blank sampling, no base URL/web search/system prompt/agent)', async () => {
+test('a row without the newer fields opens a detail form with defaults (position 0, budget 0, blank sampling, no base URL/system prompt/agent)', async () => {
   const state = baseState({ models: [{ id: 'old', name: 'Old', model: 'org/old', enabled: true }] });
   loadFixture(makeFetch(state));
   await tick(); await tick();
@@ -444,7 +434,6 @@ test('a row without the newer fields opens a detail form with defaults (position
   assert.equal(field('temperature').value, '');
   assert.equal(field('base-url').value, '');
   assert.equal(field('api-key').placeholder, '');
-  assert.equal(field('web-search-enabled').checked, false);
   assert.equal(field('system-prompt').value, '');
   assert.equal(field('default-agent').value, '');
 });
@@ -490,7 +479,6 @@ test('addChatModel POSTs the form with defaults for the advanced fields, clears 
     body: {
       name: 'Fast', model: 'org/fast-7b', enabled: true, position: 3,
       base_url: '', api_key: '', clear_api_key: false,
-      web_search_enabled: false, web_search_base_url: '', web_search_result_count: 0,
       system_prompt: '', default_agent_id: '',
       max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
       temperature: null, top_p: null, top_k: null, max_output_tokens: null,
@@ -503,7 +491,7 @@ test('addChatModel POSTs the form with defaults for the advanced fields, clears 
   assert.equal(document.getElementById('add-chat-model-btn').disabled, false);
 });
 
-test('the Add model form has a collapsed Advanced section with connection/web search/system prompt/agent/context/timeout/thinking/sampling, sent and reset after adding', async () => {
+test('the Add model form has a collapsed Advanced section with connection/system prompt/agent/context/timeout/thinking/sampling, sent and reset after adding', async () => {
   const state = baseState({ models: [], agents: [{ id: 'researcher', name: 'Researcher' }] });
   loadFixture(makeFetch(state));
   await tick(); await tick();
@@ -521,9 +509,6 @@ test('the Add model form has a collapsed Advanced section with connection/web se
   document.getElementById('chat-model-new-model').value = 'org/fast-7b';
   f('base-url').value = 'http://localhost:9000/v1';
   f('api-key').value = 'sk-key';
-  f('web-search-enabled').checked = true;
-  f('web-search-base-url').value = 'http://127.0.0.1:8888';
-  f('web-search-result-count').value = '7';
   f('system-prompt').value = 'Be nice.';
   f('default-agent').value = 'researcher';
   f('max-context').value = '4096';
@@ -538,7 +523,6 @@ test('the Add model form has a collapsed Advanced section with connection/web se
   assert.deepEqual(state.calls[0].body, {
     name: 'Fast', model: 'org/fast-7b', enabled: true, position: 0,
     base_url: 'http://localhost:9000/v1', api_key: 'sk-key', clear_api_key: false,
-    web_search_enabled: true, web_search_base_url: 'http://127.0.0.1:8888', web_search_result_count: 7,
     system_prompt: 'Be nice.', default_agent_id: 'researcher',
     max_context_tokens: 4096, completion_timeout_seconds: 30, system_prompt_addition: 'Be brief.',
     temperature: 0, top_p: 0.9, top_k: 0, max_output_tokens: 256,
@@ -577,7 +561,6 @@ test('toggling Enabled PATCHes the full row immediately, including every hidden 
     body: {
       name: 'Big', model: 'org/big-70b', enabled: true, position: 2, is_default: false,
       base_url: '', api_key: '', clear_api_key: false,
-      web_search_enabled: false, web_search_base_url: '', web_search_result_count: 0,
       system_prompt: '', default_agent_id: '',
       max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
       temperature: null, top_p: 0.9, top_k: null, max_output_tokens: 2048,
@@ -597,7 +580,6 @@ test('toggling Enabled on a row that lacks the new fields still sends a complete
   assert.deepEqual(state.calls[0].body, {
     name: 'Old', model: 'org/old', enabled: false, position: 0, is_default: false,
     base_url: '', api_key: '', clear_api_key: false,
-    web_search_enabled: false, web_search_base_url: '', web_search_result_count: 0,
     system_prompt: '', default_agent_id: '',
     max_context_tokens: 0, completion_timeout_seconds: 0, system_prompt_addition: '',
     temperature: null, top_p: null, top_k: null, max_output_tokens: null,

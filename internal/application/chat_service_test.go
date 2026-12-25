@@ -331,7 +331,7 @@ func TestChatService_DisabledEndpoint(t *testing.T) {
 }
 
 func TestChatService_MaxContextTokens_Zero_NoTrimming(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 0}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 0}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -355,7 +355,7 @@ func TestChatService_MaxContextTokens_Zero_NoTrimming(t *testing.T) {
 func TestChatService_MaxContextTokens_TrimsOldestMessages(t *testing.T) {
 	// Budget fits only the newest message (30 chars ~= 10 tokens) -- each
 	// older 90-char (~30-token) message would blow past 15.
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 15}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 15}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -379,7 +379,7 @@ func TestChatService_MaxContextTokens_TrimsOldestMessages(t *testing.T) {
 func TestChatService_MaxContextTokens_KeepsAsManyRecentMessagesAsFit(t *testing.T) {
 	// Budget fits the newest (10 tokens) plus the one before it (30 tokens)
 	// but not the oldest (another 30 tokens): 10+30=40 <= 40 < 70.
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 40}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 40}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -397,7 +397,7 @@ func TestChatService_MaxContextTokens_KeepsAsManyRecentMessagesAsFit(t *testing.
 }
 
 func TestChatService_MaxContextTokens_AlwaysKeepsNewestMessageEvenIfOversized(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, MaxContextTokens: 1}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: 1}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -473,7 +473,7 @@ func TestChatService_CompleterError(t *testing.T) {
 // persistent per-endpoint SystemPrompt is prepended as the only leading
 // system message when no search context applies.
 func TestChatService_SystemPromptAlone_SoleLeadingSystemMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate."}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -495,7 +495,7 @@ func TestChatService_SystemPromptAlone_SoleLeadingSystemMessage(t *testing.T) {
 // TestChatService_EmptySystemPrompt_NoLeadingPromptMessage proves an empty
 // SystemPrompt behaves exactly as before its addition -- no regression.
 func TestChatService_EmptySystemPrompt_NoLeadingPromptMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: ""}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: ""}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -850,7 +850,7 @@ func TestChatService_ApprovalNotRequired_HandlerNeverCalled(t *testing.T) {
 // by ToolCallID, and that the RETURNED answer is the follow-up's own
 // content, not the tool-call request itself.
 func TestChatService_ToolFires_FeedsResultsBackForFinalAnswer(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	firstMsg := toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes"))
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		firstMsg,
@@ -1403,7 +1403,7 @@ func TestChatService_MCPServersListError_Swallowed(t *testing.T) {
 // separate leading system messages (not concatenated into one), in list
 // order, after endpoint.SystemPrompt and before the conversation history.
 func TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessages(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{
 		Enabled: true, SystemPrompt: "You are a pirate.",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
@@ -1440,7 +1440,7 @@ func TestChatService_TwoActiveServersWithPrompts_TwoSeparateLeadingSystemMessage
 // active server's own Prompt -- order: global endpoint prompt -> personal
 // user prompt -> server prompts.
 func TestChatService_UserCustomPrompt_InjectedBetweenGlobalPromptAndToolPrompts(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{
 		Enabled: true, SystemPrompt: "You are a pirate.",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
@@ -1480,7 +1480,7 @@ func TestChatService_UserCustomPrompt_InjectedBetweenGlobalPromptAndToolPrompts(
 // leading system message and no UserPromptTokens -- same empty-skip
 // convention as SystemPrompt/server prompts.
 func TestChatService_EmptyUserCustomPrompt_NoLeadingPromptMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate."}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -1503,7 +1503,7 @@ func TestChatService_EmptyUserCustomPrompt_NoLeadingPromptMessage(t *testing.T) 
 // positioned after the user's own custom prompt and before any MCP server
 // prompt, and that TokenUsage.AgentPromptTokens reflects it.
 func TestChatService_Agent_InjectsSystemPromptBetweenUserPromptAndServerPrompts(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{
 		Enabled: true, SystemPrompt: "You are a pirate.", DefaultAgentID: "researcher",
 	}}
 	completer := &fakeChatCompleter{answer: "answer"}
@@ -1540,7 +1540,7 @@ func TestChatService_Agent_InjectsSystemPromptBetweenUserPromptAndServerPrompts(
 // TestChatService_Agent_PerQuestionOverridesEndpointDefault proves
 // opts.AgentID overrides endpoint.DefaultAgentID for that turn only.
 func TestChatService_Agent_PerQuestionOverridesEndpointDefault(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	agents := &fakeAgentStore{agents: []domain.Agent{
 		{ID: "researcher", SystemPrompt: "Dig up sources.", Enabled: true},
@@ -1560,7 +1560,7 @@ func TestChatService_Agent_PerQuestionOverridesEndpointDefault(t *testing.T) {
 // TestChatService_Agent_DisabledAgentIsIgnored proves a disabled agent
 // contributes no leading message at all, same as if none were configured.
 func TestChatService_Agent_DisabledAgentIsIgnored(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	agents := &fakeAgentStore{agents: []domain.Agent{
 		{ID: "researcher", SystemPrompt: "Dig up sources.", Enabled: false},
@@ -1586,7 +1586,7 @@ func TestChatService_Agent_DisabledAgentIsIgnored(t *testing.T) {
 // the turn -- same tolerance as ListMCPServers elsewhere in this file.
 func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 	t.Run("unknown id", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "missing"}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "missing"}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		agents := &fakeAgentStore{agents: []domain.Agent{{ID: "researcher", SystemPrompt: "x", Enabled: true}}}
 		svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
@@ -1599,7 +1599,7 @@ func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 		}
 	})
 	t.Run("ListAgents error", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, DefaultAgentID: "researcher"}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, DefaultAgentID: "researcher"}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		agents := &fakeAgentStore{err: errors.New("db unavailable")}
 		svc := NewChatService(completer, nil, nil, agents, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
@@ -1612,7 +1612,7 @@ func TestChatService_Agent_UnknownIDAndListErrorAreBestEffort(t *testing.T) {
 		}
 	})
 	t.Run("blank id and nil store", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
@@ -1861,7 +1861,7 @@ func TestChatService_UserMCPServers_ListErrorIsBestEffort(t *testing.T) {
 // inactive (disabled) nor when mcpServers/mcpTools are nil.
 func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t *testing.T) {
 	t.Run("servers all inactive", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate.", WebSearchEnabled: false}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate."}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		servers := &fakeMCPServerStore{servers: []domain.MCPServer{
 			{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: false, Prompt: "server prompt"},
@@ -1869,7 +1869,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 		svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
 		history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-		if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
+		if _, err := svc.Chat(context.Background(), history, ChatOptions{WebSearch: bptr(false)}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 		// Web is off, so the fixed no-internet prompt follows the endpoint's prompt.
@@ -1879,7 +1879,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 	})
 
 	t.Run("mcp nil", func(t *testing.T) {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true, SystemPrompt: "You are a pirate."}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, SystemPrompt: "You are a pirate."}}
 		completer := &fakeChatCompleter{answer: "answer"}
 		svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -1899,7 +1899,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 // what was actually sent post-trim, not the client's full untrimmed
 // history.
 func TestChatService_TokenUsage_AttributesEachPieceCorrectly(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true,
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{
 		Enabled: true, SystemPrompt: "You are a pirate.", MaxContextTokens: 10000,
 	}}
 	completer := &fakeChatCompleter{answer: "plain answer"}
@@ -1933,7 +1933,7 @@ func TestChatService_TokenUsage_AttributesEachPieceCorrectly(t *testing.T) {
 // simply zero when there's no system prompt, no active servers, and no
 // search context -- only the history itself contributes.
 func TestChatService_TokenUsage_ZeroWhenNothingConfigured(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{answer: "answer"}
 	svc := NewChatService(completer, nil, nil, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
 
@@ -1956,7 +1956,7 @@ func TestChatService_TokenUsage_ZeroWhenNothingConfigured(t *testing.T) {
 // empty Prompt contributes no extra system message even when its server is
 // active (Enabled, ungated, offering a tool) -- it still runs normally.
 func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{WebSearchEnabled: true, Enabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
 		plainMessage("done"),
@@ -1988,40 +1988,12 @@ func TestChatService_ActiveServerWithEmptyPrompt_NoExtraSystemMessage(t *testing
 	}
 }
 
-// TestChatService_MCPEnv_CarriesEndpointWebSearchBaseURL proves the env map
-// passed into Open (and thus available to every spawned stdio server)
-// contains WEB_SEARCH_BASE_URL matching endpoint.WebSearchBaseURL.
-func TestChatService_MCPEnv_CarriesEndpointWebSearchBaseURL(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchBaseURL: "http://searxng.example:8888"}}
-	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
-		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
-		plainMessage("done"),
-	}}
-	servers := &fakeMCPServerStore{servers: []domain.MCPServer{
-		{ID: "1", Name: "web", Transport: "stdio", Command: "mcp-web", Enabled: true},
-	}}
-	provider := &fakeMCPToolProvider{
-		tools:   []domain.MCPTool{mcpTool("web_search", "Search the web.")},
-		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
-	}
-	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if provider.openCount != 1 {
-		t.Fatalf("expected exactly 1 Open call, got %d", provider.openCount)
-	}
-	if got := provider.openedEnv["WEB_SEARCH_BASE_URL"]; got != "http://searxng.example:8888" {
-		t.Fatalf("expected env[WEB_SEARCH_BASE_URL] = %q, got %q (env=%v)", "http://searxng.example:8888", got, provider.openedEnv)
-	}
-}
-
-// mcpEnvTestServers/mcpEnvTestCompleter/mcpEnvTestServerStore/
-// mcpEnvTestProvider factor out the fixture shared by the four
-// WEB_SEARCH_RESULT_COUNT/WEB_FETCH_USER_AGENT env tests below, mirroring
-// TestChatService_MCPEnv_CarriesEndpointWebSearchBaseURL's own setup.
+// mcpEnvTestFixtures factors out the fixture shared by the env tests below
+// (WEB_FETCH_USER_AGENT, SE_WEB_ENABLED) -- a "web" MCPServer row active
+// behind a web_search tool call. mcp-web's own SearXNG base URL/result cap
+// are NOT among the env vars this layer computes (see buildMCPEnv's own
+// doc comment): they're static command-line flags on that server's own
+// row (its Args field), not exercised here.
 func mcpEnvTestFixtures() (*fakeChatCompleter, *fakeMCPServerStore, *fakeMCPToolProvider) {
 	completer := &fakeChatCompleter{responses: []domain.ChatMessage{
 		toolCallMessage("call_1", "web_search", argsJSON("query", "golang release notes")),
@@ -2035,41 +2007,6 @@ func mcpEnvTestFixtures() (*fakeChatCompleter, *fakeMCPServerStore, *fakeMCPTool
 		session: &fakeMCPSession{outputs: map[string]string{"web_search": "top result"}},
 	}
 	return completer, servers, provider
-}
-
-// TestChatService_MCPEnv_CarriesWebSearchResultCountWhenPositive proves a
-// positive domain.ChatModel.WebSearchResultCount reaches Open's env map
-// as WEB_SEARCH_RESULT_COUNT.
-func TestChatService_MCPEnv_CarriesWebSearchResultCountWhenPositive(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchResultCount: 5}}
-	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if got := provider.openedEnv["WEB_SEARCH_RESULT_COUNT"]; got != "5" {
-		t.Fatalf("expected env[WEB_SEARCH_RESULT_COUNT] = %q, got %q (env=%v)", "5", got, provider.openedEnv)
-	}
-}
-
-// TestChatService_MCPEnv_OmitsWebSearchResultCountWhenZero proves the
-// "no cap" default (0) leaves WEB_SEARCH_RESULT_COUNT out of the env map
-// entirely, rather than sending a literal "0" a spawned server would have
-// to know how to interpret.
-func TestChatService_MCPEnv_OmitsWebSearchResultCountWhenZero(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchResultCount: 0}}
-	completer, servers, provider := mcpEnvTestFixtures()
-	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{Settings: nil, InternalAPIKey: ""})
-
-	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	if _, err := svc.Chat(context.Background(), history, ChatOptions{}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if _, ok := provider.openedEnv["WEB_SEARCH_RESULT_COUNT"]; ok {
-		t.Fatalf("expected WEB_SEARCH_RESULT_COUNT omitted for 0, got env=%v", provider.openedEnv)
-	}
 }
 
 // TestChatService_MCPEnv_CarriesUserAgentWhenSet proves a non-empty

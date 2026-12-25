@@ -3,8 +3,8 @@ package application
 // noWebSystemPrompt is the fixed, built-in system message appended after every
 // other leading system message (so it comes last and is not displaced by an
 // admin, user or agent prompt) whenever the Web toggle is off for a turn --
-// the effective value of ChatOptions.WebSearch or, when unset,
-// ChatEndpoint.WebSearchEnabled. The Web toggle only gates the web_search and
+// see effectiveWebSearch for how that's resolved. The Web toggle only gates
+// the web_search and
 // web_fetch MCP servers; a network-enabled code sandbox is not gated by it, so
 // this prompt tells the model not to reach the internet by any other route.
 // Packages needed to run code in the sandbox are the one allowed use of the

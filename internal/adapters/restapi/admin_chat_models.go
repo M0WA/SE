@@ -95,9 +95,13 @@ func validateChatSettingsFields(w http.ResponseWriter, f chatSettingsFields) boo
 // chatModelRequest is the wire shape of a chat-models POST/PATCH body --
 // every field domain.ChatModel carries, now that ChatEndpoint has been
 // promoted into it (see that type's own doc comment): BaseURL/APIKey/
-// WebSearch*/SystemPrompt/DefaultAgentID are no longer a separate singleton
-// endpoint's own values, they're this row's own, same as every other field
-// below.
+// SystemPrompt/DefaultAgentID are no longer a separate singleton endpoint's
+// own values, they're this row's own, same as every other field below. The
+// web-search fields the former ChatEndpoint carried are gone outright:
+// mcp-web's SearXNG base URL and result cap are static, single-server
+// config, now passed to it as its own command-line flags (that server's
+// own Args field), not a value any chat-model or MCP-server REST field
+// carries at all.
 type chatModelRequest struct {
 	Name     string `json:"name"`
 	Model    string `json:"model"`
@@ -127,12 +131,6 @@ type chatModelRequest struct {
 	// "remove it" -- mirrors embeddingEndpointRequest.ClearAPIKey exactly.
 	// Ignored by POST, which has no prior key.
 	ClearAPIKey bool `json:"clear_api_key"`
-	// WebSearchEnabled/WebSearchBaseURL/WebSearchResultCount mirror
-	// domain.ChatModel's own same-named fields exactly -- promoted from the
-	// former ChatEndpoint.
-	WebSearchEnabled     bool   `json:"web_search_enabled"`
-	WebSearchBaseURL     string `json:"web_search_base_url"`
-	WebSearchResultCount int    `json:"web_search_result_count"`
 	// SystemPrompt mirrors domain.ChatModel.SystemPrompt exactly -- empty is
 	// the default (no persistent prompt injected). Promoted from the former
 	// ChatEndpoint.SystemPrompt.
@@ -162,9 +160,6 @@ type chatModelResponse struct {
 	// HasAPIKey reports only whether a key is set, never its value -- same
 	// redacted-summary treatment toEmbeddingEndpointResponse already gives.
 	HasAPIKey            bool   `json:"has_api_key"`
-	WebSearchEnabled     bool   `json:"web_search_enabled"`
-	WebSearchBaseURL     string `json:"web_search_base_url"`
-	WebSearchResultCount int    `json:"web_search_result_count"`
 	SystemPrompt         string `json:"system_prompt"`
 	DefaultAgentID       string `json:"default_agent_id"`
 	SystemPromptAddition string `json:"system_prompt_addition"`
@@ -175,8 +170,6 @@ func toChatModelResponse(m domain.ChatModel) chatModelResponse {
 	return chatModelResponse{
 		ID: m.ID, Name: m.Name, Model: m.Model, Enabled: m.Enabled, Position: m.Position,
 		IsDefault: m.IsDefault, BaseURL: m.BaseURL, HasAPIKey: m.APIKey != "",
-		WebSearchEnabled: m.WebSearchEnabled, WebSearchBaseURL: m.WebSearchBaseURL,
-		WebSearchResultCount: m.WebSearchResultCount,
 		SystemPrompt:         m.SystemPrompt,
 		DefaultAgentID:       m.DefaultAgentID,
 		SystemPromptAddition: m.SystemPromptAddition,
@@ -194,9 +187,7 @@ func (h *Handler) chatModelFromRequest(ctx context.Context, id string, req chatM
 	m := domain.ChatModel{
 		ID: id, Name: req.Name, Model: req.Model, Enabled: req.Enabled, Position: req.Position,
 		IsDefault: isDefault, BaseURL: req.BaseURL, APIKey: apiKey,
-		WebSearchEnabled: req.WebSearchEnabled, WebSearchBaseURL: req.WebSearchBaseURL,
-		WebSearchResultCount: req.WebSearchResultCount,
-		SystemPrompt:         req.SystemPrompt, DefaultAgentID: req.DefaultAgentID,
+		SystemPrompt: req.SystemPrompt, DefaultAgentID: req.DefaultAgentID,
 		MaxContextTokens: req.MaxContextTokens, CompletionTimeoutSeconds: req.CompletionTimeoutSeconds,
 		SystemPromptAddition: req.SystemPromptAddition, Sampling: req.sampling(),
 		ThinkingSupported: req.ThinkingSupported, ThinkingDefault: req.ThinkingSupported,
@@ -262,8 +253,6 @@ func validateChatModelRequest(w http.ResponseWriter, req chatModelRequest, exist
 		http.Error(w, "model too long", http.StatusBadRequest)
 	case utf8.RuneCountInString(req.SystemPromptAddition) > domain.MaxChatSystemPromptAdditionRunes:
 		http.Error(w, "system_prompt_addition too long", http.StatusBadRequest)
-	case req.WebSearchResultCount < 0:
-		http.Error(w, "web_search_result_count must not be negative", http.StatusBadRequest)
 	case !validateChatSettingsFields(w, req.chatSettingsFields):
 		// validateChatSettingsFields already wrote the 400.
 	default:

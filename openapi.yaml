@@ -2456,8 +2456,8 @@ paths:
       description: >-
         The id is minted server-side from name (deduped). 400 on an empty
         or oversize name (max 100) or model (max 200), or a model value
-        already present in another row (case-sensitive), a negative
-        web_search_result_count, or an out-of-range per-model setting
+        already present in another row (case-sensitive), or an
+        out-of-range per-model setting
         (plain-text message: "max_context_tokens must not be negative",
         "completion_timeout_seconds must not be negative",
         "completion_timeout_seconds must not exceed 1800", "temperature must
@@ -4324,8 +4324,8 @@ components:
         web_search:
           type: boolean
           description: >-
-            Overrides the active chat model's own web_search_enabled
-            default for this question only -- omit to use that default. Does not itself perform a search or fetch,
+            Overrides this turn's Web toggle default (on) for this question
+            only -- omit to use the default. Does not itself perform a search or fetch,
             and no longer decides which MCP servers are active either
             (every enabled, in-scope server's tools are always offered --
             see tool_settings for the per-chat, per-tool way to turn one
@@ -5196,33 +5196,6 @@ components:
             independent per row (formerly the one singleton chat
             endpoint's own BaseURL, shared by every allow-list row; see
             ChatModel's own description). May be left blank.
-        web_search_enabled:
-          type: boolean
-          description: >-
-            This model's own "Web" toggle default (overridable per question
-            via ChatRequest.web_search): tells every active "stdio" MCP
-            server's process whether the Web toggle is on this turn, and
-            whether a web-search-specific system message is injected. Never
-            performs a search or fetch itself, and no longer decides which
-            MCP servers are active (see PersistedChat.tool_settings for the
-            per-chat, per-tool way to turn one off instead).
-        web_search_base_url:
-          type: string
-          description: >-
-            A self-hosted SearXNG instance's base URL, e.g.
-            http://127.0.0.1:8888 -- passed to every active "stdio" MCP
-            server's spawned process as WEB_SEARCH_BASE_URL, so a
-            "web_search" tool knows which instance to query.
-        web_search_result_count:
-          type: integer
-          minimum: 0
-          description: >-
-            Caps how many results the first-party mcp-web server's
-            "web_search" tool returns per call, passed to every active
-            "stdio" MCP server's spawned process as the
-            WEB_SEARCH_RESULT_COUNT environment variable. 0 means no cap --
-            SearXNG's own full result set is returned as-is. A negative
-            value is rejected with 400.
         system_prompt:
           type: string
           description: >-

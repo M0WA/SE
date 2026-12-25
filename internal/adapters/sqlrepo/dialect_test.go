@@ -121,9 +121,11 @@ func TestAllDialects_UpsertSettingSQLNonEmpty(t *testing.T) {
 // assertChatModelSettingsColumnsForDriver covers one driver's chat_models
 // CREATE TABLE statement carrying every chat-model settings column,
 // including the ones promoted from the former chat_endpoint table
-// (base_url/api_key/web_search_*/system_prompt/default_agent_id/is_default)
-// -- extracted so the table-driven loop around it stays within the
-// cognitive-complexity limit.
+// (base_url/api_key/system_prompt/default_agent_id/is_default -- the
+// web_search_* columns that table also carried are NOT among them: that
+// config lives on the "web" MCP server's own row now, see
+// domain.MCPServer.BaseURL's doc comment) -- extracted so the table-driven
+// loop around it stays within the cognitive-complexity limit.
 func assertChatModelSettingsColumnsForDriver(t *testing.T, driver string) {
 	t.Helper()
 	var models string
@@ -136,8 +138,7 @@ func assertChatModelSettingsColumnsForDriver(t *testing.T, driver string) {
 		t.Errorf("%s: chat_models' own CREATE TABLE statement must not reference chat_endpoint", driver)
 	}
 	for _, c := range []string{
-		"is_default", "base_url", "api_key", "web_search_enabled", "web_search_base_url",
-		"web_search_result_count", "system_prompt", "default_agent_id",
+		"is_default", "base_url", "api_key", "system_prompt", "default_agent_id",
 		"max_context_tokens", "completion_timeout_seconds", "system_prompt_addition",
 		"temperature", "top_p", "top_k", "max_output_tokens", "thinking_supported", "thinking_default",
 	} {

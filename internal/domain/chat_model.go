@@ -36,25 +36,6 @@ type ChatModel struct {
 	// APIKey is opaque here -- encryption/decryption happens in restapi,
 	// this struct just carries whatever string it's given.
 	APIKey string
-	// WebSearchEnabled is the "Web" toggle's default for a turn served by
-	// this model -- used today only to seed WEB_SEARCH_BASE_URL/
-	// WEB_SEARCH_RESULT_COUNT into an active stdio MCPServer process's
-	// environment; per-tool enable/network-access choices for a given chat
-	// live on PersistedChat.ToolSettings (domain.ChatToolSetting) instead of
-	// a per-server gate on this toggle.
-	WebSearchEnabled bool
-	// WebSearchBaseURL is the self-hosted SearXNG instance's base URL,
-	// passed as WEB_SEARCH_BASE_URL to every active stdio MCPServer process
-	// so mcp-web knows which instance to query.
-	WebSearchBaseURL string
-	// WebSearchResultCount, when positive, caps results per call from
-	// mcp-web's "web_search" tool, passed as WEB_SEARCH_RESULT_COUNT the
-	// same way WebSearchBaseURL is. Zero means no cap. Keep this generous
-	// (50+): too small a cap can leave the model with only a couple of
-	// same-domain results, and nothing to fall back to if that domain
-	// blocks fetching (confirmed live: capped at 2, both AccuWeather, both
-	// blocked -- the model never found a working source).
-	WebSearchResultCount int
 	// SystemPrompt, when non-empty, is injected as a leading system-role
 	// message ahead of the conversation for a turn served by this model,
 	// before any MCP server's own Prompt so it takes precedence, and

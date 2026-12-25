@@ -7,12 +7,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
-	"strconv"
+	"os"
 	"strings"
 	"time"
 
@@ -23,6 +24,11 @@ import (
 	"searchengine/internal/domain"
 	"searchengine/internal/ports"
 )
+
+// defaultSearxBaseURL is the fallback used when -base-url is not given --
+// matches this server's own former env-var default, for a standalone run
+// (e.g. local testing) with no explicit config either way.
+const defaultSearxBaseURL = "http://127.0.0.1:8888"
 
 // searchTimeout bounds a single SearXNG proxy call.
 const searchTimeout = 10 * time.Second
@@ -39,15 +45,35 @@ type fetchArgs struct {
 	URL string `json:"url" jsonschema:"the URL to fetch"`
 }
 
+// parseFlags parses the command line into this server's own SearXNG base
+// URL and result cap -- static, single-server config (this is the only
+// server that ever reads either), set on this row's own Args the same way
+// mcp-agent's -base-url/-max-tasks or mcp-files' -base-url are, NOT a
+// per-turn value computed by application.ChatService.buildMCPEnv (that
+// would wrongly imply it varies by chat model or by turn, which it never
+// does). Factored out of main so it can be tested.
+func parseFlags(args []string) (searxBaseURL string, resultCount int, err error) {
+	fs := flag.NewFlagSet("mcp-web", flag.ContinueOnError)
+	baseURL := fs.String("base-url", defaultSearxBaseURL, "self-hosted SearXNG instance's base URL")
+	count := fs.Int("result-count", 0, "caps results per web_search call (0 = no cap)")
+	if err := fs.Parse(args); err != nil {
+		return "", 0, err
+	}
+	if *count < 0 {
+		return "", 0, fmt.Errorf("-result-count must not be negative")
+	}
+	return strings.TrimRight(*baseURL, "/"), *count, nil
+}
+
 func main() {
-	// WEB_SEARCH_BASE_URL is set by mcpclient.Provider on every spawned
-	// stdio server, sourced from domain.ChatEndpoint.WebSearchBaseURL.
-	// Falls back to 127.0.0.1:8888 if unset (e.g. standalone testing).
-	searxBaseURL := bootstrap.GetEnv("WEB_SEARCH_BASE_URL", "http://127.0.0.1:8888")
-	// WEB_SEARCH_RESULT_COUNT/WEB_FETCH_USER_AGENT are set the same way.
-	// Both optional: unset/unparseable result count means no cap (0), and
-	// an unset user agent leaves the fetcher's configured default in place.
-	resultCount, _ := strconv.Atoi(bootstrap.GetEnv("WEB_SEARCH_RESULT_COUNT", "0"))
+	searxBaseURL, resultCount, err := parseFlags(os.Args[1:])
+	if err != nil {
+		log.Fatal(err)
+	}
+	// WEB_FETCH_USER_AGENT is set by application.ChatService.buildMCPEnv on
+	// every spawned stdio server -- a genuine per-turn value (the real
+	// end-user's own fetch identity), unlike searxBaseURL/resultCount
+	// above. Optional: unset leaves the fetcher's configured default in place.
 	userAgent := bootstrap.GetEnv("WEB_FETCH_USER_AGENT", "")
 	fetcher := httpfetcher.New(domain.DefaultOperationalSettings())
 	server := newServer(searxBaseURL, resultCount, userAgent, fetcher)

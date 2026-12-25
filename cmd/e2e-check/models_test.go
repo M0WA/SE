@@ -527,7 +527,7 @@ func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
 		t.Fatal("different addition")
 	}
 	body := a.requestBody()
-	if len(body) != 18 {
+	if len(body) != 15 {
 		t.Fatalf("body has %d keys: %v", len(body), body)
 	}
 	raw, _ := json.Marshal(body)
@@ -536,7 +536,7 @@ func TestChatModelRequestBodyAndSettingsEquality(t *testing.T) {
 	}
 	// Promoted-from-ChatEndpoint fields (see adminChatModel's own doc
 	// comment) must be present too, or a PATCH would reset them.
-	if !strings.Contains(string(raw), `"base_url":""`) || !strings.Contains(string(raw), `"web_search_enabled":false`) ||
+	if !strings.Contains(string(raw), `"base_url":""`) ||
 		!strings.Contains(string(raw), `"system_prompt":""`) || !strings.Contains(string(raw), `"default_agent_id":""`) {
 		t.Fatalf("body json = %s", raw)
 	}

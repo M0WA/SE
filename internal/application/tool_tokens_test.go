@@ -22,7 +22,7 @@ func TestEstimateToolTokens(t *testing.T) {
 // TestChatService_TokenUsage_CountsToolDefinitions proves the tool definitions that travel with
 // every request are part of the breakdown, and are zero without active tools.
 func TestChatService_TokenUsage_CountsToolDefinitions(t *testing.T) {
-	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: true}}
+	endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}
 	completer, servers, provider := mcpEnvTestFixtures()
 	completer.responses = []domain.ChatMessage{plainMessage("done")}
 	svc := NewChatService(completer, servers, provider, nil, nil, endpoints, VisionConfig{})
@@ -34,7 +34,7 @@ func TestChatService_TokenUsage_CountsToolDefinitions(t *testing.T) {
 		t.Errorf("ToolDefinitionTokens = %d, want %d", res.TokenUsage.ToolDefinitionTokens, want)
 	}
 
-	plain := NewChatService(&fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: true}}, VisionConfig{})
+	plain := NewChatService(&fakeChatCompleter{answer: "ok"}, nil, nil, nil, nil, &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true}}, VisionConfig{})
 	res, err = plain.Chat(context.Background(), []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}, ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestChatService_ToolDefinitionsAreReservedOutOfTheContextBudget(t *testing.
 	budget := estimateTokens(history) + 5
 
 	run := func(withTools bool) ChatResult {
-		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, WebSearchEnabled: true, MaxContextTokens: budget}}
+		endpoints := &fakeChatEndpointStore{endpoint: domain.ChatModel{Enabled: true, MaxContextTokens: budget}}
 		var svc *ChatService
 		if withTools {
 			completer, servers, provider := mcpEnvTestFixtures()
