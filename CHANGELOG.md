@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.143 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* remove web toggle by @M0WA in https://github.com/M0WA/SE/pull/522
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.142...v4.13.143
+
+
 ## v4.13.142 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
