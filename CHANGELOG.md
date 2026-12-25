@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.141 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* refactor: unify the singleton ChatEndpoint (Default model) into the ChatModel allow-list by @M0WA in https://github.com/M0WA/SE/pull/517
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.140...v4.13.141
+
+
 ## v4.13.140 - 2026-12-25
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
