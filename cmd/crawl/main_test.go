@@ -56,6 +56,19 @@ func (f *fakePageRankRepo) ResolvePendingLinks(ctx context.Context) (int, error)
 	return 0, nil
 }
 
+// TryAcquirePageRankLock/ReleasePageRankLock are no-ops that always
+// succeed -- these tests exercise pageRankRecomputer's own in-process
+// running/pending guard, not RunPageRankJobWithStatus's DB-backed lock
+// (covered separately in internal/application/pagerank_job_test.go), so a
+// real lock here would only add irrelevant bookkeeping.
+func (f *fakePageRankRepo) TryAcquirePageRankLock(context.Context) (bool, error) {
+	return true, nil
+}
+
+func (f *fakePageRankRepo) ReleasePageRankLock(context.Context) error {
+	return nil
+}
+
 // TestRecomputeNormalRun covers the not-already-running case: a single
 // call runs through once and leaves running/pending clear.
 func TestRecomputeNormalRun(t *testing.T) {

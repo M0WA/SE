@@ -1118,6 +1118,53 @@ func TestDeleteDocument_Success(t *testing.T) {
 	}
 }
 
+// TestDeleteDocument_RemovesDocumentEmbeddings proves DeleteDocument's
+// explicit per-table delete loop reaches document_embeddings too -- the
+// same SQLite FK-enforcement-gap workaround mergeOneLoserDocument already
+// applies for the equivalent per-document cleanup during merges (see
+// TestMergeDocuments_CascadesLoserRows).
+func TestDeleteDocument_RemovesDocumentEmbeddings(t *testing.T) {
+	n := atomic.AddInt64(&dsnCounter, 1)
+	dsn := fmt.Sprintf("file:testdeleteembeddings%d?mode=memory&cache=shared", n)
+	raw, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatalf("failed to open raw connection: %v", err)
+	}
+	t.Cleanup(func() { _ = raw.Close() })
+
+	repo, err := sqlrepo.New(context.Background(), "sqlite", dsn)
+	if err != nil {
+		t.Fatalf("failed to create test repository: %v", err)
+	}
+	t.Cleanup(func() { _ = repo.Close() })
+
+	ctx := context.Background()
+	doc := domain.Document{ID: "doc-embed", URL: "https://embed.example/", Title: "E", Text: "embedded content"}
+	if err := repo.SaveDocument(ctx, doc, map[string][]float32{domain.EmbeddingProviderHash: {1}}, 100, 2); err != nil {
+		t.Fatalf("unexpected error saving: %v", err)
+	}
+
+	var before int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM document_embeddings WHERE doc_id = 'doc-embed'`).Scan(&before); err != nil {
+		t.Fatalf("unexpected error querying document_embeddings: %v", err)
+	}
+	if before == 0 {
+		t.Fatal("expected a document_embeddings row to exist before delete (test setup bug)")
+	}
+
+	if err := repo.DeleteDocument(ctx, "doc-embed"); err != nil {
+		t.Fatalf("unexpected error deleting: %v", err)
+	}
+
+	var after int
+	if err := raw.QueryRow(`SELECT COUNT(*) FROM document_embeddings WHERE doc_id = 'doc-embed'`).Scan(&after); err != nil {
+		t.Fatalf("unexpected error querying document_embeddings: %v", err)
+	}
+	if after != 0 {
+		t.Errorf("expected no document_embeddings rows left after DeleteDocument, got %d", after)
+	}
+}
+
 func TestDeleteDocument_NotFound(t *testing.T) {
 	repo := newTestRepo(t)
 	err := repo.DeleteDocument(context.Background(), "does-not-exist")
@@ -1711,6 +1758,65 @@ func TestReleaseContentDedupLock_IdempotentWhenAlreadyFree(t *testing.T) {
 	}
 }
 
+func TestTryAcquirePageRankLock_SucceedsWhenFree(t *testing.T) {
+	repo := newTestRepo(t)
+	acquired, err := repo.TryAcquirePageRankLock(context.Background())
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !acquired {
+		t.Error("expected the lock to be free on a fresh database")
+	}
+}
+
+// TestTryAcquirePageRankLock_FailsWhileAlreadyHeld proves a second acquire
+// attempt is refused while the first caller still holds it -- the same
+// race TestTryAcquireContentDedupLock_FailsWhileAlreadyHeld guards for
+// content dedup, now guarded for PageRank too.
+func TestTryAcquirePageRankLock_FailsWhileAlreadyHeld(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	first, err := repo.TryAcquirePageRankLock(ctx)
+	if err != nil || !first {
+		t.Fatalf("expected the first acquire to succeed, got acquired=%v err=%v", first, err)
+	}
+	second, err := repo.TryAcquirePageRankLock(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if second {
+		t.Error("expected the second acquire to fail while the first still holds the lock")
+	}
+}
+
+func TestReleasePageRankLock_AllowsReacquiring(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if _, err := repo.TryAcquirePageRankLock(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if err := repo.ReleasePageRankLock(ctx); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	reacquired, err := repo.TryAcquirePageRankLock(ctx)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !reacquired {
+		t.Error("expected the lock to be acquirable again after being released")
+	}
+}
+
+// TestReleasePageRankLock_IdempotentWhenAlreadyFree proves releasing a
+// lock nobody holds is a harmless no-op, not an error -- a deferred release
+// after a failed/short-circuited acquire must never itself need handling.
+func TestReleasePageRankLock_IdempotentWhenAlreadyFree(t *testing.T) {
+	repo := newTestRepo(t)
+	if err := repo.ReleasePageRankLock(context.Background()); err != nil {
+		t.Fatalf("expected releasing a free lock to be a no-op, got %v", err)
+	}
+}
+
 func TestListDocuments_RespectsLimit(t *testing.T) {
 	repo := newTestRepo(t)
 	ctx := context.Background()
@@ -2017,6 +2123,11 @@ func TestRepository_MethodsErrorOnClosedConnection(t *testing.T) {
 	})
 	t.Run("RevokeSession", func(t *testing.T) {
 		if err := closedRepo(t).RevokeSession(ctx, "tok"); err == nil {
+			t.Error("expected an error")
+		}
+	})
+	t.Run("RevokeSessionsForUser", func(t *testing.T) {
+		if err := closedRepo(t).RevokeSessionsForUser(ctx, "user1"); err == nil {
 			t.Error("expected an error")
 		}
 	})

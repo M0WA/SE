@@ -157,6 +157,94 @@ func (fakeAdminRoleSessionStore) ValidSession(context.Context, string) (bool, st
 	return true, domain.RoleAdmin, "admin1", nil
 }
 func (fakeAdminRoleSessionStore) RevokeSession(context.Context, string) error { return nil }
+func (fakeAdminRoleSessionStore) RevokeSessionsForUser(context.Context, string) error {
+	return nil
+}
+
+// fakeTrackingSessionStore is fakeAdminRoleSessionStore plus a record of
+// every RevokeSessionsForUser call -- lets a test prove
+// handleAdminUpdateUser/handleAdminDeleteUser actually revoke the affected
+// user's live sessions, not just change the users row. A pointer receiver,
+// unlike fakeAdminRoleSessionStore, since it accumulates state the test
+// then asserts on.
+type fakeTrackingSessionStore struct {
+	revokedUserIDs []string
+	revokeErr      error
+}
+
+func (*fakeTrackingSessionStore) CreateSession(context.Context, string, time.Time, string, string) error {
+	return nil
+}
+func (*fakeTrackingSessionStore) ValidSession(context.Context, string) (bool, string, string, error) {
+	return true, domain.RoleAdmin, "admin1", nil
+}
+func (*fakeTrackingSessionStore) RevokeSession(context.Context, string) error { return nil }
+func (f *fakeTrackingSessionStore) RevokeSessionsForUser(_ context.Context, userID string) error {
+	if f.revokeErr != nil {
+		return f.revokeErr
+	}
+	f.revokedUserIDs = append(f.revokedUserIDs, userID)
+	return nil
+}
+
+// adminAuthedHandlerWithUsersAndSessions mirrors adminAuthedHandlerWithUsers
+// but lets a test supply its own ports.SessionStore (fakeTrackingSessionStore)
+// instead of the stock fakeAdminRoleSessionStore, so it can assert on which
+// userIDs were revoked.
+func adminAuthedHandlerWithUsersAndSessions(t *testing.T, store ports.UserStore, sessions ports.SessionStore) (*restapi.Handler, *http.Cookie) {
+	t.Helper()
+	h := restapi.New(restapi.Config{Users: store, Sessions: sessions})
+	return h, &http.Cookie{Name: "se_session", Value: "admin-test-token"}
+}
+
+// sessionEntry is one fakeRealSessionStore row -- the role/userID a real
+// sessions-table row would carry.
+type sessionEntry struct {
+	role, userID string
+}
+
+// fakeRealSessionStore is a minimal, fully-functional ports.SessionStore --
+// unlike fakeAdminRoleSessionStore/fakeTrackingSessionStore (which fake
+// just enough to authenticate every request as a fixed role), this one
+// actually tracks distinct tokens for distinct sessions, so a test can
+// prove ValidSession goes from true to false (not found) for one specific
+// token once RevokeSessionsForUser is called for its owning userID --
+// the real end-to-end behavior this feature exists for, same shape as
+// internal/adapters/restapi/auth.go's own in-memory sessionStore fallback.
+type fakeRealSessionStore struct {
+	sessions map[string]sessionEntry
+}
+
+func newFakeRealSessionStore() *fakeRealSessionStore {
+	return &fakeRealSessionStore{sessions: map[string]sessionEntry{}}
+}
+
+func (s *fakeRealSessionStore) CreateSession(_ context.Context, token string, _ time.Time, role, userID string) error {
+	s.sessions[token] = sessionEntry{role: role, userID: userID}
+	return nil
+}
+
+func (s *fakeRealSessionStore) ValidSession(_ context.Context, token string) (bool, string, string, error) {
+	rec, ok := s.sessions[token]
+	if !ok {
+		return false, "", "", nil
+	}
+	return true, rec.role, rec.userID, nil
+}
+
+func (s *fakeRealSessionStore) RevokeSession(_ context.Context, token string) error {
+	delete(s.sessions, token)
+	return nil
+}
+
+func (s *fakeRealSessionStore) RevokeSessionsForUser(_ context.Context, userID string) error {
+	for token, rec := range s.sessions {
+		if rec.userID == userID {
+			delete(s.sessions, token)
+		}
+	}
+	return nil
+}
 
 // adminAuthedHandlerWithUsers builds a Handler with store wired in as
 // Users and an admin session minted via fakeAdminRoleSessionStore (not a
@@ -733,6 +821,87 @@ func TestHandleAdminUpdateUser_DemoteLastAdminListErrorPropagates(t *testing.T) 
 	}
 }
 
+// TestHandleAdminUpdateUser_DemoteRevokesTargetSession proves demoting an
+// admin to a regular account also kills that account's existing live
+// session -- end to end, with a real (fake) session table: the demoted
+// user's own session token, valid before the PATCH, is rejected by
+// ValidSession immediately afterward, and the acting admin's own session
+// is left untouched.
+func TestHandleAdminUpdateUser_DemoteRevokesTargetSession(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{
+		newTestAdminUser("admin1", "root-admin"),
+		newTestAdminUser("target", "soon-demoted"),
+	}}
+	sessions := newFakeRealSessionStore()
+	ctx := context.Background()
+	if err := sessions.CreateSession(ctx, "admin-token", time.Now().Add(time.Hour), domain.RoleAdmin, "admin1"); err != nil {
+		t.Fatalf("seeding admin session: %v", err)
+	}
+	if err := sessions.CreateSession(ctx, "target-token", time.Now().Add(time.Hour), domain.RoleAdmin, "target"); err != nil {
+		t.Fatalf("seeding target session: %v", err)
+	}
+	h, cookie := adminAuthedHandlerWithUsersAndSessions(t, store, sessions)
+	cookie.Value = "admin-token"
+
+	body, _ := json.Marshal(map[string]interface{}{"is_admin": false})
+	req := httptest.NewRequest(http.MethodPatch, "/admin/api/users/target", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if valid, _, _, err := sessions.ValidSession(ctx, "target-token"); err != nil || valid {
+		t.Errorf("expected the demoted user's session to be revoked, got valid=%v err=%v", valid, err)
+	}
+	if valid, _, _, err := sessions.ValidSession(ctx, "admin-token"); err != nil || !valid {
+		t.Errorf("expected the acting admin's own session to remain valid, got valid=%v err=%v", valid, err)
+	}
+}
+
+// TestHandleAdminUpdateUser_PromoteDoesNotRevokeSession proves a promotion
+// (not a demotion) never touches the target's existing session -- only an
+// actual IsAdmin true->false transition should revoke anything.
+func TestHandleAdminUpdateUser_PromoteDoesNotRevokeSession(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{newTestUser("target", "alice")}}
+	sessions := &fakeTrackingSessionStore{}
+	h, cookie := adminAuthedHandlerWithUsersAndSessions(t, store, sessions)
+
+	body, _ := json.Marshal(map[string]interface{}{"is_admin": true})
+	req := httptest.NewRequest(http.MethodPatch, "/admin/api/users/target", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(sessions.revokedUserIDs) != 0 {
+		t.Errorf("expected no sessions revoked on a promotion, got %v", sessions.revokedUserIDs)
+	}
+}
+
+// TestHandleAdminUpdateUser_DemoteRevokeErrorPropagates proves a
+// RevokeSessionsForUser failure during a demotion surfaces as 500 rather
+// than silently reporting success while a stale admin session survives.
+func TestHandleAdminUpdateUser_DemoteRevokeErrorPropagates(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{
+		newTestAdminUser("admin1", "root-admin"),
+		newTestAdminUser("target", "soon-demoted"),
+	}}
+	sessions := &fakeTrackingSessionStore{revokeErr: errors.New("revoke failed")}
+	h, cookie := adminAuthedHandlerWithUsersAndSessions(t, store, sessions)
+
+	body, _ := json.Marshal(map[string]interface{}{"is_admin": false})
+	req := httptest.NewRequest(http.MethodPatch, "/admin/api/users/target", bytes.NewReader(body))
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 // --- handleAdminDeleteUser: DELETE ---
 
 func TestHandleAdminDeleteUser_Success(t *testing.T) {
@@ -846,6 +1015,56 @@ func TestHandleAdminDeleteUser_LastAdminListErrorPropagates(t *testing.T) {
 	}
 	h, cookie := adminAuthedHandlerWithUsers(t, store)
 	req := httptest.NewRequest(http.MethodDelete, "/admin/api/users/admin1", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("expected 500, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+// TestHandleAdminDeleteUser_RevokesTargetSession proves deleting a user
+// also kills that account's existing live session -- end to end, with a
+// real (fake) session table: the deleted user's own session token, valid
+// before the DELETE, is rejected by ValidSession immediately afterward,
+// unconditionally (the deleted account here is a regular, non-admin user,
+// proving revocation isn't limited to the admin-demotion path).
+func TestHandleAdminDeleteUser_RevokesTargetSession(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{newTestUser("target", "alice")}}
+	sessions := newFakeRealSessionStore()
+	ctx := context.Background()
+	if err := sessions.CreateSession(ctx, "admin-token", time.Now().Add(time.Hour), domain.RoleAdmin, "admin1"); err != nil {
+		t.Fatalf("seeding admin session: %v", err)
+	}
+	if err := sessions.CreateSession(ctx, "target-token", time.Now().Add(time.Hour), domain.RoleUser, "target"); err != nil {
+		t.Fatalf("seeding target session: %v", err)
+	}
+	h, cookie := adminAuthedHandlerWithUsersAndSessions(t, store, sessions)
+	cookie.Value = "admin-token"
+
+	req := httptest.NewRequest(http.MethodDelete, "/admin/api/users/target", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	if valid, _, _, err := sessions.ValidSession(ctx, "target-token"); err != nil || valid {
+		t.Errorf("expected the deleted user's session to be revoked, got valid=%v err=%v", valid, err)
+	}
+}
+
+// TestHandleAdminDeleteUser_RevokeErrorPropagates proves a
+// RevokeSessionsForUser failure during a delete surfaces as 500 rather
+// than silently reporting success while a stale session survives for a
+// now-deleted user row.
+func TestHandleAdminDeleteUser_RevokeErrorPropagates(t *testing.T) {
+	store := &fakeUserStore{users: []domain.User{newTestUser("target", "alice")}}
+	sessions := &fakeTrackingSessionStore{revokeErr: errors.New("revoke failed")}
+	h, cookie := adminAuthedHandlerWithUsersAndSessions(t, store, sessions)
+
+	req := httptest.NewRequest(http.MethodDelete, "/admin/api/users/target", nil)
 	req.AddCookie(cookie)
 	rec := httptest.NewRecorder()
 	h.RoutesAdmin().ServeHTTP(rec, req)

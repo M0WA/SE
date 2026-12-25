@@ -68,3 +68,22 @@ func TestMigrate_SeedContentDedupLockFailureSurfaces(t *testing.T) {
 		t.Error("expected migrate() to surface the content_dedup_lock seeding failure")
 	}
 }
+
+// TestMigrate_SeedPageRankLockFailureSurfaces mirrors
+// TestMigrate_SeedContentDedupLockFailureSurfaces for migrate()'s own
+// dispatch line for SeedPageRankLockSQL.
+func TestMigrate_SeedPageRankLockFailureSurfaces(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{
+		`DROP TABLE pagerank_lock`,
+		`CREATE VIEW pagerank_lock AS SELECT 1 AS id, false AS in_progress`,
+	} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.migrate(ctx); err == nil {
+		t.Error("expected migrate() to surface the pagerank_lock seeding failure")
+	}
+}

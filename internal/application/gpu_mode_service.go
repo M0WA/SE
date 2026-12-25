@@ -86,11 +86,47 @@ type GPUModeService struct {
 // just never gets auto-saved -- the video is still reachable via its
 // own ViewURL in the meantime, this is a best-effort convenience layered
 // on top, not the only way to reach it.
+//
+// terminal/lastSeenAt exist only so sweepGenerateJobsLocked can evict
+// this record once it's no longer useful -- see that function's own doc
+// comment for why eviction is keyed off them instead of a fixed window
+// like accountSwitches.
 type generateJobRecord struct {
 	userID string
 	chatID string
 	saved  bool
+
+	terminal   bool
+	lastSeenAt time.Time
 }
+
+// gpuModeGenerateJobTerminalTTL/gpuModeGenerateJobAbandonedTTL bound how
+// long generateJobs keeps a record after it stops being useful, so the
+// map doesn't grow without bound over a long-running process's lifetime
+// (unlike accountSwitches's fixed sliding window -- a good fit for a rate
+// limit, where every event is instantaneous -- a generation job's own
+// natural lifetime is unbounded: duration_seconds has no upper limit, see
+// cmd/gpu-control/generate.go). So eviction is keyed off how long it's
+// been since a GenerateResult call last touched the record (lastSeenAt),
+// not since it was created, and the two different windows reflect two
+// different kinds of staleness:
+//   - gpuModeGenerateJobTerminalTTL: once GenerateResult has observed a
+//     terminal status ("done" or "failed") for a job, this process has
+//     nothing left to do for it -- any save-to-account-files side effect
+//     already ran (or isn't going to). A client that keeps polling a
+//     finished job (e.g. re-checking status after a page reload) keeps
+//     refreshing lastSeenAt and so keeps the record alive; it's only
+//     evicted once nobody has asked about it for this long.
+//   - gpuModeGenerateJobAbandonedTTL: a job this process has never seen
+//     reach a terminal status -- including one nobody has polled even
+//     once since Generate submitted it -- gets a much longer grace period
+//     before being treated as abandoned, since evicting it early would
+//     lose the save-to-account-files side effect for a legitimately slow
+//     job a client simply hasn't checked on yet.
+const (
+	gpuModeGenerateJobTerminalTTL  = 30 * time.Minute
+	gpuModeGenerateJobAbandonedTTL = 24 * time.Hour
+)
 
 // NewGPUModeService wires the real dependencies -- tests construct a
 // GPUModeService literal directly to override now. files may be nil
@@ -357,10 +393,29 @@ func (s *GPUModeService) Generate(ctx context.Context, userID, chatID string, op
 	if err != nil {
 		return "", err
 	}
+	now := s.now()
 	s.mu.Lock()
-	s.generateJobs[jobID] = generateJobRecord{userID: userID, chatID: chatID}
+	s.sweepGenerateJobsLocked(now)
+	s.generateJobs[jobID] = generateJobRecord{userID: userID, chatID: chatID, lastSeenAt: now}
 	s.mu.Unlock()
 	return jobID, nil
+}
+
+// sweepGenerateJobsLocked drops generateJobs entries past their TTL (see
+// gpuModeGenerateJobTerminalTTL/gpuModeGenerateJobAbandonedTTL) -- caller
+// must hold s.mu. Mirrors recordAccountSwitchLocked's "sweep on every
+// access under the same lock" style, just keyed by lastSeenAt instead of
+// a fixed window of discrete events.
+func (s *GPUModeService) sweepGenerateJobsLocked(now time.Time) {
+	for id, rec := range s.generateJobs {
+		ttl := gpuModeGenerateJobAbandonedTTL
+		if rec.terminal {
+			ttl = gpuModeGenerateJobTerminalTTL
+		}
+		if now.Sub(rec.lastSeenAt) > ttl {
+			delete(s.generateJobs, id)
+		}
+	}
 }
 
 // GenerateResult is GET /vision/api/result's use case: polls the
@@ -385,8 +440,14 @@ func (s *GPUModeService) GenerateResult(ctx context.Context, userID, jobID strin
 	if !enabled {
 		return domain.GPUGenerateResult{}, ErrGPUModeNotEnabled
 	}
+	now := s.now()
 	s.mu.Lock()
+	s.sweepGenerateJobsLocked(now)
 	rec, known := s.generateJobs[jobID]
+	if known {
+		rec.lastSeenAt = now
+		s.generateJobs[jobID] = rec
+	}
 	s.mu.Unlock()
 	if known && rec.userID != userID {
 		return domain.GPUGenerateResult{}, ErrGPUGenerateJobNotOwned
@@ -395,10 +456,30 @@ func (s *GPUModeService) GenerateResult(ctx context.Context, userID, jobID strin
 	if err != nil {
 		return result, err
 	}
-	if result.Status == "done" {
+	switch result.Status {
+	case "done":
+		s.markGenerateJobTerminal(jobID)
 		result.FileID = s.saveGeneratedFileOnce(ctx, cfg, jobID, result)
+	case "failed":
+		s.markGenerateJobTerminal(jobID)
 	}
 	return result, nil
+}
+
+// markGenerateJobTerminal records that jobID has reached a terminal
+// status ("done" or "failed"), so sweepGenerateJobsLocked ages it out
+// via the much shorter gpuModeGenerateJobTerminalTTL instead of
+// gpuModeGenerateJobAbandonedTTL. Separate from saveGeneratedFileOnce's
+// own "saved" bookkeeping since a "failed" job never calls that at all,
+// and "done" must still be marked terminal even when saveGeneratedFileOnce
+// itself is a no-op (s.files == nil, or this is a repeat poll).
+func (s *GPUModeService) markGenerateJobTerminal(jobID string) {
+	s.mu.Lock()
+	if rec, ok := s.generateJobs[jobID]; ok {
+		rec.terminal = true
+		s.generateJobs[jobID] = rec
+	}
+	s.mu.Unlock()
 }
 
 // saveGeneratedFileOnce downloads a finished generation's own bytes and

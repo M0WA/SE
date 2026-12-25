@@ -225,7 +225,8 @@ func (fakeUserRoleSessionStore) CreateSession(context.Context, string, time.Time
 func (fakeUserRoleSessionStore) ValidSession(context.Context, string) (bool, string, string, error) {
 	return true, domain.RoleUser, "user1", nil
 }
-func (fakeUserRoleSessionStore) RevokeSession(context.Context, string) error { return nil }
+func (fakeUserRoleSessionStore) RevokeSession(context.Context, string) error         { return nil }
+func (fakeUserRoleSessionStore) RevokeSessionsForUser(context.Context, string) error { return nil }
 
 func TestHandleAccount_NotConfigured(t *testing.T) {
 	h := restapi.New(restapi.Config{Sessions: fakeUserRoleSessionStore{}})

@@ -50,7 +50,29 @@ func RunPageRankJob(ctx context.Context, repo ports.PageRankRepository) (PageRan
 // recompute is running and what it last found. settings may be nil
 // (bookkeeping skipped). On error, InProgress clears but other fields
 // are left as-is.
+//
+// status.InProgress is display-only and race-prone on its own -- the real
+// mutual exclusion is repo.TryAcquirePageRankLock, a conditional DB UPDATE
+// every process contends for. Loses that race: returns
+// ErrPageRankAlreadyRunning untouched, without ever calling LinkGraph/
+// UpdatePageRanks or writing status. This guards the identical hazard
+// RunContentDedupJobWithStatus's own lock was added for: cmd/crawl's
+// scheduler and admin's "recompute now" button running concurrently, each
+// writing back scores from a stale snapshot of the link graph.
 func RunPageRankJobWithStatus(ctx context.Context, repo ports.PageRankRepository, settings ports.SettingsStore) (PageRankRunResult, error) {
+	acquired, err := repo.TryAcquirePageRankLock(ctx)
+	if err != nil {
+		return PageRankRunResult{}, err
+	}
+	if !acquired {
+		return PageRankRunResult{}, ports.ErrPageRankAlreadyRunning
+	}
+	defer func() {
+		if releaseErr := repo.ReleasePageRankLock(ctx); releaseErr != nil {
+			log.Printf("releasing pagerank lock: %v", releaseErr)
+		}
+	}()
+
 	status := LoadPageRankStatus(ctx, settings)
 	status.InProgress = true
 	savePageRankStatus(ctx, settings, status)

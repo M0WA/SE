@@ -1057,6 +1057,9 @@ func (fakeEmptySessionUserIDStore) ValidSession(context.Context, string) (bool, 
 	return true, domain.RoleUser, "", nil
 }
 func (fakeEmptySessionUserIDStore) RevokeSession(context.Context, string) error { return nil }
+func (fakeEmptySessionUserIDStore) RevokeSessionsForUser(context.Context, string) error {
+	return nil
+}
 
 // TestHandleChat_EmptySessionUserIDGetsNoFileAccessToken proves
 // fileAccessTokenFor's userID=="" branch: an authenticated session that

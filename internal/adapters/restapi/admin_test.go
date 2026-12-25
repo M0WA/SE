@@ -4144,6 +4144,20 @@ type fakePageRankRepo struct {
 	linkGraphErr error
 	updated      map[string]float64
 	updateErr    error
+	// lockBusy makes TryAcquirePageRankLock report the lock already held --
+	// mirrors fakeContentDedupRepo's own field of the same name used by the
+	// content-dedup recompute handler's own lock-race test.
+	lockBusy     bool
+	releaseCalls int
+}
+
+func (f *fakePageRankRepo) TryAcquirePageRankLock(context.Context) (bool, error) {
+	return !f.lockBusy, nil
+}
+
+func (f *fakePageRankRepo) ReleasePageRankLock(context.Context) error {
+	f.releaseCalls++
+	return nil
 }
 
 func (f *fakePageRankRepo) LinkGraph(context.Context) (map[string][]string, error) {
@@ -4390,6 +4404,29 @@ func TestHandleAdminPageRankRecompute_LinkGraphError(t *testing.T) {
 	h.RoutesAdmin().ServeHTTP(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500, got %d", rec.Code)
+	}
+}
+
+// TestHandleAdminPageRankRecompute_AlreadyRunning proves a concurrent
+// recompute holding the DB-backed pagerank lock (cmd/crawl's own
+// scheduler, or another admin-server instance) is reported as 409, not
+// 500 -- same convention as the content-dedup recompute endpoint's own
+// lock-race test.
+func TestHandleAdminPageRankRecompute_AlreadyRunning(t *testing.T) {
+	prRepo := &fakePageRankRepo{lockBusy: true, graph: map[string][]string{"a": {"b"}, "b": {"a"}}}
+	h, cookie := adminAuthedHandlerWithPageRank(t, &fakeAdminRepo{}, prRepo, nil, nil)
+	req := httptest.NewRequest(http.MethodPost, "/admin/api/pagerank/recompute", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.RoutesAdmin().ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if prRepo.updated != nil {
+		t.Errorf("expected UpdatePageRanks never called when the lock is already held, got %v", prRepo.updated)
+	}
+	if prRepo.releaseCalls != 0 {
+		t.Errorf("expected no release call for a lock this call never acquired, got %d", prRepo.releaseCalls)
 	}
 }
 

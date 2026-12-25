@@ -118,7 +118,9 @@ func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map
 // connect opens one MCP client session against s, per its configured
 // Transport. env is set on the spawned process's environment for a
 // "stdio" server, unconditionally -- see ports.MCPToolProvider's own doc
-// comment on why this never reopens an injection surface.
+// comment on why this never reopens an injection surface. See
+// minimalStdioEnv for why that process never inherits this parent
+// process's own full environment.
 func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*serverConn, error) {
 	client := mcp.NewClient(&mcp.Implementation{Name: implementationName, Version: "1"}, nil)
 
@@ -133,10 +135,7 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 			return nil, fmt.Errorf("mcpclient: refusing \"stdio\" transport for a self-service (non-admin) server (id=%q)", s.ID)
 		}
 		cmd := exec.CommandContext(ctx, s.Command, s.Args...)
-		cmd.Env = os.Environ()
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
+		cmd.Env = minimalStdioEnv(env)
 		transport = &mcp.CommandTransport{Command: cmd}
 	case "http":
 		// Same belt-and-suspenders SSRF guard as httpchat/httpembed: a
@@ -162,6 +161,41 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 		return nil, err
 	}
 	return &serverConn{serverName: s.Name, session: sess}, nil
+}
+
+// minimalStdioEnv builds the environment for a spawned "stdio" MCP server
+// process from scratch, rather than inheriting this whole process's own
+// environment (os.Environ()) -- a stdio server runs as a real local child
+// process, and this backend's own environment carries secrets no spawned
+// tool server needs or should ever see (DB_DSN's live connection string,
+// SETTINGS_ENCRYPTION_KEY, the master key that decrypts every sealed
+// secret in the DB -- both loaded from packaging/searchengine.env via the
+// systemd units' EnvironmentFile=). ports.MCPToolProvider's own doc
+// comment frames env as carrying only narrow admin-configured
+// configuration for the spawned process; inheriting the full parent
+// environment on top of that grants a far bigger blast radius than
+// intended.
+//
+// The only inherited variable is PATH, since s.Command is very often a
+// bare command name (e.g. "npx", "python3") that exec.LookPath resolves
+// against it -- without PATH, nearly every admin-configured stdio server
+// would fail to even start. Every other admin-configured command-line
+// MCP server binary in this codebase (cmd/mcp-sandbox, cmd/mcp-audio,
+// cmd/mcp-agent) reads no other environment variable directly via
+// os.Getenv/os.LookupEnv, so nothing else needs to be carried over here;
+// cmd/local-mcp-agent does read its own LOCAL_MCP_AGENT_* variables, but
+// that binary is never spawned by this package -- it runs standalone on
+// an operator's own machine, polling se.mo-sys.de over HTTPS, never as a
+// child process of this backend.
+func minimalStdioEnv(env map[string]string) []string {
+	result := make([]string, 0, len(env)+1)
+	if path, ok := os.LookupEnv("PATH"); ok {
+		result = append(result, "PATH="+path)
+	}
+	for k, v := range env {
+		result = append(result, k+"="+v)
+	}
+	return result
 }
 
 // bearerTransport injects an "Authorization: Bearer <apiKey>" header into

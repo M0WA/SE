@@ -1807,13 +1807,19 @@ paths:
         Runs synchronously (unlike the bulk document delete, which is
         fire-and-forget) -- an admin clicking "force recalculation" is
         waiting to see this specific run's result, not just whether it
-        errored.
+        errored. Guarded by a DB-backed lock shared with cmd/crawl's own
+        periodic recompute, the same mutual-exclusion shape as
+        /admin/api/content-dedup/recompute: a concurrent run (this
+        instance's own scheduler, or another admin-server instance) holding
+        the lock is reported as 409, not run twice against the same corpus.
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PageRankRecomputeResult" }
+        "409":
+          description: A recompute is already running (triggered by this or another process).
         "503": { $ref: "#/components/responses/NotConfigured" }
 
   /admin/api/embeddings/recompute:

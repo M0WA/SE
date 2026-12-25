@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"math"
 	"sort"
 )
@@ -69,16 +70,23 @@ type TermScore struct {
 }
 
 // BM25TermScores is BM25ScoreDocument's per-term counterpart: the same total
-// score split by term. terms and postingsPerTerm must be parallel slices.
+// score split by term. terms and postingsPerTerm must be parallel slices --
+// a caller breaking that invariant is a programming bug, not a recoverable
+// runtime condition, so it panics immediately rather than silently
+// fabricating zero-value entries or indexing out of range.
 // Sorted by descending score.
 func BM25TermScores(terms []string, postingsPerTerm []PostingStats, k1, b float64) []TermScore {
 	if len(terms) == 0 {
 		return nil
 	}
+	if len(terms) != len(postingsPerTerm) {
+		panic(fmt.Sprintf("domain: BM25TermScores: terms and postingsPerTerm must be parallel slices, got %d terms and %d postings", len(terms), len(postingsPerTerm)))
+	}
 	out := make([]TermScore, len(terms))
-	for i, p := range postingsPerTerm {
+	for i, term := range terms {
+		p := postingsPerTerm[i]
 		out[i] = TermScore{
-			Term: terms[i], TermFreq: p.TermFreq, DocFreq: p.DocFreq, DocLength: p.DocLength,
+			Term: term, TermFreq: p.TermFreq, DocFreq: p.DocFreq, DocLength: p.DocLength,
 			Score: BM25Score(p, k1, b),
 		}
 	}

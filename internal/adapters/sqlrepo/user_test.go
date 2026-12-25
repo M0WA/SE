@@ -247,6 +247,60 @@ func TestDeleteUser_Success(t *testing.T) {
 	}
 }
 
+// TestDeleteUser_CascadesChatsFilesAndMCPServers proves DeleteUser's
+// explicit transaction actually removes a deleted user's chats,
+// uploaded_files (both chat-attached and standalone), and
+// user_mcp_servers rows -- not just orphans them -- under SQLite, where
+// this package never enables FK enforcement (see DeleteUser's own doc
+// comment).
+func TestDeleteUser_CascadesChatsFilesAndMCPServers(t *testing.T) {
+	repo := newTestRepo(t)
+	ctx := context.Background()
+	if err := repo.CreateUser(ctx, newUser("user1", "alice")); err != nil {
+		t.Fatalf("unexpected error creating user: %v", err)
+	}
+
+	chat, err := repo.CreateChat(ctx, domain.PersistedChat{OwnerUserID: "user1", Title: "chat1"})
+	if err != nil {
+		t.Fatalf("unexpected error creating chat: %v", err)
+	}
+	if _, err := repo.SaveFile(ctx, "user1", chat.ID, "attached.txt", "text/plain", []byte("data")); err != nil {
+		t.Fatalf("unexpected error saving chat-attached file: %v", err)
+	}
+	if _, err := repo.SaveFile(ctx, "user1", "", "standalone.txt", "text/plain", []byte("data")); err != nil {
+		t.Fatalf("unexpected error saving standalone file: %v", err)
+	}
+	if err := repo.CreateUserMCPServer(ctx, "user1", domain.MCPServer{ID: "srv1", Name: "srv", Transport: "stdio", Command: "echo"}); err != nil {
+		t.Fatalf("unexpected error creating user mcp server: %v", err)
+	}
+
+	if err := repo.DeleteUser(ctx, "user1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	chats, err := repo.ListChats(ctx, "user1")
+	if err != nil {
+		t.Fatalf("unexpected error listing chats: %v", err)
+	}
+	if len(chats) != 0 {
+		t.Errorf("expected no chats after user delete, got %+v", chats)
+	}
+	files, err := repo.ListFiles(ctx, "user1")
+	if err != nil {
+		t.Fatalf("unexpected error listing files: %v", err)
+	}
+	if len(files) != 0 {
+		t.Errorf("expected no uploaded files after user delete, got %+v", files)
+	}
+	servers, err := repo.ListUserMCPServers(ctx, "user1")
+	if err != nil {
+		t.Fatalf("unexpected error listing user mcp servers: %v", err)
+	}
+	if len(servers) != 0 {
+		t.Errorf("expected no user mcp servers after user delete, got %+v", servers)
+	}
+}
+
 func TestDeleteUser_NotFound(t *testing.T) {
 	repo := newTestRepo(t)
 	err := repo.DeleteUser(context.Background(), "missing")

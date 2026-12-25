@@ -122,7 +122,11 @@ const comfyViewURLPrefix = "/gpu/api/view?"
 // "/gpu/api/view?filename=...") against cfg.ControlBaseURL, streaming
 // the response straight through -- the caller must close body. Used to
 // serve a finished generation's video bytes to a browser without ever
-// exposing cmd/gpu-control (or ComfyUI behind it) directly.
+// exposing cmd/gpu-control (or ComfyUI behind it) directly. Uses its own
+// request-scoped client (viewAssetHTTPClient, viewAssetTimeout) rather
+// than the package's short-lived default -- see requestTimeout's doc
+// comment in client.go for why sharing that one here would silently
+// truncate a slow transfer.
 func (c *Client) ViewAsset(ctx context.Context, cfg domain.GPUModeSettings, viewURL string) (contentType string, body io.ReadCloser, err error) {
 	if !strings.HasPrefix(viewURL, comfyViewURLPrefix) {
 		return "", nil, fmt.Errorf("httpgpumode: unexpected view URL %q", viewURL)
@@ -137,7 +141,7 @@ func (c *Client) ViewAsset(ctx context.Context, cfg domain.GPUModeSettings, view
 	}
 	req.Header.Set(headerInternalToken, cfg.ControlAPIKey)
 
-	resp, err := c.httpClient().Do(req)
+	resp, err := c.viewAssetHTTPClient().Do(req)
 	if err != nil {
 		return "", nil, fmt.Errorf("httpgpumode: calling control service: %w", err)
 	}

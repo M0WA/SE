@@ -68,3 +68,16 @@ func (r *Repository) RevokeSession(ctx context.Context, token string) error {
 	}
 	return nil
 }
+
+// RevokeSessionsForUser deletes every session belonging to userID -- the
+// admin-demote/admin-delete path's counterpart to RevokeSession. The
+// sessions table has no foreign key on user_id (see dialect.go), so this
+// is the only thing that kills a now-stale session's old role/identity;
+// nothing cascades it automatically on any dialect. Revoking a user with
+// no live sessions is not an error.
+func (r *Repository) RevokeSessionsForUser(ctx context.Context, userID string) error {
+	if _, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return fmt.Errorf("revoking sessions for user: %w", err)
+	}
+	return nil
+}

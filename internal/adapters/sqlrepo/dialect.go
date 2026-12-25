@@ -22,6 +22,10 @@ type Dialect interface {
 	// SELECT-then-INSERT would race the same way CreateSchemaSQL's doc
 	// comment describes, so this is one insert-or-noop statement per dialect.
 	SeedContentDedupLockSQL() string
+	// SeedPageRankLockSQL is SeedContentDedupLockSQL's twin for
+	// pagerank_lock's own sentinel row -- same insert-or-noop shape, a
+	// separate table so the two locks are claimed/released independently.
+	SeedPageRankLockSQL() string
 	CreateSchemaSQL() []string
 	// RowLockSuffix is appended to a single-row SELECT inside a
 	// transaction to lock that row until commit (" FOR UPDATE" on
@@ -112,6 +116,9 @@ func (sqliteDialect) UpsertActiveChatModelSQL() string {
 }
 func (sqliteDialect) SeedContentDedupLockSQL() string {
 	return `INSERT OR IGNORE INTO content_dedup_lock (id, in_progress) VALUES (1, false)`
+}
+func (sqliteDialect) SeedPageRankLockSQL() string {
+	return `INSERT OR IGNORE INTO pagerank_lock (id, in_progress) VALUES (1, false)`
 }
 func (sqliteDialect) CreateSchemaSQL() []string {
 	return []string{
@@ -327,6 +334,13 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
 			id INTEGER PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
 		)`,
+		// pagerank_lock mirrors content_dedup_lock above, one row (id=1)
+		// claimed/cleared by TryAcquirePageRankLock/ReleasePageRankLock --
+		// see ports.PageRankRepository's doc comment for the race this
+		// guards (cmd/crawl's own scheduler vs. admin's "recompute now").
+		`CREATE TABLE IF NOT EXISTS pagerank_lock (
+			id INTEGER PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
+		)`,
 		`CREATE TABLE IF NOT EXISTS crawl_jobs (
 			id TEXT PRIMARY KEY, request TEXT NOT NULL, status TEXT NOT NULL,
 			pages_crawled INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
@@ -520,6 +534,9 @@ func (mysqlDialect) UpsertActiveChatModelSQL() string {
 func (mysqlDialect) SeedContentDedupLockSQL() string {
 	return `INSERT IGNORE INTO content_dedup_lock (id, in_progress) VALUES (1, false)`
 }
+func (mysqlDialect) SeedPageRankLockSQL() string {
+	return `INSERT IGNORE INTO pagerank_lock (id, in_progress) VALUES (1, false)`
+}
 func (mysqlDialect) CreateSchemaSQL() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS documents (
@@ -689,6 +706,10 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
 			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
 		) ENGINE=InnoDB`,
+		// See the sqlite dialect's pagerank_lock comment.
+		`CREATE TABLE IF NOT EXISTS pagerank_lock (
+			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
+		) ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS crawl_jobs (
 			id VARCHAR(64) PRIMARY KEY, request LONGTEXT NOT NULL, status VARCHAR(32) NOT NULL,
 			pages_crawled INT NOT NULL DEFAULT 0, error TEXT NOT NULL,
@@ -853,6 +874,9 @@ func (postgresDialect) UpsertActiveChatModelSQL() string {
 func (postgresDialect) SeedContentDedupLockSQL() string {
 	return `INSERT INTO content_dedup_lock (id, in_progress) VALUES (1, false) ON CONFLICT (id) DO NOTHING`
 }
+func (postgresDialect) SeedPageRankLockSQL() string {
+	return `INSERT INTO pagerank_lock (id, in_progress) VALUES (1, false) ON CONFLICT (id) DO NOTHING`
+}
 func (postgresDialect) CreateSchemaSQL() []string {
 	return []string{
 		`CREATE TABLE IF NOT EXISTS documents (
@@ -1013,6 +1037,10 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		)`,
 		// See the sqlite dialect's content_dedup_lock comment.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
+			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
+		)`,
+		// See the sqlite dialect's pagerank_lock comment.
+		`CREATE TABLE IF NOT EXISTS pagerank_lock (
 			id INT PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
 		)`,
 		`CREATE TABLE IF NOT EXISTS crawl_jobs (

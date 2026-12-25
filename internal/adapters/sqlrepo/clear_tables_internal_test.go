@@ -15,6 +15,7 @@ var keptTables = map[string]string{
 	"crawl_jobs":         "crawl history and live job state; crawl_job_pages (its page log) is cleared",
 	"document_jobs":      "upload queue: finished jobs are cleared by ClearContent, queued/running ones kept",
 	"content_dedup_lock": "single sentinel row for the dedup job lock, not content",
+	"pagerank_lock":      "single sentinel row for the pagerank recompute job lock, not content",
 	"chat_active_model":  "chat model selection, configuration of the chat feature",
 	"chat_models":        "admin allow-list of chat models",
 	"chats":              "users' saved chats, not indexed content",

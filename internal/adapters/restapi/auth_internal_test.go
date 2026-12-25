@@ -106,6 +106,57 @@ func TestSessionStore_RevokeInvalidatesSession(t *testing.T) {
 	}
 }
 
+// TestSessionStore_RevokeSessionsForUserInvalidatesOnlyThatUsersSessions
+// mirrors sqlrepo's TestSession_RevokeSessionsForUserInvalidatesOnlyThatUsersSessions
+// for the in-memory fallback store: both of one user's sessions are
+// revoked, while a different user's session and an admin session (userID
+// "") are left untouched.
+func TestSessionStore_RevokeSessionsForUserInvalidatesOnlyThatUsersSessions(t *testing.T) {
+	s := newSessionStore()
+	ctx := context.Background()
+	for _, c := range []struct {
+		token, role, userID string
+	}{
+		{"tok-target-1", domain.RoleUser, "user_target"},
+		{"tok-target-2", domain.RoleAdmin, "user_target"},
+		{"tok-other", domain.RoleUser, "user_other"},
+		{"tok-admin", domain.RoleAdmin, ""},
+	} {
+		if err := s.CreateSession(ctx, c.token, time.Now().Add(time.Hour), c.role, c.userID); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+
+	if err := s.RevokeSessionsForUser(ctx, "user_target"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	for _, tok := range []string{"tok-target-1", "tok-target-2"} {
+		if valid, _, _, err := s.ValidSession(ctx, tok); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		} else if valid {
+			t.Errorf("expected %q to be revoked", tok)
+		}
+	}
+	for _, tok := range []string{"tok-other", "tok-admin"} {
+		if valid, _, _, err := s.ValidSession(ctx, tok); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		} else if !valid {
+			t.Errorf("expected %q to remain valid", tok)
+		}
+	}
+}
+
+// TestSessionStore_RevokeSessionsForUserUnknownUserIsNotAnError mirrors
+// TestSessionStore_RevokeInvalidatesSession's "no-op on unknown" shape:
+// revoking a userID with no live sessions is not an error.
+func TestSessionStore_RevokeSessionsForUserUnknownUserIsNotAnError(t *testing.T) {
+	s := newSessionStore()
+	if err := s.RevokeSessionsForUser(context.Background(), "never-logged-in"); err != nil {
+		t.Errorf("unexpected error revoking an unknown user: %v", err)
+	}
+}
+
 // TestSafeNext covers safeNext's open-redirect guard: empty, "/", a
 // same-site path, and the off-site forms browsers will follow -- "//host",
 // "/\host" (backslash resolves like forward slash), "\\", and an absolute
