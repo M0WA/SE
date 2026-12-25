@@ -263,7 +263,26 @@ type runResult struct {
 // network narrowing, exactly today's behavior.
 func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient, toolSettings map[string]chatToolSetting) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-sandbox", Version: "1"}, nil)
+	pythonDesc, goDesc := baseToolDescriptions(network, installOnly)
 
+	switch {
+	case network && systemPackages:
+		pythonDesc, goDesc = withSystemPackagesSuffix(pythonDesc, goDesc)
+		registerToolsWithSystemPackages(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+	case network:
+		pythonDesc, goDesc = withPackagesSuffix(pythonDesc, goDesc)
+		registerToolsWithPackages(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+	default:
+		registerToolsPlain(server, runner, files, toolSettings, network, installOnly, pythonDesc, goDesc)
+	}
+	return server
+}
+
+// baseToolDescriptions builds run_python/run_go's shared description text
+// (network/file-attachment notes, before any packages/system_packages
+// mention) -- split out of newServer to keep that function's own cognitive
+// complexity down.
+func baseToolDescriptions(network, installOnly bool) (pythonDesc, goDesc string) {
 	networkNote := "This sandbox has NO network access -- any attempt to reach the network will fail."
 	switch {
 	case network && installOnly:
@@ -279,67 +298,83 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnl
 		"(a PDF, a .docx, an image, whatever), independent of network access: read it like an ordinary " +
 		"local file, using whatever library the task calls for."
 
-	pythonDesc := "Execute a Python script in a fresh, isolated sandbox and return its exit code, stdout, " +
+	pythonDesc = "Execute a Python script in a fresh, isolated sandbox and return its exit code, stdout, " +
 		"and stderr. Use this to actually run code -- to check that it works, to compute something " +
 		"precisely, or to verify your own reasoning -- rather than simulating execution in your head. " +
 		"Only the Python standard library is guaranteed available (no pip install). Nothing persists " +
 		"between calls -- each call gets a brand new sandbox with no files or state from any previous " +
 		"call. " + networkNote + fileIDsNote
-	goDesc := "Execute a Go program in a fresh, isolated sandbox and return its exit code, stdout, " +
+	goDesc = "Execute a Go program in a fresh, isolated sandbox and return its exit code, stdout, " +
 		"and stderr. Use this to actually run code -- to check that it works, to compute something " +
 		"precisely, or to verify your own reasoning -- rather than simulating execution in your head. " +
 		"The code must be a complete, runnable 'package main' file with a main() function. Only the " +
 		"Go standard library is guaranteed available -- there is no go.mod, so an import beyond stdlib " +
 		"will fail to resolve even if network access is enabled. Nothing persists between calls -- each " +
 		"call gets a brand new sandbox with no files or state from any previous call. " + networkNote + fileIDsNote
+	return pythonDesc, goDesc
+}
 
-	if network && systemPackages {
-		pythonDesc += " Pass \"packages\" to install extra pip packages before the script runs, if the standard " +
-			"library alone isn't enough. Pass \"system_packages\" (apt package names) for anything pip can't " +
-			"provide -- a real system tool/library the script shells out to or links against."
-		goDesc += " Pass \"packages\" (Go module import paths, optionally \"@version\") to \"go get\" them into a " +
-			"throwaway module before running, if the standard library alone isn't enough. Pass " +
-			"\"system_packages\" (apk package names) for anything beyond a Go module -- a real system tool " +
-			"the program shells out to."
-		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
-			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				if toolDisabled("run_python", toolSettings) {
-					return toolDisabledResult("run_python"), nil, nil
-				}
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
-			})
-		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
-			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
-				if toolDisabled("run_go", toolSettings) {
-					return toolDisabledResult("run_go"), nil, nil
-				}
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
-			})
-		return server
-	}
+// withSystemPackagesSuffix/withPackagesSuffix append the packages/
+// system_packages mention to each description -- split out of newServer for
+// the same reason as baseToolDescriptions.
+func withSystemPackagesSuffix(pythonDesc, goDesc string) (string, string) {
+	pythonDesc += " Pass \"packages\" to install extra pip packages before the script runs, if the standard " +
+		"library alone isn't enough. Pass \"system_packages\" (apt package names) for anything pip can't " +
+		"provide -- a real system tool/library the script shells out to or links against."
+	goDesc += " Pass \"packages\" (Go module import paths, optionally \"@version\") to \"go get\" them into a " +
+		"throwaway module before running, if the standard library alone isn't enough. Pass " +
+		"\"system_packages\" (apk package names) for anything beyond a Go module -- a real system tool " +
+		"the program shells out to."
+	return pythonDesc, goDesc
+}
 
-	if network {
-		pythonDesc += " Pass \"packages\" to install extra pip packages before the script runs, if the standard " +
-			"library alone isn't enough."
-		goDesc += " Pass \"packages\" (Go module import paths, optionally \"@version\") to \"go get\" them into a " +
-			"throwaway module before running, if the standard library alone isn't enough."
-		mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
-			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				if toolDisabled("run_python", toolSettings) {
-					return toolDisabledResult("run_python"), nil, nil
-				}
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
-			})
-		mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
-			func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
-				if toolDisabled("run_go", toolSettings) {
-					return toolDisabledResult("run_go"), nil, nil
-				}
-				return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
-			})
-		return server
-	}
+func withPackagesSuffix(pythonDesc, goDesc string) (string, string) {
+	pythonDesc += " Pass \"packages\" to install extra pip packages before the script runs, if the standard " +
+		"library alone isn't enough."
+	goDesc += " Pass \"packages\" (Go module import paths, optionally \"@version\") to \"go get\" them into a " +
+		"throwaway module before running, if the standard library alone isn't enough."
+	return pythonDesc, goDesc
+}
 
+// registerToolsWithSystemPackages/registerToolsWithPackages/registerToolsPlain
+// each add run_python/run_go with the args type matching their own feature
+// level -- split out of newServer for the same reason as
+// baseToolDescriptions above.
+func registerToolsWithSystemPackages(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
+	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
+		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
+			if toolDisabled("run_python", toolSettings) {
+				return toolDisabledResult("run_python"), nil, nil
+			}
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
+		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
+			if toolDisabled("run_go", toolSettings) {
+				return toolDisabledResult("run_go"), nil, nil
+			}
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
+		})
+}
+
+func registerToolsWithPackages(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
+	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
+		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
+			if toolDisabled("run_python", toolSettings) {
+				return toolDisabledResult("run_python"), nil, nil
+			}
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_python", toolSettings, network, installOnly)})
+		})
+	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
+		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
+			if toolDisabled("run_go", toolSettings) {
+				return toolDisabledResult("run_go"), nil, nil
+			}
+			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
+		})
+}
+
+func registerToolsPlain(server *mcp.Server, runner *dockersandbox.Runner, files *filesClient, toolSettings map[string]chatToolSetting, network, installOnly bool, pythonDesc, goDesc string) {
 	mcp.AddTool(server, &mcp.Tool{Name: "run_python", Description: pythonDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
 			if toolDisabled("run_python", toolSettings) {
@@ -354,8 +389,6 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnl
 			}
 			return runInSandbox(ctx, runner, files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: network, installOnly: effectiveInstallOnly("run_go", toolSettings, network, installOnly)})
 		})
-
-	return server
 }
 
 // sandboxRequest bundles everything runInSandbox needs about one call, so

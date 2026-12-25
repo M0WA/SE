@@ -1683,7 +1683,7 @@
   // (Enabled and Network access both true), per ChatToolSetting's own default-on rule.
   function toolSettingValue(tab, key) {
     const s = tab.toolSettings[key];
-    return { enabled: !s || s.enabled !== false, networkEnabled: !s || s.network_enabled !== false };
+    return { enabled: s?.enabled !== false, networkEnabled: s?.network_enabled !== false };
   }
 
   // setToolSetting applies one checkbox change for tool key on tab -- field is 'enabled' or

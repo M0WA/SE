@@ -3947,19 +3947,12 @@ func (r *Repository) GetMCPServerByID(ctx context.Context, id string) (domain.MC
 
 const userMCPServerColumns = "id, name, transport, command, args, base_url, api_key, enabled, prompt, require_approval, kind"
 
-// scanUserMCPServer is scanMCPServer's self-service sibling: the same
-// shared columns plus kind, the one column only user_mcp_servers has.
-func scanUserMCPServer(row scanner) (domain.MCPServer, error) {
-	var s domain.MCPServer
-	var args string
-	if err := row.Scan(&s.ID, &s.Name, &s.Transport, &s.Command, &args, &s.BaseURL, &s.APIKey, &s.Enabled, &s.Prompt, &s.RequireApproval, &s.Kind); err != nil {
-		return domain.MCPServer{}, err
-	}
-	if err := json.Unmarshal([]byte(args), &s.Args); err != nil {
-		return domain.MCPServer{}, fmt.Errorf("decoding args: %w", err)
-	}
-	return s, nil
-}
+// scanUserMCPServer is scanMCPServer's self-service sibling -- the scanned
+// column set is now identical between mcp_servers and user_mcp_servers
+// (userMCPServerColumns is kept as its own constant since the two tables'
+// full column lists still differ, e.g. user_id), so scanning itself is
+// just an alias rather than a duplicate function body.
+var scanUserMCPServer = scanMCPServer
 
 // ListUserMCPServers lists userID's own configured servers, ordered by name
 // -- same convention as ListMCPServers.

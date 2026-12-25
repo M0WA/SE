@@ -658,42 +658,64 @@ func effectiveWebSearch(endpoint domain.ChatEndpoint, opts ChatOptions) bool {
 // shares the exact same agent-scope/enabled filtering logic rather than
 // duplicating it.
 func (s *ChatService) selectActiveServers(ctx context.Context, agent domain.Agent, agentActive bool, opts ChatOptions) []domain.MCPServer {
-	var activeServers []domain.MCPServer
-	if s.mcpServers != nil {
-		if all, err := s.mcpServers.ListMCPServers(ctx); err == nil {
-			for _, srv := range all {
-				if srv.Enabled && (!agentActive || agent.AllowsServer(srv.ID)) {
-					activeServers = append(activeServers, srv)
-				}
-			}
-		}
-	}
-
-	// Self-service servers (ChatOptions.UserID) are appended AFTER the
-	// global catalog, unconditionally, never filtered by agent.AllowsServer
-	// (personal servers aren't subject to an Agent's scope). Global-first
-	// means a name collision favors the admin-configured server. Transport
-	// is force-checked to "http" here, not just trusted from storage --
-	// "stdio" grants real command execution and must never reach a
-	// regular user's own config. srv.SelfService = true is a second,
-	// independent layer of that same defense, enforced by mcpclient
-	// itself. Best-effort, same as ListMCPServers above.
-	if opts.UserID != "" && s.userMCPServers != nil {
-		if own, err := s.userMCPServers.ListUserMCPServers(ctx, opts.UserID); err == nil {
-			for _, srv := range own {
-				if srv.Enabled && srv.Transport == "http" {
-					srv.SelfService = true
-					activeServers = append(activeServers, srv)
-				}
-			}
-		}
-	}
+	activeServers := s.globalActiveServers(ctx, agent, agentActive)
+	activeServers = append(activeServers, s.selfServiceActiveServers(ctx, opts.UserID)...)
 
 	// Depth limit (defense in depth): a sub-run never sees cmd/mcp-agent.
 	if opts.SubAgent {
 		activeServers = withoutAgentServers(activeServers)
 	}
 	return activeServers
+}
+
+// globalActiveServers lists every admin-configured MCP server enabled and
+// in scope for agent (or every enabled one if agentActive is false) --
+// split out of selectActiveServers to keep that function's own cognitive
+// complexity down. Best-effort: a ListMCPServers error just means no
+// global server this turn, never a failed one.
+func (s *ChatService) globalActiveServers(ctx context.Context, agent domain.Agent, agentActive bool) []domain.MCPServer {
+	if s.mcpServers == nil {
+		return nil
+	}
+	all, err := s.mcpServers.ListMCPServers(ctx)
+	if err != nil {
+		return nil
+	}
+	var active []domain.MCPServer
+	for _, srv := range all {
+		if srv.Enabled && (!agentActive || agent.AllowsServer(srv.ID)) {
+			active = append(active, srv)
+		}
+	}
+	return active
+}
+
+// selfServiceActiveServers lists userID's own enabled "http"-transport MCP
+// servers -- appended AFTER the global catalog, unconditionally, never
+// filtered by agent.AllowsServer (personal servers aren't subject to an
+// Agent's scope); global-first means a name collision favors the
+// admin-configured server. Transport is force-checked to "http" here, not
+// just trusted from storage -- "stdio" grants real command execution and
+// must never reach a regular user's own config. srv.SelfService = true is
+// a second, independent layer of that same defense, enforced by mcpclient
+// itself. Best-effort, same as globalActiveServers. Split out of
+// selectActiveServers for the same reason as globalActiveServers.
+func (s *ChatService) selfServiceActiveServers(ctx context.Context, userID string) []domain.MCPServer {
+	if userID == "" || s.userMCPServers == nil {
+		return nil
+	}
+	own, err := s.userMCPServers.ListUserMCPServers(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	var active []domain.MCPServer
+	for _, srv := range own {
+		if srv.Enabled && srv.Transport == "http" {
+			srv.SelfService = true
+			active = append(active, srv)
+		}
+	}
+	return active
 }
 
 // ListAvailableTools discovers every MCP tool available to a turn with
