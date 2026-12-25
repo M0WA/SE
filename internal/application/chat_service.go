@@ -344,7 +344,7 @@ func (s *ChatService) Chat(ctx context.Context, history []domain.ChatMessage, op
 	// model already carries the active model's own MaxContextTokens (see
 	// applyActiveModel).
 	tokenUsage := TokenUsage{MaxContextTokens: model.MaxContextTokens}
-	leading := buildLeadingMessages(model, agent, activeServers, opts, useWebSearch, &tokenUsage)
+	leading := buildLeadingMessages(model, agent, activeServers, opts, &tokenUsage)
 	if len(leading) > 0 {
 		withLeading := make([]domain.ChatMessage, 0, len(leading)+len(messages))
 		withLeading = append(withLeading, leading...)
@@ -548,9 +548,9 @@ func (s *ChatService) buildMCPEnv(ctx context.Context, opts ChatOptions, useWebS
 	if opts.AgentAccessToken != "" && !opts.SubAgent {
 		env["SE_AGENT_API_TOKEN"] = opts.AgentAccessToken
 	}
-	// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn
-	// (see noWebSystemPrompt). cmd/mcp-sandbox reads it to confine its network to package
-	// installs when Web is off; a server that doesn't know it simply ignores it.
+	// SE_WEB_ENABLED tells every stdio server whether the Web toggle is on for this turn.
+	// mcp-vision/mcp-audio read it to refuse a hosted-model call that needs real internet
+	// access when Web is off; a server that doesn't know it simply ignores it.
 	env["SE_WEB_ENABLED"] = "0"
 	if useWebSearch {
 		env["SE_WEB_ENABLED"] = "1"
@@ -770,14 +770,13 @@ func (s *ChatService) ListAvailableTools(ctx context.Context, opts ChatOptions) 
 // (4) opts.UserCustomPrompt; (5) the active agent's own SystemPrompt (its
 // Description is never sent); (6) each active server's own Prompt, as its
 // own separate message, so it reaches the model before the first completion
-// call; (7) when the Web toggle is off, the fixed noWebSystemPrompt, last.
-// Built as one ordered slice so trimToBudget has a single well-defined
-// leading run to keep intact. Extracted out of Chat as a self-contained
-// chunk (see buildMCPEnv's doc comment for why): it only reads its
-// parameters and accumulates into tokenUsage, which Chat still owns and
-// passes in by pointer so the rest of the turn keeps seeing the running
-// total.
-func buildLeadingMessages(model domain.ChatModel, agent domain.Agent, activeServers []domain.MCPServer, opts ChatOptions, useWebSearch bool, tokenUsage *TokenUsage) []domain.ChatMessage {
+// call. Built as one ordered slice so trimToBudget has a single
+// well-defined leading run to keep intact. Extracted out of Chat as a
+// self-contained chunk (see buildMCPEnv's doc comment for why): it only
+// reads its parameters and accumulates into tokenUsage, which Chat still
+// owns and passes in by pointer so the rest of the turn keeps seeing the
+// running total.
+func buildLeadingMessages(model domain.ChatModel, agent domain.Agent, activeServers []domain.MCPServer, opts ChatOptions, tokenUsage *TokenUsage) []domain.ChatMessage {
 	var leading []domain.ChatMessage
 	if model.SystemPrompt != "" {
 		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: model.SystemPrompt}
@@ -808,13 +807,6 @@ func buildLeadingMessages(model domain.ChatModel, agent domain.Agent, activeServ
 			leading = append(leading, msg)
 			tokenUsage.ToolPromptTokens += estimateTokens([]domain.ChatMessage{msg})
 		}
-	}
-	// Last on purpose: see noWebSystemPrompt. Counted as a global prompt, it is
-	// built in and not admin- or user-editable.
-	if !useWebSearch {
-		msg := domain.ChatMessage{Role: domain.ChatRoleSystem, Content: noWebSystemPrompt}
-		leading = append(leading, msg)
-		tokenUsage.GlobalPromptTokens += estimateTokens([]domain.ChatMessage{msg})
 	}
 	return leading
 }

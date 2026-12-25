@@ -62,9 +62,18 @@ type serverConn struct {
 	session    *mcp.ClientSession
 }
 
+// toolRoute is where one model-facing tool name (Session.byTool's key)
+// actually routes: which server connection owns it, and the BARE name to
+// send over the wire to that server -- which, for a disambiguated name
+// (see Provider.Open), differs from the map key itself.
+type toolRoute struct {
+	conn     *serverConn
+	bareName string
+}
+
 // Session implements ports.MCPSession.
 type Session struct {
-	byTool map[string]*serverConn
+	byTool map[string]toolRoute
 	conns  []*serverConn
 }
 
@@ -73,10 +82,33 @@ var _ ports.MCPSession = (*Session)(nil)
 
 // Open implements ports.MCPToolProvider. Best-effort per server: one that
 // fails to connect or list its tools is skipped (logged), never fails the
-// whole turn. A tool name collision across two different active servers is
-// resolved by skipping (logging) the later one, never silently misrouting.
+// whole turn.
+//
+// A tool name collision across two different active servers (confirmed
+// real case: the built-in "files" server and an admin-configured relay
+// server can both expose "read_file") no longer drops the second tool --
+// every active server's declared bare name is still unique PER SERVER, so
+// dropping one made it entirely unreachable and invisible (not listed to
+// the model, not shown in GET /chat/mcp-tools) with no way for an admin to
+// even see or toggle it. Instead, the first server to register a given
+// bare name keeps it unchanged as the model-facing name
+// (domain.MCPTool.ModelName); the second (and any further) server
+// registering that same bare name gets a disambiguated model-facing name,
+// "<bareName>__<serverID>" -- double underscore so it reads cleanly in a
+// tool-call transcript (e.g. "read_file__mcp3" clearly answers "which
+// server"), and serverID is already restricted to lowercase
+// alphanumerics/underscores (see domain.mintSlugID), so the result is
+// always a valid function-name token for every chat-completions backend
+// this repo talks to (no slashes -- unlike the UNRELATED
+// "<serverID>/<ToolName>" key chat_service.go/account_chats.go use for
+// per-tool settings, which is never sent to a model). Session.byTool keys
+// on this model-facing name but still dispatches the MCP wire call using
+// the server's own bare name (toolRoute.bareName) -- only the
+// application-layer/model-facing identity is disambiguated, never what
+// reaches the server itself.
 func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map[string]string) (ports.MCPSession, []domain.MCPTool) {
-	session := &Session{byTool: map[string]*serverConn{}}
+	session := &Session{byTool: map[string]toolRoute{}}
+	seenBareNames := map[string]bool{}
 	var tools []domain.MCPTool
 	for _, s := range servers {
 		if !s.Enabled {
@@ -99,11 +131,13 @@ func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map
 
 		session.conns = append(session.conns, conn)
 		for _, t := range result.Tools {
-			if _, exists := session.byTool[t.Name]; exists {
-				log.Printf("mcpclient: tool %q from server %q collides with an already-registered tool from another active server, skipping", t.Name, s.Name)
-				continue
+			modelName := t.Name
+			if seenBareNames[t.Name] {
+				modelName = t.Name + "__" + s.ID
+				log.Printf("mcpclient: tool %q from server %q collides with an already-registered tool from another active server, exposing it to the model as %q instead", t.Name, s.Name, modelName)
 			}
-			session.byTool[t.Name] = conn
+			seenBareNames[t.Name] = true
+			session.byTool[modelName] = toolRoute{conn: conn, bareName: t.Name}
 			schema, err := json.Marshal(t.InputSchema)
 			if err != nil || len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
@@ -111,6 +145,7 @@ func (p *Provider) Open(ctx context.Context, servers []domain.MCPServer, env map
 			tools = append(tools, domain.MCPTool{
 				ServerID: s.ID, ServerName: s.Name,
 				Name: t.Name, Description: t.Description, InputSchema: schema,
+				ModelName: modelName,
 			})
 		}
 	}
@@ -229,12 +264,16 @@ func (t *bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(req)
 }
 
-// CallTool implements ports.MCPSession.
+// CallTool implements ports.MCPSession. toolName is the model-facing name
+// (domain.MCPTool.ModelName, as a tool_call.Name comes back from the
+// model) -- route.bareName, never toolName itself, is what actually goes
+// out over the MCP wire to the owning server.
 func (s *Session) CallTool(ctx context.Context, toolName, argumentsJSON string) (string, error) {
-	conn, ok := s.byTool[toolName]
+	route, ok := s.byTool[toolName]
 	if !ok {
 		return "", fmt.Errorf("mcpclient: no active tool named %q", toolName)
 	}
+	conn := route.conn
 
 	// SECURITY: argumentsJSON comes from the model's own output, which can be
 	// influenced by untrusted web content (indirect prompt injection). It's
@@ -253,7 +292,7 @@ func (s *Session) CallTool(ctx context.Context, toolName, argumentsJSON string) 
 	// so usage stays visible in one place rather than just the built-ins.
 	callCtx, cancel := context.WithTimeout(ctx, callTimeout)
 	defer cancel()
-	result, err := conn.session.CallTool(callCtx, &mcp.CallToolParams{Name: toolName, Arguments: args})
+	result, err := conn.session.CallTool(callCtx, &mcp.CallToolParams{Name: route.bareName, Arguments: args})
 	if err != nil {
 		log.Printf("mcpclient: tool %q (server %q) call failed: %v", toolName, conn.serverName, err)
 		return "", err

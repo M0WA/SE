@@ -82,7 +82,14 @@ type ToolDef struct {
 // ToolCallResult is the outcome of running one tool call this turn,
 // surfaced on ChatResult so the caller can decide how to show it.
 type ToolCallResult struct {
-	ToolName   string // may repeat across servers, but unique among tools offered this turn
+	// ToolName is the tool as the model called it -- normally the bare name
+	// its MCP server declared, but disambiguated as "<name>__<serverID>"
+	// when it collided with another active server's own tool of the same
+	// bare name this turn (see mcpclient.Provider.Open and
+	// application.modelFacingName); always unique among the tools actually
+	// offered this turn either way, even though the same bare name may
+	// occur on more than one configured server.
+	ToolName   string
 	ToolCallID string // correlates back to the ToolCall.ID it answers
 	Arguments  string // model-supplied raw JSON arguments, verbatim
 	Output     string // the tool's raw result content, as text

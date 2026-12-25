@@ -92,28 +92,18 @@ func main() {
 		token:   bootstrap.GetEnv("SE_FILES_API_TOKEN", ""),
 		http:    &http.Client{Timeout: 20 * time.Second},
 	}
-	// SE_WEB_ENABLED is set per turn by the chat service ("0" when the Web toggle is off). With
-	// -network on and Web off, the network is used only to install packages: the code itself
-	// runs with no network (dockersandbox.RunOptions.InstallOnlyNetwork). Unset or "1" keeps
-	// the admin's -network behavior unchanged.
-	installOnly := installOnlyFromEnv(*network)
 	// SE_CHAT_TOOL_SETTINGS_JSON is set per turn by the chat service (addChatToolSettingsEnv in
 	// internal/application/chat_service.go) -- this server's own run_python/run_go split as a
 	// per-tool enable + network-access override, keyed by bare tool name. Missing/empty/
 	// unparseable means no override at all: every tool behaves exactly as before this feature.
+	// This is the ONLY thing that can narrow a tool call to install-only network mode (see
+	// effectiveInstallOnly) -- there is no longer a per-turn/global source for it.
 	toolSettings := parseChatToolSettingsEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
-	server := newServer(runner, *network, *systemPackages, installOnly, files, toolSettings)
+	server := newServer(runner, *network, *systemPackages, files, toolSettings)
 
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		log.Fatal(err)
 	}
-}
-
-// installOnlyFromEnv reports whether this turn runs with the network confined to package installs:
-// -network is on and the chat service marked Web off for the turn (SE_WEB_ENABLED=0). An unset
-// or any other value leaves the admin's -network behavior unchanged.
-func installOnlyFromEnv(network bool) bool {
-	return network && bootstrap.GetEnv("SE_WEB_ENABLED", "") == "0"
 }
 
 // chatToolSetting is one tool's entry in SE_CHAT_TOOL_SETTINGS_JSON -- mirrors
@@ -162,20 +152,18 @@ func toolDisabledResult(toolName string) *mcp.CallToolResult {
 	}}}
 }
 
-// effectiveInstallOnly narrows installOnly on for one specific tool call when this chat has set
-// that tool's own network_enabled=false -- the same install-only-network mechanism
-// installOnlyFromEnv already uses for the per-turn Web toggle, just a second, per-tool reason to
-// apply it. A per-tool "network on" can never grant MORE than the admin's own -network ceiling:
-// if installOnly is already true (another reason narrowed it) or network itself is off, this is
-// a no-op, never an error.
-func effectiveInstallOnly(toolName string, toolSettings map[string]chatToolSetting, network, installOnly bool) bool {
-	if installOnly || !network {
-		return installOnly
+// effectiveInstallOnly reports whether one specific tool call runs with the network confined to
+// package installs: this chat has set that tool's own network_enabled=false in
+// SE_CHAT_TOOL_SETTINGS_JSON. This is the sole source of install-only mode -- there is no
+// per-turn/global baseline to OR in here. A per-tool "network on" can never grant MORE than the
+// admin's own -network ceiling: with network itself off, this is always a no-op, never an error,
+// since a tool call with no network has no network to narrow regardless.
+func effectiveInstallOnly(toolName string, toolSettings map[string]chatToolSetting, network bool) bool {
+	if !network {
+		return false
 	}
-	if setting, ok := toolSettings[toolName]; ok && !setting.NetworkEnabled {
-		return true
-	}
-	return false
+	setting, ok := toolSettings[toolName]
+	return ok && !setting.NetworkEnabled
 }
 
 // envBool/envDuration mirror bootstrap.GetEnv's own "env var, falling back to a default"
@@ -260,11 +248,15 @@ type runResult struct {
 // systemPackages is only meaningful when network is also true (see main's own -system-packages
 // flag doc and dockersandbox.RunOptions.SystemPackages). toolSettings is nil-safe (see
 // parseChatToolSettingsEnv) -- a nil/empty map leaves both tools fully enabled with no per-tool
-// network narrowing, exactly today's behavior.
-func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnly bool, files *filesClient, toolSettings map[string]chatToolSetting) *mcp.Server {
+// network narrowing, exactly today's behavior. Whether a given tool call runs install-only is
+// decided solely by toolSettings (see effectiveInstallOnly), so each tool's own description is
+// built from its own effectiveInstallOnly result rather than one shared value.
+func newServer(runner *dockersandbox.Runner, network, systemPackages bool, files *filesClient, toolSettings map[string]chatToolSetting) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{Name: "mcp-sandbox", Version: "1"}, nil)
-	pythonDesc, goDesc := baseToolDescriptions(network, installOnly)
-	env := toolEnv{runner: runner, files: files, toolSettings: toolSettings, network: network, installOnly: installOnly}
+	pythonDesc, goDesc := baseToolDescriptions(network,
+		effectiveInstallOnly("run_python", toolSettings, network),
+		effectiveInstallOnly("run_go", toolSettings, network))
+	env := toolEnv{runner: runner, files: files, toolSettings: toolSettings, network: network}
 
 	switch {
 	case network && systemPackages:
@@ -279,21 +271,12 @@ func newServer(runner *dockersandbox.Runner, network, systemPackages, installOnl
 	return server
 }
 
-// baseToolDescriptions builds run_python/run_go's shared description text
-// (network/file-attachment notes, before any packages/system_packages
-// mention) -- split out of newServer to keep that function's own cognitive
-// complexity down.
-func baseToolDescriptions(network, installOnly bool) (pythonDesc, goDesc string) {
-	networkNote := "This sandbox has NO network access -- any attempt to reach the network will fail."
-	switch {
-	case network && installOnly:
-		networkNote = "Internet access is switched off for this conversation, so the code you run has NO network " +
-			"access -- any attempt to reach the network will fail. The network is available only to install " +
-			"the packages listed in \"packages\" before the code starts; do not try to work around this."
-	case network:
-		networkNote = "This sandbox DOES have network access."
-	}
-
+// baseToolDescriptions builds run_python/run_go's description text (network/file-attachment
+// notes, before any packages/system_packages mention) -- split out of newServer to keep that
+// function's own cognitive complexity down. pythonInstallOnly/goInstallOnly are each that tool's
+// own effectiveInstallOnly result, since the two tools can be narrowed independently (each has its
+// own entry in SE_CHAT_TOOL_SETTINGS_JSON).
+func baseToolDescriptions(network, pythonInstallOnly, goInstallOnly bool) (pythonDesc, goDesc string) {
 	fileIDsNote := " Pass \"file_ids\" (ids from list_files) to make any of the current user's own files " +
 		"available in the working directory under their real filenames -- this works for any file type " +
 		"(a PDF, a .docx, an image, whatever), independent of network access: read it like an ordinary " +
@@ -304,15 +287,31 @@ func baseToolDescriptions(network, installOnly bool) (pythonDesc, goDesc string)
 		"precisely, or to verify your own reasoning -- rather than simulating execution in your head. " +
 		"Only the Python standard library is guaranteed available (no pip install). Nothing persists " +
 		"between calls -- each call gets a brand new sandbox with no files or state from any previous " +
-		"call. " + networkNote + fileIDsNote
+		"call. " + networkNoteFor(network, pythonInstallOnly) + fileIDsNote
 	goDesc = "Execute a Go program in a fresh, isolated sandbox and return its exit code, stdout, " +
 		"and stderr. Use this to actually run code -- to check that it works, to compute something " +
 		"precisely, or to verify your own reasoning -- rather than simulating execution in your head. " +
 		"The code must be a complete, runnable 'package main' file with a main() function. Only the " +
 		"Go standard library is guaranteed available -- there is no go.mod, so an import beyond stdlib " +
 		"will fail to resolve even if network access is enabled. Nothing persists between calls -- each " +
-		"call gets a brand new sandbox with no files or state from any previous call. " + networkNote + fileIDsNote
+		"call gets a brand new sandbox with no files or state from any previous call. " + networkNoteFor(network, goInstallOnly) + fileIDsNote
 	return pythonDesc, goDesc
+}
+
+// networkNoteFor builds one tool's own network-access sentence, reflecting that specific tool's
+// effectiveInstallOnly result -- split out of baseToolDescriptions since it's computed once per
+// tool now rather than once for both.
+func networkNoteFor(network, installOnly bool) string {
+	switch {
+	case network && installOnly:
+		return "Internet access has been switched off for this specific tool, so the code you run has NO " +
+			"network access -- any attempt to reach the network will fail. The network is available only to " +
+			"install the packages listed in \"packages\" before the code starts; do not try to work around this."
+	case network:
+		return "This sandbox DOES have network access."
+	default:
+		return "This sandbox has NO network access -- any attempt to reach the network will fail."
+	}
 }
 
 // withSystemPackagesSuffix/withPackagesSuffix append the packages/
@@ -346,7 +345,6 @@ type toolEnv struct {
 	files        *filesClient
 	toolSettings map[string]chatToolSetting
 	network      bool
-	installOnly  bool
 }
 
 // registerToolsWithSystemPackages/registerToolsWithPackages/registerToolsPlain
@@ -359,14 +357,14 @@ func registerToolsWithSystemPackages(server *mcp.Server, env toolEnv, pythonDesc
 			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithSystemPackages) (*mcp.CallToolResult, any, error) {
 			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: args.SystemPackages, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network)})
 		})
 }
 
@@ -376,14 +374,14 @@ func registerToolsWithPackages(server *mcp.Server, env toolEnv, pythonDesc, goDe
 			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgsWithPackages) (*mcp.CallToolResult, any, error) {
 			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: args.Packages, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network)})
 		})
 }
 
@@ -393,14 +391,14 @@ func registerToolsPlain(server *mcp.Server, env toolEnv, pythonDesc, goDesc stri
 			if toolDisabled("run_python", env.toolSettings) {
 				return toolDisabledResult("run_python"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Python, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_python", env.toolSettings, env.network)})
 		})
 	mcp.AddTool(server, &mcp.Tool{Name: "run_go", Description: goDesc},
 		func(ctx context.Context, req *mcp.CallToolRequest, args runArgs) (*mcp.CallToolResult, any, error) {
 			if toolDisabled("run_go", env.toolSettings) {
 				return toolDisabledResult("run_go"), nil, nil
 			}
-			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network, env.installOnly)})
+			return runInSandbox(ctx, env.runner, env.files, sandboxRequest{lang: dockersandbox.Go, code: args.Code, packages: nil, systemPackages: nil, fileIDs: args.FileIDs, network: env.network, installOnly: effectiveInstallOnly("run_go", env.toolSettings, env.network)})
 		})
 }
 
