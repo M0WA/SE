@@ -22,8 +22,10 @@ import (
 
 // connectTimeout bounds how long connecting to (and initializing a session
 // with, and listing tools from) one configured server may take -- so one
-// misbehaving dependency can never hang a whole chat turn.
-const connectTimeout = 10 * time.Second
+// misbehaving dependency can never hang a whole chat turn. A var, not a
+// const, so a test can shrink it instead of actually waiting 10 real
+// seconds.
+var connectTimeout = 10 * time.Second
 
 // callTimeout bounds a single CallTool round-trip -- the ceiling a server's
 // own tool logic can never exceed, independent of whatever -timeout an
@@ -145,7 +147,22 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 		if !netguard.ConfiguredEndpointURLAllowed(s.BaseURL) {
 			return nil, fmt.Errorf("mcpclient: endpoint URL is not allowed: %s", s.BaseURL)
 		}
-		httpClient := &http.Client{Timeout: connectTimeout, Transport: netguard.ConfiguredEndpointTransport()}
+		// No http.Client.Timeout here, deliberately: this one client is
+		// reused by the go-sdk for every request over the session's whole
+		// lifetime, not just Connect -- ListTools and, above all, CallTool
+		// (callTimeout, 5 minutes) run through it too. A real bug this
+		// fixes: setting Timeout: connectTimeout here capped every single
+		// tools/call at 10s as well, since http.Client.Timeout and a
+		// request's own context deadline both apply and whichever is
+		// shorter wins -- a real relay tool call (which can legitimately
+		// wait minutes for a human's local host-agent to actually run a
+		// command) always lost to it, failing with "Client.Timeout
+		// exceeded while awaiting headers" well before relayToolCallTimeout
+		// or callTimeout ever got a chance to fire. Every actual call
+		// already carries its own explicit context deadline (connectCtx,
+		// listCtx in Open, callCtx in CallTool below) -- no blanket
+		// Client-wide ceiling is needed, or correct, on top of those.
+		httpClient := &http.Client{Transport: netguard.ConfiguredEndpointTransport()}
 		if s.APIKey != "" {
 			httpClient.Transport = &bearerTransport{apiKey: s.APIKey, base: netguard.ConfiguredEndpointTransport()}
 		}
