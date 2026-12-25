@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.137 - 2026-12-25
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* fix: chat sent an MCP server's sealed API key ciphertext as its Bearer token by @M0WA in https://github.com/M0WA/SE/pull/509
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.136...v4.13.137
+
+
 ## v4.13.136 - 2026-12-24
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
