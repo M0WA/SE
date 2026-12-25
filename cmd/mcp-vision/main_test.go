@@ -11,7 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"searchengine/internal/adapters/mcptoolsettings"
+	"searchengine/internal/adapters/mcpshared"
 )
 
 // connectedTestServer wires newServer's mcp.Server to a real mcp.Client
@@ -921,16 +921,16 @@ func TestNewServer_ExposesBothTools(t *testing.T) {
 }
 
 func TestParseChatToolSettingsEnv(t *testing.T) {
-	if got := mcptoolsettings.ParseEnv(""); got != nil {
+	if got := mcpshared.ParseEnv(""); got != nil {
 		t.Errorf("expected nil for an empty env var, got %+v", got)
 	}
-	if got := mcptoolsettings.ParseEnv("not json"); got != nil {
+	if got := mcpshared.ParseEnv("not json"); got != nil {
 		t.Errorf("expected nil for an unparseable env var, got %+v", got)
 	}
-	got := mcptoolsettings.ParseEnv(`{"vision_similarity":{"enabled":true,"network_enabled":false}}`)
-	want := map[string]mcptoolsettings.ToolSetting{"vision_similarity": {Enabled: true, NetworkEnabled: false}}
+	got := mcpshared.ParseEnv(`{"vision_similarity":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]mcpshared.ToolSetting{"vision_similarity": {Enabled: true, NetworkEnabled: false}}
 	if len(got) != len(want) || got["vision_similarity"] != want["vision_similarity"] {
-		t.Errorf("mcptoolsettings.ParseEnv(...) = %+v, want %+v", got, want)
+		t.Errorf("mcpshared.ParseEnv(...) = %+v, want %+v", got, want)
 	}
 }
 
@@ -938,7 +938,7 @@ func TestNetworkOff(t *testing.T) {
 	if networkOff("vision_similarity", nil) {
 		t.Error("expected a nil settings map to leave every tool network-enabled")
 	}
-	settings := map[string]mcptoolsettings.ToolSetting{"vision_similarity": {NetworkEnabled: false}, "vision_caption": {NetworkEnabled: true}}
+	settings := map[string]mcpshared.ToolSetting{"vision_similarity": {NetworkEnabled: false}, "vision_caption": {NetworkEnabled: true}}
 	if !networkOff("vision_similarity", settings) {
 		t.Error("expected vision_similarity to be network-off")
 	}

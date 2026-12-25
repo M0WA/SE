@@ -39,7 +39,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"searchengine/internal/adapters/mcptoolsettings"
+	"searchengine/internal/adapters/mcpshared"
 	"searchengine/internal/bootstrap"
 )
 
@@ -88,7 +88,7 @@ func main() {
 	// ("transcribe") -- same mechanism cmd/mcp-sandbox already uses for its own per-tool network
 	// gating. Missing/empty/unparseable means no override at all: the tool behaves as fully
 	// network-enabled.
-	toolSettings := mcptoolsettings.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
+	toolSettings := mcpshared.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	transcribe := &transcribeTool{
 		networkOff: networkOff("transcribe", toolSettings),
 		files:      files,
@@ -109,7 +109,7 @@ func main() {
 // toolSettings -- mirrors cmd/mcp-sandbox's own codeNetworkFor "ok && !NetworkEnabled"
 // convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
 // default-on contract.
-func networkOff(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting) bool {
+func networkOff(toolName string, toolSettings map[string]mcpshared.ToolSetting) bool {
 	setting, ok := toolSettings[toolName]
 	return ok && !setting.NetworkEnabled
 }
@@ -133,17 +133,10 @@ func newServer(transcribe *transcribeTool) *mcp.Server {
 			"service. Reports itself unavailable if the admin hasn't configured a transcription endpoint on " +
 			"the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args transcribeArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(transcribe.run(ctx, args))
+		return mcpshared.ToolResult(transcribe.run(ctx, args))
 	})
 
 	return server
-}
-
-func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 }
 
 // errNoToken mirrors cmd/mcp-files' identical message.

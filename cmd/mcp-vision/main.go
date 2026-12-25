@@ -37,7 +37,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"searchengine/internal/adapters/mcptoolsettings"
+	"searchengine/internal/adapters/mcpshared"
 	"searchengine/internal/adapters/netguard"
 	"searchengine/internal/bootstrap"
 )
@@ -114,7 +114,7 @@ func main() {
 	// behaves as fully network-enabled. The "vision" server is not gated as a whole -- vision_similarity
 	// on an attached image only searches this instance's own index -- so each tool checks its own
 	// setting for what actually needs the internet.
-	toolSettings := mcptoolsettings.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
+	toolSettings := mcpshared.ParseEnv(bootstrap.GetEnv("SE_CHAT_TOOL_SETTINGS_JSON", ""))
 	similarity := &similarityTool{
 		networkOff: networkOff("vision_similarity", toolSettings),
 		files:      files,
@@ -146,7 +146,7 @@ func main() {
 // toolSettings -- mirrors cmd/mcp-sandbox's own codeNetworkFor "ok && !NetworkEnabled"
 // convention: a missing entry defaults to network enabled, matching domain.ChatToolSetting's own
 // default-on contract.
-func networkOff(toolName string, toolSettings map[string]mcptoolsettings.ToolSetting) bool {
+func networkOff(toolName string, toolSettings map[string]mcpshared.ToolSetting) bool {
 	setting, ok := toolSettings[toolName]
 	return ok && !setting.NetworkEnabled
 }
@@ -173,7 +173,7 @@ func newServer(similarity *similarityTool, caption *captionTool) *mcp.Server {
 			"tool's own Network access switched off; a pasted image_url needs that Network access checkbox " +
 			"on. Reports itself unavailable if the admin hasn't enabled this on the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args visionSimilarityArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(similarity.run(ctx, args))
+		return mcpshared.ToolResult(similarity.run(ctx, args))
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -186,17 +186,10 @@ func newServer(similarity *similarityTool, caption *captionTool) *mcp.Server {
 			"hosted service. Reports itself unavailable if the admin hasn't configured a captioning endpoint " +
 			"on the Chat settings page.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args visionCaptionArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(caption.run(ctx, args))
+		return mcpshared.ToolResult(caption.run(ctx, args))
 	})
 
 	return server
-}
-
-func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
 }
 
 // errNoToken mirrors cmd/mcp-files' identical message.

@@ -1,20 +1,20 @@
-package mcptoolsettings_test
+package mcpshared_test
 
 import (
 	"testing"
 
-	"searchengine/internal/adapters/mcptoolsettings"
+	"searchengine/internal/adapters/mcpshared"
 )
 
 func TestParseEnv(t *testing.T) {
-	if got := mcptoolsettings.ParseEnv(""); got != nil {
+	if got := mcpshared.ParseEnv(""); got != nil {
 		t.Errorf("expected nil for an empty env var, got %+v", got)
 	}
-	if got := mcptoolsettings.ParseEnv("not json"); got != nil {
+	if got := mcpshared.ParseEnv("not json"); got != nil {
 		t.Errorf("expected nil for an unparseable env var, got %+v", got)
 	}
-	got := mcptoolsettings.ParseEnv(`{"run_python":{"enabled":false,"network_enabled":true},"run_go":{"enabled":true,"network_enabled":false}}`)
-	want := map[string]mcptoolsettings.ToolSetting{
+	got := mcpshared.ParseEnv(`{"run_python":{"enabled":false,"network_enabled":true},"run_go":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]mcpshared.ToolSetting{
 		"run_python": {Enabled: false, NetworkEnabled: true},
 		"run_go":     {Enabled: true, NetworkEnabled: false},
 	}

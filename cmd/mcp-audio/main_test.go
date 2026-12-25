@@ -13,7 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"searchengine/internal/adapters/mcptoolsettings"
+	"searchengine/internal/adapters/mcpshared"
 )
 
 // connectedTestServer wires newServer's mcp.Server to a real mcp.Client over
@@ -421,16 +421,16 @@ func TestNewServer_ExposesTranscribe(t *testing.T) {
 }
 
 func TestParseChatToolSettingsEnv(t *testing.T) {
-	if got := mcptoolsettings.ParseEnv(""); got != nil {
+	if got := mcpshared.ParseEnv(""); got != nil {
 		t.Errorf("expected nil for an empty env var, got %+v", got)
 	}
-	if got := mcptoolsettings.ParseEnv("not json"); got != nil {
+	if got := mcpshared.ParseEnv("not json"); got != nil {
 		t.Errorf("expected nil for an unparseable env var, got %+v", got)
 	}
-	got := mcptoolsettings.ParseEnv(`{"transcribe":{"enabled":true,"network_enabled":false}}`)
-	want := map[string]mcptoolsettings.ToolSetting{"transcribe": {Enabled: true, NetworkEnabled: false}}
+	got := mcpshared.ParseEnv(`{"transcribe":{"enabled":true,"network_enabled":false}}`)
+	want := map[string]mcpshared.ToolSetting{"transcribe": {Enabled: true, NetworkEnabled: false}}
 	if len(got) != len(want) || got["transcribe"] != want["transcribe"] {
-		t.Errorf("mcptoolsettings.ParseEnv(...) = %+v, want %+v", got, want)
+		t.Errorf("mcpshared.ParseEnv(...) = %+v, want %+v", got, want)
 	}
 }
 
@@ -438,7 +438,7 @@ func TestNetworkOff(t *testing.T) {
 	if networkOff("transcribe", nil) {
 		t.Error("expected a nil settings map to leave the tool network-enabled")
 	}
-	settings := map[string]mcptoolsettings.ToolSetting{"transcribe": {NetworkEnabled: false}}
+	settings := map[string]mcpshared.ToolSetting{"transcribe": {NetworkEnabled: false}}
 	if !networkOff("transcribe", settings) {
 		t.Error("expected transcribe to be network-off")
 	}

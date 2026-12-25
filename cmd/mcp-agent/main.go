@@ -41,6 +41,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"searchengine/internal/adapters/mcpshared"
 	"searchengine/internal/bootstrap"
 )
 
@@ -180,7 +181,7 @@ func newServer(c *client) *mcp.Server {
 			"instructions -- and the same tools as you except ask_agent/ask_agents. Sub-agents cannot spawn further " +
 			"agents. Optional \"agent\" selects an admin-configured agent by id or name.",
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args askAgentArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.askAgent(ctx, args))
+		return mcpshared.ToolResult(c.askAgent(ctx, args))
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
@@ -192,7 +193,7 @@ func newServer(c *client) *mcp.Server {
 			"Sub-agents cannot spawn further agents. Each task's optional \"agent\" selects an admin-configured "+
 			"agent by id or name. At most %d tasks per call.", c.cfg.maxTasks),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, args askAgentsArgs) (*mcp.CallToolResult, any, error) {
-		return toolResult(c.askAgents(ctx, args.Tasks))
+		return mcpshared.ToolResult(c.askAgents(ctx, args.Tasks))
 	})
 
 	return server
@@ -200,13 +201,6 @@ func newServer(c *client) *mcp.Server {
 
 // toolResult wraps a (text, error) pair into an MCP tool result --
 // IsError only for a genuine call failure, never ordinary content.
-func toolResult(text string, err error) (*mcp.CallToolResult, any, error) {
-	if err != nil {
-		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}, nil, nil
-	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, nil, nil
-}
-
 // errNoToken is returned when no token was configured (SE_AGENT_API_TOKEN
 // unset) -- a clear, expected message rather than a confusing 401. It
 // contains "signed-in" so the e2e check treats it as an auth-related skip.
