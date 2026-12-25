@@ -362,10 +362,25 @@ func main() {
 	}
 }
 
+// maxCheckRuntime is a hard backstop, independent of any deadline an
+// individual check's own polling loop sets for itself (the longest today,
+// chatJobDeadline, is ~11 minutes): a real run once looked stuck for over
+// an hour with zero server-side log output (a healthy, merely slow, chat
+// completion logs nothing either -- only a notable event like an error or
+// an MCP tool call does), and there was no way from the outside to tell
+// "still working" from "will never return." runChecks now guarantees that
+// distinction always has an answer, however a future check is written. A
+// var, not a const, so a test can shrink it instead of actually waiting 15
+// real minutes.
+var maxCheckRuntime = 15 * time.Minute
+
 func runChecks(checks []check) (passed, failed, skipped int) {
 	for _, chk := range checks {
+		// Printed BEFORE chk.run() -- see maxCheckRuntime's own doc comment
+		// for why a check in flight is otherwise invisible from the outside.
+		fmt.Printf("RUN   %-45s %s\n", chk.name, time.Now().Format("15:04:05"))
 		start := time.Now()
-		err := chk.run()
+		err := runWithCeiling(chk.run)
 		elapsed := time.Since(start).Round(time.Millisecond)
 		switch {
 		case errors.Is(err, errSkip):
@@ -380,6 +395,26 @@ func runChecks(checks []check) (passed, failed, skipped int) {
 		}
 	}
 	return passed, failed, skipped
+}
+
+// runWithCeiling runs fn to completion, unless it is still running after
+// maxCheckRuntime -- in which case it reports a clear timeout error and
+// returns at once, instead of blocking the whole program forever. fn's own
+// goroutine is abandoned in that case (this package has no per-check
+// context to cancel the underlying HTTP call with -- the request's own
+// http.Client.Timeout, at most *timeout, still bounds it independently and
+// the process exits soon after the final report anyway, so the leak is
+// bounded and harmless). See maxCheckRuntime's own doc comment for why
+// this backstop exists.
+func runWithCeiling(fn func() error) error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(maxCheckRuntime):
+		return fmt.Errorf("exceeded the %s hard ceiling for one check -- treating as stuck, not waiting any longer", maxCheckRuntime)
+	}
 }
 
 func unwrapSkip(err error) string {
