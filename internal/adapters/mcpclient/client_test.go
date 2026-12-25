@@ -186,33 +186,84 @@ func TestProvider_Open_SelfServiceStdio_RefusedEvenWithAValidCommand(t *testing.
 	}
 }
 
-// TestProvider_Open_ToolNameCollision_LaterServerSkipped proves two active
-// servers exposing the SAME tool name never silently misroute -- the
-// later-discovered one is skipped (logged), keeping the first server's tool.
-func TestProvider_Open_ToolNameCollision_LaterServerSkipped(t *testing.T) {
-	command, args := stdioServerCommand()
-	first := domain.MCPServer{ID: "s1", Name: "first", Transport: "stdio", Command: command, Args: args, Enabled: true}
-	second := domain.MCPServer{ID: "s2", Name: "second", Transport: "stdio", Command: command, Args: args, Enabled: true}
+// newToolHTTPServer spins up a minimal Streamable-HTTP MCP server exposing
+// one "echo_<suffix>"-style reply tool for each name given, each returning
+// "<suffix>:<message>" so a test can tell which server actually answered a
+// CallTool -- used to build the two-colliding-servers collision tests
+// below without needing two separate stdio helper binaries.
+func newToolHTTPServer(t *testing.T, suffix string, toolNames ...string) *httptest.Server {
+	t.Helper()
+	server := mcp.NewServer(&mcp.Implementation{Name: "collision-helper-" + suffix, Version: "1"}, nil)
+	type echoArgs struct {
+		Message string `json:"message"`
+	}
+	for _, name := range toolNames {
+		mcp.AddTool(server, &mcp.Tool{Name: name, Description: "test tool"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args echoArgs) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: suffix + ":" + args.Message}}}, nil, nil
+			})
+	}
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestProvider_Open_ToolNameCollision_BothReachable proves two active
+// servers each exposing a tool named "shared" no longer shadow one
+// another the way the old "skip the later one" behavior did: both are
+// discovered, both are CallTool-able, and each routes to its own server's
+// connection -- the regression test for the fix. The first server's
+// "shared" registration keeps its bare name (ModelName == Name ==
+// "shared"); the second server's gets a disambiguated ModelName. Each
+// server's own non-colliding tool ("only_a"/"only_b") is unaffected,
+// proving disambiguation applies only to the specific colliding pair.
+func TestProvider_Open_ToolNameCollision_BothReachable(t *testing.T) {
+	srvA := newToolHTTPServer(t, "a", "shared", "only_a")
+	srvB := newToolHTTPServer(t, "b", "shared", "only_b")
+	first := domain.MCPServer{ID: "s1", Name: "first", Transport: "http", BaseURL: srvA.URL, Enabled: true}
+	second := domain.MCPServer{ID: "s2", Name: "second", Transport: "http", BaseURL: srvB.URL, Enabled: true}
 
 	p := mcpclient.New()
-	session, tools := p.Open(context.Background(), []domain.MCPServer{first, second}, map[string]string{
-		"MCP_TEST_STDIO_HELPER": "1",
-	})
+	session, tools := p.Open(context.Background(), []domain.MCPServer{first, second}, nil)
 	t.Cleanup(session.Close)
 
-	echoCount := 0
-	var owner string
+	if len(tools) != 4 {
+		t.Fatalf("expected all 4 tools discovered (2 per server), got %+v", tools)
+	}
+
+	byKey := map[[2]string]domain.MCPTool{}
 	for _, tool := range tools {
-		if tool.Name == "echo" {
-			echoCount++
-			owner = tool.ServerID
-		}
+		byKey[[2]string{tool.ServerID, tool.Name}] = tool
 	}
-	if echoCount != 1 {
-		t.Fatalf("expected the colliding tool listed exactly once, got %d", echoCount)
+	sharedA, sharedB := byKey[[2]string{"s1", "shared"}], byKey[[2]string{"s2", "shared"}]
+	onlyA, onlyB := byKey[[2]string{"s1", "only_a"}], byKey[[2]string{"s2", "only_b"}]
+
+	if sharedA.ModelName != "shared" {
+		t.Errorf("expected the FIRST server's colliding tool to keep its bare name unchanged, got ModelName %q", sharedA.ModelName)
 	}
-	if owner != "s1" {
-		t.Errorf("expected the FIRST server's tool kept on collision, got owner %q", owner)
+	if sharedB.ModelName == "" || sharedB.ModelName == "shared" {
+		t.Errorf("expected the SECOND server's colliding tool to get a disambiguated ModelName, got %q", sharedB.ModelName)
+	}
+	if onlyA.ModelName != "only_a" || onlyB.ModelName != "only_b" {
+		t.Errorf("expected each server's own non-colliding tool to keep its bare name, got %q / %q", onlyA.ModelName, onlyB.ModelName)
+	}
+
+	// Both "shared" tools must still be independently callable, each
+	// routing to its OWN server's connection -- not just discovered/listed.
+	outA, err := session.CallTool(context.Background(), sharedA.ModelName, `{"message":"hi"}`)
+	if err != nil {
+		t.Fatalf("unexpected error calling the first server's tool: %v", err)
+	}
+	if outA != "a:hi" {
+		t.Errorf("expected the first server's own response, got %q", outA)
+	}
+	outB, err := session.CallTool(context.Background(), sharedB.ModelName, `{"message":"hi"}`)
+	if err != nil {
+		t.Fatalf("unexpected error calling the second server's tool: %v", err)
+	}
+	if outB != "b:hi" {
+		t.Errorf("expected the second server's own response, got %q", outB)
 	}
 }
 

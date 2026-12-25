@@ -229,8 +229,7 @@ paths:
 
         Never performs a web search or fetch itself -- ChatRequest.web_search
         only tells every active "stdio" MCP server's process whether the Web
-        toggle is on for this turn (SE_WEB_ENABLED) and whether a
-        web-search-specific system message is injected; it no longer decides
+        toggle is on for this turn (SE_WEB_ENABLED); it no longer decides
         which servers are active at all (every enabled, in-scope server's
         tools are always offered -- see PersistedChat.tool_settings for the
         per-chat, per-tool way to turn one off instead). A message's role
@@ -4330,8 +4329,10 @@ components:
             (every enabled, in-scope server's tools are always offered --
             see tool_settings for the per-chat, per-tool way to turn one
             off): it only tells every active "stdio" server's process
-            whether the Web toggle is on this turn (SE_WEB_ENABLED) and
-            whether a web-search-specific system message is injected.
+            whether the Web toggle is on this turn (SE_WEB_ENABLED) -- a
+            server that reads it (e.g. mcp-vision/mcp-audio refusing a
+            hosted-model call) enforces that itself; a server that doesn't
+            know it simply ignores it.
         agent_id:
           type: string
           description: >-
@@ -4764,7 +4765,7 @@ components:
         call -- the model's own answer always reaches the client
         regardless.
       properties:
-        tool_name: { type: string, description: "The called tool's own name, as declared by the MCP server that exposed it -- not necessarily unique across every configured server, but always unique among the tools actually offered this turn." }
+        tool_name: { type: string, description: "The tool's name as the model called it -- normally the bare name the MCP server declared, but when two active servers this turn expose the SAME bare tool name, the second (and any further) one is disambiguated as \"<tool_name>__<server_id>\" so both remain independently callable; always unique among the tools actually offered this turn either way. See GET /chat/mcp-tools for each tool's own undisambiguated (bare, per-server) name." }
         arguments: { type: string, description: "The model-supplied arguments, exactly as it emitted them -- a raw JSON object string (MCP tools can take multiple structured arguments, unlike the old single-value chat-hook convention). Omitted if empty." }
         output: { type: string, description: "The tool's raw result content, as text, capped in size. Empty when err is set." }
         err: { type: string, description: "Non-empty if the tool call failed or timed out, or couldn't be resolved (unknown tool, no reachable server); output is empty then." }

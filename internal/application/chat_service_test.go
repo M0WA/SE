@@ -205,7 +205,7 @@ func (p *fakeMCPToolProvider) Open(ctx context.Context, servers []domain.MCPServ
 // mcpTool builds a domain.MCPTool with a bare, valid InputSchema -- the
 // common case for a test that doesn't care about the schema's own shape.
 func mcpTool(name, description string) domain.MCPTool {
-	return domain.MCPTool{Name: name, Description: description, InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}
+	return domain.MCPTool{Name: name, ModelName: name, Description: description, InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}
 }
 
 // argsJSON builds a single-key JSON object as a raw string -- the shape a
@@ -1872,8 +1872,7 @@ func TestChatService_EndpointSystemPrompt_InjectedWhenMCPServersInactiveOrNil(t 
 		if _, err := svc.Chat(context.Background(), history, ChatOptions{WebSearch: bptr(false)}); err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		// Web is off, so the fixed no-internet prompt follows the endpoint's prompt.
-		if len(completer.calledWith) != 3 || completer.calledWith[0].Content != "You are a pirate." || completer.calledWith[1].Content != noWebSystemPrompt {
+		if len(completer.calledWith) != 2 || completer.calledWith[0].Content != "You are a pirate." {
 			t.Fatalf("expected the endpoint's SystemPrompt still injected with every server inactive, got %v", completer.calledWith)
 		}
 	})

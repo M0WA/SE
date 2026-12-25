@@ -95,6 +95,14 @@ type MCPTool struct {
 	Name        string
 	Description string
 	InputSchema json.RawMessage // raw JSON schema object, as the server declared it
+	// ModelName is the name actually sent to the model as this tool's
+	// callable function name (domain.ToolDef.Name) and that therefore comes
+	// back on a model-emitted tool_call -- see
+	// mcpclient.Provider.Open's own doc comment for when/why it differs
+	// from Name. Equal to Name except for the second (and any further)
+	// active server registering an already-seen bare tool name, where it is
+	// disambiguated so both stay reachable. Never empty.
+	ModelName string
 }
 
 // NewMCPServerID derives an ID from a display name the same way NewUserID

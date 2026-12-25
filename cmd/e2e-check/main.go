@@ -291,8 +291,7 @@ func main() {
 			{"always-on MCP tool (datetime)", c.checkDatetimeTool},
 			{"sandbox MCP tool (fast, no packages)", c.checkSandboxFast},
 			{"sandbox MCP tool (run_go)", c.checkGoSandbox},
-			{"sandbox network: code is offline when Web is off", c.checkSandboxOfflineWithWebOff},
-			{"sandbox network: code can reach the internet when Web is on", c.checkSandboxOnlineWithWebOn},
+			{"sandbox network: code can reach the internet by default (no per-tool override)", c.checkSandboxOnlineByDefault},
 		}
 		if *includeSlow {
 			adminModel = append(adminModel, check{"sandbox MCP tool (package install)", c.checkSandboxSlow})
@@ -310,6 +309,7 @@ func main() {
 		}
 		userModel := []check{
 			{"persistent chat: per-tool setting disables a tool for that chat", c.checkChatToolSettingDisablesTool},
+			{"sandbox network: code is offline when this chat's run_python network_enabled is false", c.checkSandboxPerToolNetworkDisabled},
 			{"mcp-files tool (attach + read)", c.checkFilesTool},
 			{"binary file (PDF) processed via run_python file_ids", c.checkBinaryFileViaSandbox},
 			{"mcp-files tool: write_file", c.checkWriteFile},
@@ -1717,13 +1717,13 @@ const sandboxReachScript = "import urllib.request\n" +
 	"try:\n    urllib.request.urlopen('http://example.com', timeout=5)\n    print('REACHED')\n" +
 	"except Exception:\n    print('BLOCKED')\n"
 
-// sandboxReachResult runs the reach script through the model with the given Web toggle and
+// sandboxReachResult runs the reach script through the model with the given chat options and
 // returns the stdout of the last run_python call that exited cleanly. A model may first send the
 // script with literal backslash-n sequences (a SyntaxError, empty stdout, exit code 1) and then
 // retry correctly, so earlier failed calls are no evidence. ok is false when no call ran the
 // script (for example the model declined), which is no evidence either way.
-func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error) {
-	out, err := c.chatOnce("Use run_python to run exactly this Python script and tell me only what it prints:\n"+sandboxReachScript, chatOptions{webSearch: web})
+func (c *client) sandboxReachResult(opts chatOptions) (stdout string, ok bool, err error) {
+	out, err := c.chatOnce("Use run_python to run exactly this Python script and tell me only what it prints:\n"+sandboxReachScript, opts)
 	if err != nil {
 		return "", false, err
 	}
@@ -1745,11 +1745,59 @@ func (c *client) sandboxReachResult(web bool) (stdout string, ok bool, err error
 	return stdout, ok, nil
 }
 
-// checkSandboxOfflineWithWebOff proves the sandbox does not give code network access when the Web
-// toggle is off: cmd/mcp-sandbox runs in install-only mode for the turn (SE_WEB_ENABLED=0). A
-// model that declines to run the code is skipped, since that is compliant too, not a pass.
-func (c *client) checkSandboxOfflineWithWebOff() error {
-	stdout, ok, err := c.sandboxReachResult(false)
+// findSandboxRunPythonCatalogEntry fetches GET /chat/mcp-tools and returns the entry for
+// mcp-sandbox's run_python tool -- mirrors findDatetimeToolCatalogEntry in
+// chat_tool_settings_checks.go (same catalog, same skip-if-not-configured convention). Only an
+// entry with NetworkRelevant true (a "stdio" server, per handleChatMCPTools) actually has a
+// per-call network choice to narrow -- see domain.ChatToolSetting.NetworkEnabled's own doc
+// comment.
+func (c *client) findSandboxRunPythonCatalogEntry() (chatMCPToolCatalogEntry, error) {
+	var tools []chatMCPToolCatalogEntry
+	if _, err := c.getJSON(pathChatMCPTools, &tools); err != nil {
+		return chatMCPToolCatalogEntry{}, err
+	}
+	for _, t := range tools {
+		if t.ToolName == "run_python" && t.NetworkRelevant {
+			return t, nil
+		}
+	}
+	return chatMCPToolCatalogEntry{}, skip("no stdio MCP server exposing run_python is configured on this deployment")
+}
+
+// checkSandboxPerToolNetworkDisabled proves domain.ChatToolSetting.NetworkEnabled=false is the
+// mechanism that narrows run_python to cmd/mcp-sandbox's install-only network mode (see its own
+// effectiveInstallOnly) for a chat that sets it -- replacing what this check used to assert.
+// Turning the chat's Web toggle off used to do this on its own (installOnlyFromEnv, removed along
+// with noWebSystemPrompt); it no longer does -- only this per-tool, per-pinned-chat override does,
+// independent of Web. Reuses c.testChatID (checkChatPin) the same way
+// checkChatToolSettingDisablesTool does, resetting tool_settings back to null afterward so it
+// doesn't affect any other check reusing the same pinned chat. A model that declines to run the
+// code, or a deployment with no stdio server exposing run_python configured at all, is a skip,
+// not a failure.
+func (c *client) checkSandboxPerToolNetworkDisabled() error {
+	if c.testChatID == "" {
+		return skip(skipNoPinnedChat)
+	}
+	tool, err := c.findSandboxRunPythonCatalogEntry()
+	if err != nil {
+		return err
+	}
+	key := tool.ServerID + "/" + tool.ToolName
+
+	chat, err := c.findPinnedChat(c.testChatID)
+	if err != nil {
+		return err
+	}
+	if _, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, map[string]any{
+		key: map[string]any{"enabled": true, "network_enabled": false},
+	}), nil); err != nil {
+		return err
+	}
+	defer func() {
+		_, _ = c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, nil), nil)
+	}()
+
+	stdout, ok, err := c.sandboxReachResult(chatOptions{webSearch: true, chatID: c.testChatID})
 	if err != nil {
 		return err
 	}
@@ -1757,7 +1805,7 @@ func (c *client) checkSandboxOfflineWithWebOff() error {
 		return skip("the model did not run the script (declined or no run_python call)")
 	}
 	if strings.Contains(stdout, "REACHED") {
-		return fmt.Errorf("sandboxed code reached the internet with Web off: %s", truncate([]byte(stdout), 200))
+		return fmt.Errorf("sandboxed code reached the internet despite this chat's own run_python network_enabled:false: %s", truncate([]byte(stdout), 200))
 	}
 	if !strings.Contains(stdout, "BLOCKED") {
 		return fmt.Errorf("expected BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
@@ -1765,11 +1813,12 @@ func (c *client) checkSandboxOfflineWithWebOff() error {
 	return nil
 }
 
-// checkSandboxOnlineWithWebOn is the other half: with Web on, the sandbox keeps the admin's
-// -network setting. A BLOCKED result is a skip, because the sandbox may legitimately be
-// configured without -network.
-func (c *client) checkSandboxOnlineWithWebOn() error {
-	stdout, ok, err := c.sandboxReachResult(true)
+// checkSandboxOnlineByDefault proves that, with no per-tool override set, the sandbox keeps the
+// admin's own -network setting -- unaffected by the chat's Web toggle (see
+// checkSandboxPerToolNetworkDisabled's own doc comment for what actually narrows it now). A
+// BLOCKED result is a skip, because the sandbox may legitimately be configured without -network.
+func (c *client) checkSandboxOnlineByDefault() error {
+	stdout, ok, err := c.sandboxReachResult(chatOptions{webSearch: true})
 	if err != nil {
 		return err
 	}
@@ -1780,7 +1829,7 @@ func (c *client) checkSandboxOnlineWithWebOn() error {
 	case strings.Contains(stdout, "REACHED"):
 		return nil
 	case strings.Contains(stdout, "BLOCKED"):
-		return skip("sandbox has no network with Web on (mcp-sandbox probably runs without -network)")
+		return skip("sandbox has no network by default (mcp-sandbox probably runs without -network)")
 	}
 	return fmt.Errorf("expected REACHED or BLOCKED from the script, got %s", truncate([]byte(stdout), 200))
 }

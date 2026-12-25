@@ -11,6 +11,10 @@ import (
 // toolDefsFrom builds the tools list offered to the model from this turn's
 // discovered MCP tools. An empty InputSchema is defaulted to a bare
 // no-properties object schema so the request never sends invalid JSON.
+// Name is modelFacingName(t), not t.Name -- the two differ only when this
+// tool's bare name collided with another active server's (see
+// mcpclient.Provider.Open), in which case ModelName is what the model must
+// see and later echo back on a tool_call for routing to resolve correctly.
 func toolDefsFrom(tools []domain.MCPTool) []domain.ToolDef {
 	if len(tools) == 0 {
 		return nil
@@ -21,17 +25,30 @@ func toolDefsFrom(tools []domain.MCPTool) []domain.ToolDef {
 		if len(params) == 0 {
 			params = json.RawMessage(`{"type":"object","properties":{}}`)
 		}
-		out[i] = domain.ToolDef{Name: t.Name, Description: t.Description, Parameters: params}
+		out[i] = domain.ToolDef{Name: modelFacingName(t), Description: t.Description, Parameters: params}
 	}
 	return out
 }
 
+// modelFacingName returns t.ModelName, falling back to the bare t.Name
+// when ModelName is unset -- every real domain.MCPTool mcpclient.Open
+// produces always sets ModelName (equal to Name when no collision
+// occurred), but this keeps any other/older ports.MCPToolProvider
+// implementation (including a test fake that only ever sets Name) working
+// unchanged, matching ModelName's own documented default.
+func modelFacingName(t domain.MCPTool) string {
+	if t.ModelName != "" {
+		return t.ModelName
+	}
+	return t.Name
+}
+
 // toolApproval is one tool's approval requirement for this turn, keyed by
-// tool name in the map runToolCalls reads (see buildToolApprovals) --
-// tool names are unique among the tools offered this turn, the same
-// uniqueness mcpclient's own byTool map relies on (a later-registered
-// collision is dropped entirely by mcpclient.Provider.Open, never
-// reaching discoveredTools at all).
+// MODEL-FACING tool name (domain.MCPTool.ModelName) in the map
+// runToolCalls reads (see buildToolApprovals) -- a model-emitted
+// tool_call.Name always carries ModelName, which is unique among the
+// tools offered this turn (unlike the bare Name two colliding servers can
+// share -- see mcpclient.Provider.Open).
 type toolApproval struct {
 	serverName      string
 	requireApproval bool
@@ -49,7 +66,7 @@ func buildToolApprovals(tools []domain.MCPTool, servers []domain.MCPServer) map[
 	}
 	out := make(map[string]toolApproval, len(tools))
 	for _, t := range tools {
-		out[t.Name] = toolApproval{serverName: t.ServerName, requireApproval: byServerID[t.ServerID].RequireApproval}
+		out[modelFacingName(t)] = toolApproval{serverName: t.ServerName, requireApproval: byServerID[t.ServerID].RequireApproval}
 	}
 	return out
 }
