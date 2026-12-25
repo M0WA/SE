@@ -726,14 +726,14 @@ func (r *Repository) existingChatModelIDs(ctx context.Context) (map[string]bool,
 // subtracts from it so the promoted row always sorts first, regardless of
 // what position every other row already uses.
 func (r *Repository) minChatModelPosition(ctx context.Context) (int, error) {
-	var min sql.NullInt64
-	if err := r.db.QueryRowContext(ctx, `SELECT MIN(sort_order) FROM chat_models`).Scan(&min); err != nil {
+	var minPos sql.NullInt64
+	if err := r.db.QueryRowContext(ctx, `SELECT MIN(sort_order) FROM chat_models`).Scan(&minPos); err != nil {
 		return 0, fmt.Errorf("finding minimum chat model position: %w", err)
 	}
-	if !min.Valid {
+	if !minPos.Valid {
 		return 0, nil
 	}
-	return int(min.Int64), nil
+	return int(minPos.Int64), nil
 }
 
 // promotedChatModelPositionGap is subtracted from the lowest existing

@@ -1,0 +1,12 @@
+extends:
+  - recommended
+
+rules:
+  # This codebase is UNLICENSED (proprietary, all rights reserved) -- there is
+  # no public license text or page to link, so info.license.url would be
+  # fabricated, not a real gap in the spec.
+  info-license-strict: off
+  # The "Local development" server entry (http://localhost:8080) is real,
+  # intentional documentation for anyone running this API locally, not an
+  # accidental leftover -- see openapi.yaml's own servers list.
+  no-server-example.com: off

@@ -277,42 +277,53 @@ func TestAdminChatModels_FirstRowBecomesDefaultByConvention(t *testing.T) {
 // atomically clears it on whichever row currently holds it, preserving
 // domain.HasExactlyOneDefault's invariant.
 func TestAdminChatModels_IsDefaultPromotionDemotesOldOneAtomically(t *testing.T) {
-	t.Run("via POST", func(t *testing.T) {
-		store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true}}}
-		h, cookie := adminChatModelsHandler(t, store)
-		rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "New", "model": "new-up", "is_default": true})
-		var got chatModelResp
-		_ = json.Unmarshal(rec.Body.Bytes(), &got)
-		if rec.Code != http.StatusCreated || !got.IsDefault {
-			t.Fatalf("expected the new row to be is_default, got %d %s", rec.Code, rec.Body.String())
+	t.Run("via POST", testIsDefaultPromotionViaPOST)
+	t.Run("via PATCH", testIsDefaultPromotionViaPATCH)
+}
+
+// testIsDefaultPromotionViaPOST is
+// TestAdminChatModels_IsDefaultPromotionDemotesOldOneAtomically's "via
+// POST" case, extracted to keep that function's own cognitive complexity
+// (go:S3776) down.
+func testIsDefaultPromotionViaPOST(t *testing.T) {
+	store := &fakeChatModelStore{models: []domain.ChatModel{{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true}}}
+	h, cookie := adminChatModelsHandler(t, store)
+	rec := adminChatModelsDo(h, cookie, http.MethodPost, chatModelsPath, map[string]interface{}{"name": "New", "model": "new-up", "is_default": true})
+	var got chatModelResp
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusCreated || !got.IsDefault {
+		t.Fatalf("expected the new row to be is_default, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !domain.HasExactlyOneDefault(store.models) {
+		t.Errorf("exactly one row must stay is_default, got %+v", store.models)
+	}
+	for _, m := range store.models {
+		if m.ID == "old" && m.IsDefault {
+			t.Error("the old default row must have been demoted")
 		}
-		if !domain.HasExactlyOneDefault(store.models) {
-			t.Errorf("exactly one row must stay is_default, got %+v", store.models)
-		}
-		for _, m := range store.models {
-			if m.ID == "old" && m.IsDefault {
-				t.Error("the old default row must have been demoted")
-			}
-		}
+	}
+}
+
+// testIsDefaultPromotionViaPATCH is
+// TestAdminChatModels_IsDefaultPromotionDemotesOldOneAtomically's "via
+// PATCH" case, extracted the same way as its POST sibling above.
+func testIsDefaultPromotionViaPATCH(t *testing.T) {
+	store := &fakeChatModelStore{models: []domain.ChatModel{
+		{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true},
+		{ID: "new", Name: "New", Model: "new-up", Enabled: true},
+	}}
+	h, cookie := adminChatModelsHandler(t, store)
+	rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/new", map[string]interface{}{
+		"name": "New", "model": "new-up", "enabled": true, "is_default": true,
 	})
-	t.Run("via PATCH", func(t *testing.T) {
-		store := &fakeChatModelStore{models: []domain.ChatModel{
-			{ID: "old", Name: "Old", Model: "old-up", Enabled: true, IsDefault: true},
-			{ID: "new", Name: "New", Model: "new-up", Enabled: true},
-		}}
-		h, cookie := adminChatModelsHandler(t, store)
-		rec := adminChatModelsDo(h, cookie, http.MethodPatch, chatModelsPath+"/new", map[string]interface{}{
-			"name": "New", "model": "new-up", "enabled": true, "is_default": true,
-		})
-		var got chatModelResp
-		_ = json.Unmarshal(rec.Body.Bytes(), &got)
-		if rec.Code != http.StatusOK || !got.IsDefault {
-			t.Fatalf("expected the patched row to be is_default, got %d %s", rec.Code, rec.Body.String())
-		}
-		if !domain.HasExactlyOneDefault(store.models) {
-			t.Errorf("exactly one row must stay is_default, got %+v", store.models)
-		}
-	})
+	var got chatModelResp
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != http.StatusOK || !got.IsDefault {
+		t.Fatalf("expected the patched row to be is_default, got %d %s", rec.Code, rec.Body.String())
+	}
+	if !domain.HasExactlyOneDefault(store.models) {
+		t.Errorf("exactly one row must stay is_default, got %+v", store.models)
+	}
 }
 
 // TestAdminChatModels_IsDefaultDemoteFailurePropagates proves a store

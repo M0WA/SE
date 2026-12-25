@@ -124,7 +124,9 @@
 
   function chatModelLabel(id) {
     const row = chatModelsCache.find((m) => m.id === id);
-    return row ? row.name + (row.is_default ? ' (default)' : '') : id;
+    if (!row) return id;
+    const defaultSuffix = row.is_default ? ' (default)' : '';
+    return row.name + defaultSuffix;
   }
 
   // activeModelName displays id: a real row's own name, or for "" (a legacy persisted value from

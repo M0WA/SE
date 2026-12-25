@@ -70,33 +70,9 @@ func TestMergeChatEndpointIntoChatModels_PromotesLegacyRow(t *testing.T) {
 	for _, m := range got {
 		byID[m.ID] = m
 	}
+	assertPreExistingChatModelRowsSurviveUnchanged(t, byID)
+	promoted := findExactlyOneDefaultChatModel(t, got)
 
-	// Every pre-existing row survives unchanged and explicitly not-default.
-	a, ok := byID["a"]
-	if !ok || a.IsDefault || a.Name != "A" || a.Model != "m-a" || !a.Enabled || a.Position != 1 {
-		t.Errorf("pre-existing row 'a' must be unchanged and IsDefault=false, got %+v (ok=%v)", a, ok)
-	}
-	b, ok := byID["b"]
-	if !ok || b.IsDefault || b.Name != "B" || b.Model != "m-b" || !b.Enabled || b.Position != 2 {
-		t.Errorf("pre-existing row 'b' must be unchanged and IsDefault=false, got %+v (ok=%v)", b, ok)
-	}
-
-	// Exactly one row is the promoted default, with every one of the
-	// legacy ChatEndpoint's field values copied across.
-	var promoted domain.ChatModel
-	defaults := 0
-	for _, m := range got {
-		if m.IsDefault {
-			defaults++
-			promoted = m
-		}
-	}
-	if defaults != 1 {
-		t.Fatalf("expected exactly one IsDefault row, got %d: %+v", defaults, got)
-	}
-	if !domain.HasExactlyOneDefault(got) {
-		t.Errorf("HasExactlyOneDefault must agree: %+v", got)
-	}
 	if promoted.Model != "RedHatAI/Qwen2.5-72B-Instruct-FP8-dynamic" || promoted.BaseURL != "https://openai.inference.de-txl.ionos.com/v1" ||
 		promoted.APIKey != "sk-legacy" || !promoted.Enabled {
 		t.Errorf("promoted row's core fields not copied: %+v", promoted)
@@ -119,6 +95,44 @@ func TestMergeChatEndpointIntoChatModels_PromotesLegacyRow(t *testing.T) {
 	if _, stillListed := counts["chat_endpoint"]; stillListed {
 		t.Errorf("chat_endpoint must no longer be a diagnostics table, got %+v", counts)
 	}
+}
+
+// assertPreExistingChatModelRowsSurviveUnchanged checks TestMergeChatEndpointIntoChatModels_PromotesLegacyRow's
+// own expectation that rows 'a'/'b' (pre-existing before the migration)
+// are copied through untouched and explicitly not flagged default --
+// extracted to keep that test's own cognitive complexity (go:S3776) down.
+func assertPreExistingChatModelRowsSurviveUnchanged(t *testing.T, byID map[string]domain.ChatModel) {
+	t.Helper()
+	a, ok := byID["a"]
+	if !ok || a.IsDefault || a.Name != "A" || a.Model != "m-a" || !a.Enabled || a.Position != 1 {
+		t.Errorf("pre-existing row 'a' must be unchanged and IsDefault=false, got %+v (ok=%v)", a, ok)
+	}
+	b, ok := byID["b"]
+	if !ok || b.IsDefault || b.Name != "B" || b.Model != "m-b" || !b.Enabled || b.Position != 2 {
+		t.Errorf("pre-existing row 'b' must be unchanged and IsDefault=false, got %+v (ok=%v)", b, ok)
+	}
+}
+
+// findExactlyOneDefaultChatModel finds and returns the one IsDefault row
+// among models, failing the test if there isn't exactly one -- same
+// extraction reason as its sibling above.
+func findExactlyOneDefaultChatModel(t *testing.T, models []domain.ChatModel) domain.ChatModel {
+	t.Helper()
+	var promoted domain.ChatModel
+	defaults := 0
+	for _, m := range models {
+		if m.IsDefault {
+			defaults++
+			promoted = m
+		}
+	}
+	if defaults != 1 {
+		t.Fatalf("expected exactly one IsDefault row, got %d: %+v", defaults, models)
+	}
+	if !domain.HasExactlyOneDefault(models) {
+		t.Errorf("HasExactlyOneDefault must agree: %+v", models)
+	}
+	return promoted
 }
 
 // TestMergeChatEndpointIntoChatModels_PromotesEveryField is a focused

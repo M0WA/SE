@@ -10,21 +10,7 @@ import (
 )
 
 func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("closed database", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		_ = repo.Close()
-		if err := repo.migrateChatEndpointColumns(ctx); err == nil {
-			t.Error("endpoint migration: expected an error from a closed database")
-		}
-		if err := repo.migrateChatModelColumns(ctx); err == nil {
-			t.Error("model migration: expected an error from a closed database")
-		}
-		if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
-			t.Error("merge: expected an error from a closed database")
-		}
-	})
+	t.Run("closed database", testChatSettingsMigrationsClosedDatabase)
 
 	// migrateChatEndpointColumns' own ALTER failure: chat_endpoint is no
 	// longer part of the base schema (see CreateSchemaSQL), so a fresh test
@@ -33,26 +19,8 @@ func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
 	// bare view the same way every other migrate*Columns ALTER-failure
 	// test in this package does.
 	t.Run("alter failures", func(t *testing.T) {
-		t.Run("chat_endpoint", func(t *testing.T) {
-			repo := newSessionInternalTestRepo(t)
-			if _, err := repo.db.ExecContext(ctx, `CREATE VIEW chat_endpoint AS SELECT 'x' AS id`); err != nil {
-				t.Fatal(err)
-			}
-			if err := repo.migrateChatEndpointColumns(ctx); err == nil {
-				t.Error("expected the ALTER failure to surface")
-			}
-		})
-		t.Run("chat_models", func(t *testing.T) {
-			repo := newSessionInternalTestRepo(t)
-			for _, q := range []string{`DROP TABLE chat_models`, `CREATE VIEW chat_models AS SELECT 'x' AS id`} {
-				if _, err := repo.db.ExecContext(ctx, q); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := repo.migrateChatModelColumns(ctx); err == nil {
-				t.Error("expected the ALTER failure to surface")
-			}
-		})
+		t.Run("chat_endpoint", testChatEndpointColumnsAlterFailure)
+		t.Run("chat_models", testChatModelColumnsAlterFailure)
 	})
 
 	// chat_models_test.go's TestMigrateChatModelColumns_NoEndpointOrZeroBudgetLeavesRowsAtZero
@@ -60,6 +28,53 @@ func TestChatSettingsMigrations_ErrorBranches(t *testing.T) {
 	// all" backfill path -- a no-op, not an error, now that the table is no
 	// longer part of the base schema (see tableExists's guard in
 	// migrateChatModelColumns).
+}
+
+// testChatSettingsMigrationsClosedDatabase is
+// TestChatSettingsMigrations_ErrorBranches' "closed database" case,
+// extracted to keep that function's own cognitive complexity (go:S3776)
+// down.
+func testChatSettingsMigrationsClosedDatabase(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	_ = repo.Close()
+	if err := repo.migrateChatEndpointColumns(ctx); err == nil {
+		t.Error("endpoint migration: expected an error from a closed database")
+	}
+	if err := repo.migrateChatModelColumns(ctx); err == nil {
+		t.Error("model migration: expected an error from a closed database")
+	}
+	if err := repo.mergeChatEndpointIntoChatModels(ctx); err == nil {
+		t.Error("merge: expected an error from a closed database")
+	}
+}
+
+// testChatEndpointColumnsAlterFailure is the "alter failures"/"chat_endpoint"
+// case, extracted the same way as its sibling above.
+func testChatEndpointColumnsAlterFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	if _, err := repo.db.ExecContext(ctx, `CREATE VIEW chat_endpoint AS SELECT 'x' AS id`); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.migrateChatEndpointColumns(ctx); err == nil {
+		t.Error("expected the ALTER failure to surface")
+	}
+}
+
+// testChatModelColumnsAlterFailure is the "alter failures"/"chat_models"
+// case, extracted the same way as its siblings above.
+func testChatModelColumnsAlterFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{`DROP TABLE chat_models`, `CREATE VIEW chat_models AS SELECT 'x' AS id`} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := repo.migrateChatModelColumns(ctx); err == nil {
+		t.Error("expected the ALTER failure to surface")
+	}
 }
 
 // chatModelsModernViewSQL is a view carrying every column
@@ -307,52 +322,70 @@ const legacyChatEndpointDDLInternal = `CREATE TABLE chat_endpoint (
 )`
 
 func TestMigrateChatColumns_ErrorBranches(t *testing.T) {
+	t.Run("closed database", testMigrateChatColumnsClosedDatabase)
+	t.Run("alter failures", testMigrateChatColumnsFirstAlterFailure)
+	t.Run("second column alter fails", testMigrateChatColumnsSecondAlterFailure)
+	t.Run("third column alter fails", testMigrateChatColumnsThirdAlterFailure)
+}
+
+// testMigrateChatColumnsClosedDatabase is
+// TestMigrateChatColumns_ErrorBranches' "closed database" case, extracted
+// to keep that function's own cognitive complexity (go:S3776) down.
+func testMigrateChatColumnsClosedDatabase(t *testing.T) {
+	repo := newSessionInternalTestRepo(t)
+	_ = repo.Close()
+	if err := repo.migrateChatColumns(context.Background()); err == nil {
+		t.Error("expected an error from a closed database")
+	}
+}
+
+// testMigrateChatColumnsFirstAlterFailure is the "alter failures" case,
+// extracted the same way as its sibling above.
+func testMigrateChatColumnsFirstAlterFailure(t *testing.T) {
 	ctx := context.Background()
-	t.Run("closed database", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		_ = repo.Close()
-		if err := repo.migrateChatColumns(ctx); err == nil {
-			t.Error("expected an error from a closed database")
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id`} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
 		}
-	})
-	t.Run("alter failures", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id`} {
-			if _, err := repo.db.ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
+	}
+	if err := repo.migrateChatColumns(ctx); err == nil {
+		t.Error("expected the ALTER failure to surface")
+	}
+}
+
+// testMigrateChatColumnsSecondAlterFailure is the "second column alter
+// fails" case: a table that already has "thinking" but not "sampling",
+// via a view that lists thinking only -- extracted the same way as its
+// siblings above.
+func testMigrateChatColumnsSecondAlterFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking`} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
 		}
-		if err := repo.migrateChatColumns(ctx); err == nil {
-			t.Error("expected the ALTER failure to surface")
+	}
+	if err := repo.migrateChatColumns(ctx); err == nil {
+		t.Error("expected the sampling ALTER failure to surface")
+	}
+}
+
+// testMigrateChatColumnsThirdAlterFailure is the "third column alter
+// fails" case: a table that already has "thinking" and "sampling" but not
+// "last_token_usage" -- same view trick, one column further, extracted the
+// same way as its siblings above.
+func testMigrateChatColumnsThirdAlterFailure(t *testing.T) {
+	ctx := context.Background()
+	repo := newSessionInternalTestRepo(t)
+	for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking, '' AS sampling`} {
+		if _, err := repo.db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
 		}
-	})
-	t.Run("second column alter fails", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		// A table that already has "thinking" but not "sampling", read-only
-		// through a view-less trick: drop sampling's chance by making the
-		// table a view that lists thinking only.
-		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking`} {
-			if _, err := repo.db.ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := repo.migrateChatColumns(ctx); err == nil {
-			t.Error("expected the sampling ALTER failure to surface")
-		}
-	})
-	t.Run("third column alter fails", func(t *testing.T) {
-		repo := newSessionInternalTestRepo(t)
-		// A table that already has "thinking" and "sampling" but not
-		// "last_token_usage" -- same view trick, one column further.
-		for _, q := range []string{`DROP TABLE chats`, `CREATE VIEW chats AS SELECT 'x' AS id, 1 AS thinking, '' AS sampling`} {
-			if _, err := repo.db.ExecContext(ctx, q); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if err := repo.migrateChatColumns(ctx); err == nil {
-			t.Error("expected the last_token_usage ALTER failure to surface")
-		}
-	})
+	}
+	if err := repo.migrateChatColumns(ctx); err == nil {
+		t.Error("expected the last_token_usage ALTER failure to surface")
+	}
 }
 
 // TestMigrateChatColumns_AddsLastTokenUsageToPredatingTable covers a chats
