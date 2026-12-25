@@ -36,7 +36,7 @@ func TestChatService_WebOff_AppendsNoWebPromptLast(t *testing.T) {
 	}}
 	svc := NewChatService(completer, servers, &fakeMCPToolProvider{}, nil, nil, endpoints, VisionConfig{})
 	history := []domain.ChatMessage{{Role: domain.ChatRoleUser, Content: "hi"}}
-	res, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "user prompt"})
+	res, err := svc.Chat(context.Background(), history, ChatOptions{UserCustomPrompt: "user prompt", WebSearch: boolPtr(false)})
 	if err != nil {
 		t.Fatal(err)
 	}
