@@ -2,7 +2,6 @@ package sqlrepo_test
 
 import (
 	"context"
-	"database/sql"
 	"testing"
 	"time"
 
@@ -203,58 +202,5 @@ func TestSession_CreateOpportunisticallyPrunesExpiredSessions(t *testing.T) {
 	}
 	if valid {
 		t.Error("expected the already-expired session to have been pruned")
-	}
-}
-
-// TestMigrateSessionColumns_UpgradesPreExistingTable is a real-upgrade
-// regression test proving se.mo-sys.de's own live sessions rows (pre-dating
-// role/user_id) won't break on the next deploy: a sessions table created
-// before those two columns existed, seeded by hand via a raw connection
-// the same way this package's own chat_model_default_migration_test.go
-// seeds a pre-migration chat_endpoint table by hand, must gain both columns -- a pre-existing
-// row defaulting to role='admin' (correct: before this migration, every
-// session that could exist WAS an admin session) and user_id=”  -- without
-// erroring, and the table must still work normally (create/valid/revoke)
-// for a fresh write afterward too.
-func TestMigrateSessionColumns_UpgradesPreExistingTable(t *testing.T) {
-	dsn := uniqueSQLiteDSN(t)
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		t.Fatalf("failed to open raw db: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	// The pre-migration shape: token/expires_at only, no role/user_id.
-	if _, err := db.Exec(`CREATE TABLE sessions (
-		token TEXT PRIMARY KEY, expires_at TEXT NOT NULL
-	)`); err != nil {
-		t.Fatalf("failed to create legacy-shape table: %v", err)
-	}
-	hashedPlaceholder := "0000000000000000000000000000000000000000000000000000000000000000" // any 64-hex-looking string; the migration itself never reads token contents
-	if _, err := db.Exec(`INSERT INTO sessions (token, expires_at) VALUES (?, ?)`,
-		hashedPlaceholder, time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)); err != nil {
-		t.Fatalf("failed to seed a pre-existing row: %v", err)
-	}
-
-	ctx := context.Background()
-	repo := reopenSQLiteTestRepo(t, dsn) // migrate() runs here, including migrateSessionColumns
-
-	var role, userID string
-	if err := db.QueryRowContext(ctx, `SELECT role, user_id FROM sessions WHERE token = ?`, hashedPlaceholder).Scan(&role, &userID); err != nil {
-		t.Fatalf("unexpected error reading the pre-existing row's new columns after migration: %v", err)
-	}
-	if role != domain.RoleAdmin || userID != "" {
-		t.Errorf("expected a pre-existing session row to default to role=%q userID=\"\", got role=%q userID=%q", domain.RoleAdmin, role, userID)
-	}
-
-	// The table must still work normally for a fresh write afterward too.
-	if err := repo.CreateSession(ctx, "tok-fresh", time.Now().Add(time.Hour), domain.RoleUser, "user_bob"); err != nil {
-		t.Fatalf("unexpected error creating after migration: %v", err)
-	}
-	valid, gotRole, gotUserID, err := repo.ValidSession(ctx, "tok-fresh")
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !valid || gotRole != domain.RoleUser || gotUserID != "user_bob" {
-		t.Errorf("expected a fresh write's role/userID to round trip, got valid=%v role=%q userID=%q", valid, gotRole, gotUserID)
 	}
 }

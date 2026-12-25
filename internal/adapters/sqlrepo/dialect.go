@@ -117,20 +117,14 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			tokenizer_version INTEGER NOT NULL DEFAULT 1, index_vocabulary BOOLEAN NOT NULL DEFAULT true,
 			path_key TEXT NOT NULL DEFAULT ''
 		)`,
-		// documents.url has existed since this table's first release, so
-		// (unlike links.to_id below) this index needs no ALTER-based
-		// migration to add the column itself -- just the ensureIndex
-		// backstop in migrate() for a database that predates the index.
-		// Used both for direct url lookups and, since this change, as the
+		// idx_documents_url is used both for direct url lookups and as the
 		// join key insertLinksBatch/ResolvePendingLinks use to resolve a
 		// link's target in a batch-scoped join rather than a full scan.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
-		// idx_documents_path_key is NOT created here, unlike idx_documents_url above --
-		// path_key is a column a pre-existing documents table may not have yet (unlike
-		// url, which has existed since the table's first release), so creating its index
-		// this early would fail on that table before migrateDocumentColumns' own
-		// addColumnIfMissing has a chance to add the column. See that function's
-		// ensureIndex call instead, same pattern as idx_documents_tokenizer_version.
+		`CREATE INDEX IF NOT EXISTS idx_documents_host ON documents(host)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_crawled_at ON documents(crawled_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_tokenizer_version ON documents(tokenizer_version)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INTEGER NOT NULL, PRIMARY KEY (term, doc_id)
@@ -146,6 +140,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			reason TEXT NOT NULL, created_at TEXT NOT NULL, host TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_document_aliases_canonical_id ON document_aliases(canonical_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_document_aliases_host ON document_aliases(host)`,
 		`CREATE TABLE IF NOT EXISTS document_versions (
 			doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			version INTEGER NOT NULL, title TEXT, text TEXT,
@@ -160,10 +155,11 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		)`,
 		`CREATE TABLE IF NOT EXISTS links (
 			from_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-			to_url TEXT NOT NULL, to_host TEXT NOT NULL,
+			to_url TEXT NOT NULL, to_host TEXT NOT NULL, to_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (from_id, to_url)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_links_to_url ON links(to_url)`,
+		`CREATE INDEX IF NOT EXISTS idx_links_to_id ON links(to_id)`,
 		`CREATE TABLE IF NOT EXISTS app_settings (
 			setting_key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
@@ -177,7 +173,7 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			fetch_timeout_seconds INTEGER NOT NULL DEFAULT 0, min_text_length INTEGER NOT NULL DEFAULT 0,
 			crawl_delay_ms INTEGER NOT NULL DEFAULT 0, max_response_kb INTEGER NOT NULL DEFAULT 0,
 			prioritize_unindexed BOOLEAN NOT NULL DEFAULT false, recurring BOOLEAN NOT NULL DEFAULT true, max_runs INTEGER NOT NULL DEFAULT 0, run_count INTEGER NOT NULL DEFAULT 0, renderer TEXT NOT NULL DEFAULT '',
-			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id TEXT NOT NULL DEFAULT '', last_run_at TEXT,
+			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id TEXT NOT NULL DEFAULT '', last_run_at TEXT, run_requested BOOLEAN NOT NULL DEFAULT false,
 			next_run_at TEXT NOT NULL, created_at TEXT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS embedding_http_endpoints (
@@ -254,21 +250,20 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			updated_at TEXT NOT NULL
 		)`,
 		// mcp_servers lists admin-configured MCP server connections
-		// (domain.MCPServer) -- grows like embedding_http_endpoints, unlike
-		// chat_endpoint's sentinel row. Replaces the old chat_hooks table
-		// (removed in favor of real MCP tool-calling); an already-deployed
-		// chat_hooks table is left in place, untouched (see repository.go's
-		// migrate() for why no DROP TABLE). No web_gated/network_gated
+		// (domain.MCPServer) -- grows like embedding_http_endpoints, unlike a
+		// single sentinel row. Replaces the old chat_hooks table (removed in
+		// favor of real MCP tool-calling); an already-deployed chat_hooks
+		// table is left in place, untouched. No web_gated/network_gated
 		// columns -- that per-server Web-toggle gating is fully replaced by
 		// per-chat, per-tool settings (see chats.tool_settings below and
-		// domain.ChatToolSetting); migrateMCPServerColumns drops either
-		// column from a table that still has it.
+		// domain.ChatToolSetting).
 		`CREATE TABLE IF NOT EXISTS mcp_servers (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, transport TEXT NOT NULL,
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			kind TEXT NOT NULL DEFAULT 'direct'
 		)`,
 		// agents holds admin-defined domain.Agent rows: Description for a
 		// planner/picker, SystemPrompt injected into the agent's own
@@ -285,8 +280,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// fully independent (its own connection, system prompt, default
 		// agent); is_default flags the one row used
 		// when no explicit model id is chosen (domain.ChatModel.IsDefault),
-		// replacing the former separate single-row chat_endpoint table this
-		// release merges in (see Repository.mergeChatEndpointIntoChatModels).
+		// replacing the former separate single-row chat_endpoint table,
+		// merged into this one.
 		`CREATE TABLE IF NOT EXISTS chat_models (
 			id TEXT PRIMARY KEY, name TEXT NOT NULL, model TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, sort_order INTEGER NOT NULL DEFAULT 0,
@@ -304,8 +299,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 		// in_progress flag TryAcquireContentDedupLock/ReleaseContentDedupLock
 		// claim/clear via a conditional UPDATE -- a real DB row so every
 		// process sees it (see ports.ContentDedupRepository). Seeded once at
-		// migration time (migrateDocumentColumns), since CREATE TABLE alone
-		// leaves no row for the UPDATE to match.
+		// migration time (migrate(), via SeedContentDedupLockSQL), since
+		// CREATE TABLE alone leaves no row for the UPDATE to match.
 		`CREATE TABLE IF NOT EXISTS content_dedup_lock (
 			id INTEGER PRIMARY KEY, in_progress BOOLEAN NOT NULL DEFAULT false
 		)`,
@@ -424,11 +419,8 @@ func (sqliteDialect) CreateSchemaSQL() []string {
 			size INTEGER NOT NULL DEFAULT 0, data BLOB NOT NULL,
 			created_at TEXT NOT NULL
 		)`,
-		// idx_uploaded_files_chat_id is deliberately NOT listed here -- a
-		// column added via a later ALTER TABLE can't get its index created
-		// unconditionally in this static list (see
-		// ensureUploadedFilesChatIDIndex's doc comment).
 		`CREATE INDEX IF NOT EXISTS idx_uploaded_files_user_id ON uploaded_files(user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_uploaded_files_chat_id ON uploaded_files(chat_id)`,
 	}
 }
 
@@ -522,8 +514,10 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 		// VARCHAR(255) column, ample for a host+path prefix to disambiguate
 		// on already-indexed hosts.
 		`CREATE INDEX idx_documents_url ON documents(url(255))`,
-		// idx_documents_path_key is NOT created here -- see the sqlite dialect's
-		// own comment just above its (likewise absent) index statement.
+		`CREATE INDEX idx_documents_host ON documents(host)`,
+		`CREATE INDEX idx_documents_crawled_at ON documents(crawled_at)`,
+		`CREATE INDEX idx_documents_path_key ON documents(path_key)`,
+		`CREATE INDEX idx_documents_tokenizer_version ON documents(tokenizer_version)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL, doc_id VARCHAR(64) NOT NULL,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id),
@@ -539,6 +533,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			reason VARCHAR(32) NOT NULL, created_at VARCHAR(64) NOT NULL, host VARCHAR(255) NOT NULL DEFAULT ''
 		) ENGINE=InnoDB`,
 		`CREATE INDEX idx_document_aliases_canonical_id ON document_aliases(canonical_id)`,
+		`CREATE INDEX idx_document_aliases_host ON document_aliases(host)`,
 		`CREATE TABLE IF NOT EXISTS document_versions (
 			doc_id VARCHAR(64) NOT NULL, version INT NOT NULL,
 			title TEXT, text LONGTEXT, doc_length INT NOT NULL, crawled_at VARCHAR(64) NOT NULL,
@@ -552,11 +547,12 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			FOREIGN KEY (doc_id) REFERENCES documents(id) ON DELETE CASCADE
 		) ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS links (
-			from_id VARCHAR(64) NOT NULL, to_url VARCHAR(767) NOT NULL, to_host VARCHAR(255) NOT NULL,
+			from_id VARCHAR(64) NOT NULL, to_url VARCHAR(767) NOT NULL, to_host VARCHAR(255) NOT NULL, to_id VARCHAR(64) NOT NULL DEFAULT '',
 			PRIMARY KEY (from_id, to_url),
 			FOREIGN KEY (from_id) REFERENCES documents(id) ON DELETE CASCADE
 		) ENGINE=InnoDB`,
 		`CREATE INDEX idx_links_to_url ON links(to_url)`,
+		`CREATE INDEX idx_links_to_id ON links(to_id)`,
 		`CREATE TABLE IF NOT EXISTS app_settings (
 			setting_key VARCHAR(64) PRIMARY KEY, value LONGTEXT NOT NULL, updated_at VARCHAR(64) NOT NULL
 		) ENGINE=InnoDB`,
@@ -570,7 +566,7 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			fetch_timeout_seconds INT NOT NULL DEFAULT 0, min_text_length INT NOT NULL DEFAULT 0,
 			crawl_delay_ms INT NOT NULL DEFAULT 0, max_response_kb INT NOT NULL DEFAULT 0,
 			prioritize_unindexed BOOLEAN NOT NULL DEFAULT false, recurring BOOLEAN NOT NULL DEFAULT true, max_runs INT NOT NULL DEFAULT 0, run_count INT NOT NULL DEFAULT 0, renderer VARCHAR(32) NOT NULL DEFAULT '',
-			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id VARCHAR(64) NOT NULL DEFAULT '', last_run_at VARCHAR(64),
+			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id VARCHAR(64) NOT NULL DEFAULT '', last_run_at VARCHAR(64), run_requested BOOLEAN NOT NULL DEFAULT false,
 			next_run_at VARCHAR(64) NOT NULL, created_at VARCHAR(64) NOT NULL
 		) ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS embedding_http_endpoints (
@@ -626,7 +622,8 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			id VARCHAR(20) PRIMARY KEY, name VARCHAR(255) NOT NULL, transport VARCHAR(20) NOT NULL,
 			command TEXT NOT NULL, args TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL,
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL,
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			kind VARCHAR(20) NOT NULL DEFAULT 'direct'
 		) ENGINE=InnoDB`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -729,9 +726,8 @@ func (mysqlDialect) CreateSchemaSQL() []string {
 			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
 			FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
 		) ENGINE=InnoDB`,
-		// idx_uploaded_files_chat_id is deliberately NOT listed here --
-		// see ensureUploadedFilesChatIDIndex's own doc comment.
 		`CREATE INDEX idx_uploaded_files_user_id ON uploaded_files(user_id)`,
+		`CREATE INDEX idx_uploaded_files_chat_id ON uploaded_files(chat_id)`,
 	}
 }
 
@@ -822,8 +818,10 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		)`,
 		// See the sqlite dialect's idx_documents_url comment.
 		`CREATE INDEX IF NOT EXISTS idx_documents_url ON documents(url)`,
-		// idx_documents_path_key is NOT created here -- see the sqlite dialect's
-		// own comment on its (likewise absent) index statement.
+		`CREATE INDEX IF NOT EXISTS idx_documents_host ON documents(host)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_crawled_at ON documents(crawled_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_path_key ON documents(path_key)`,
+		`CREATE INDEX IF NOT EXISTS idx_documents_tokenizer_version ON documents(tokenizer_version)`,
 		`CREATE TABLE IF NOT EXISTS postings (
 			term TEXT NOT NULL, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			term_freq INT NOT NULL, PRIMARY KEY (term, doc_id)
@@ -838,6 +836,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			reason TEXT NOT NULL, created_at TEXT NOT NULL, host TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_document_aliases_canonical_id ON document_aliases(canonical_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_document_aliases_host ON document_aliases(host)`,
 		`CREATE TABLE IF NOT EXISTS document_versions (
 			doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
 			version INT NOT NULL, title TEXT, text TEXT,
@@ -852,10 +851,11 @@ func (postgresDialect) CreateSchemaSQL() []string {
 		)`,
 		`CREATE TABLE IF NOT EXISTS links (
 			from_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-			to_url TEXT NOT NULL, to_host TEXT NOT NULL,
+			to_url TEXT NOT NULL, to_host TEXT NOT NULL, to_id TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (from_id, to_url)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_links_to_url ON links(to_url)`,
+		`CREATE INDEX IF NOT EXISTS idx_links_to_id ON links(to_id)`,
 		`CREATE TABLE IF NOT EXISTS app_settings (
 			setting_key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL
 		)`,
@@ -869,7 +869,7 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			fetch_timeout_seconds INT NOT NULL DEFAULT 0, min_text_length INT NOT NULL DEFAULT 0,
 			crawl_delay_ms INT NOT NULL DEFAULT 0, max_response_kb INT NOT NULL DEFAULT 0,
 			prioritize_unindexed BOOLEAN NOT NULL DEFAULT false, recurring BOOLEAN NOT NULL DEFAULT true, max_runs INTEGER NOT NULL DEFAULT 0, run_count INTEGER NOT NULL DEFAULT 0, renderer TEXT NOT NULL DEFAULT '',
-			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id TEXT NOT NULL DEFAULT '', last_run_at TEXT,
+			enabled BOOLEAN NOT NULL DEFAULT true, in_progress BOOLEAN NOT NULL DEFAULT false, job_id TEXT NOT NULL DEFAULT '', last_run_at TEXT, run_requested BOOLEAN NOT NULL DEFAULT false,
 			next_run_at TEXT NOT NULL, created_at TEXT NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS embedding_http_endpoints (
@@ -926,7 +926,8 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			command TEXT NOT NULL DEFAULT '', args TEXT NOT NULL DEFAULT '[]',
 			base_url TEXT NOT NULL DEFAULT '', api_key TEXT NOT NULL DEFAULT '',
 			enabled BOOLEAN NOT NULL DEFAULT true, prompt TEXT NOT NULL DEFAULT '',
-			require_approval BOOLEAN NOT NULL DEFAULT false
+			require_approval BOOLEAN NOT NULL DEFAULT false,
+			kind TEXT NOT NULL DEFAULT 'direct'
 		)`,
 		// See the sqlite dialect's own agents table comment.
 		`CREATE TABLE IF NOT EXISTS agents (
@@ -1022,9 +1023,8 @@ func (postgresDialect) CreateSchemaSQL() []string {
 			size INT NOT NULL DEFAULT 0, data BYTEA NOT NULL,
 			created_at TEXT NOT NULL
 		)`,
-		// idx_uploaded_files_chat_id is deliberately NOT listed here --
-		// see ensureUploadedFilesChatIDIndex's own doc comment.
 		`CREATE INDEX IF NOT EXISTS idx_uploaded_files_user_id ON uploaded_files(user_id)`,
+		`CREATE INDEX IF NOT EXISTS idx_uploaded_files_chat_id ON uploaded_files(chat_id)`,
 	}
 }
 

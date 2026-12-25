@@ -256,67 +256,6 @@ func TestDocumentIDsNeedingReindex_KeysetPagingAndFiltering(t *testing.T) {
 	}
 }
 
-func TestMigrate_AddsTokenizerColumnsAndBackfillsVocabularyFlag(t *testing.T) {
-	repo, raw, dsn := newRepoWithRawDB(t)
-	ctx := context.Background()
-	saveDoc(t, repo, "crawled", "t", "normaler inhalt")
-	if err := repo.SaveDocumentOptionalVocabulary(ctx, domain.Document{ID: "upload", URL: "upload://u", Title: "t", Text: "nur aehnlichkeit"}, nil, 3, 2, false); err != nil {
-		t.Fatal(err)
-	}
-	job, err := repo.CreateDocumentJob(ctx, "u.txt", "text/plain", 3, domain.DocumentJobSourceUpload, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.MarkDocumentJobDone(ctx, job.ID, "upload", 3); err != nil {
-		t.Fatal(err)
-	}
-	job2, err := repo.CreateDocumentJob(ctx, "c.txt", "text/plain", 3, domain.DocumentJobSourceUpload, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.MarkDocumentJobDone(ctx, job2.ID, "crawled", 3); err != nil {
-		t.Fatal(err)
-	}
-
-	// Pre-upgrade schema: neither column (nor its index) exists yet.
-	rawExec(t, raw, `DROP INDEX idx_documents_tokenizer_version`)
-	rawExec(t, raw, `ALTER TABLE documents DROP COLUMN tokenizer_version`)
-	rawExec(t, raw, `ALTER TABLE documents DROP COLUMN index_vocabulary`)
-
-	repo2, err := sqlrepo.New(ctx, "sqlite", dsn)
-	if err != nil {
-		t.Fatalf("migrating the pre-upgrade schema: %v", err)
-	}
-	t.Cleanup(func() { _ = repo2.Close() })
-
-	for _, id := range []string{"crawled", "upload"} {
-		if v := intQuery(t, raw, `SELECT tokenizer_version FROM documents WHERE id = ?`, id); v != 1 {
-			t.Errorf("%s: tokenizer_version = %d, want legacy 1", id, v)
-		}
-	}
-	if v := intQuery(t, raw, `SELECT index_vocabulary FROM documents WHERE id = 'crawled'`); v != 1 {
-		t.Errorf("crawled index_vocabulary = %d, want 1", v)
-	}
-	if v := intQuery(t, raw, `SELECT index_vocabulary FROM documents WHERE id = 'upload'`); v != 0 {
-		t.Errorf("upload index_vocabulary = %d, want 0 (backfilled from document_jobs)", v)
-	}
-	if n, _ := repo2.CountDocumentsBelowTokenizerVersion(ctx, domain.TokenizerVersion); n != 2 {
-		t.Errorf("outdated = %d, want both pre-existing documents", n)
-	}
-
-	// The backfill runs once: a document that later turns vocabulary on must
-	// not be flipped back by the next startup.
-	rawExec(t, raw, `UPDATE documents SET index_vocabulary = 1 WHERE id = 'upload'`)
-	repo3, err := sqlrepo.New(ctx, "sqlite", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = repo3.Close() })
-	if v := intQuery(t, raw, `SELECT index_vocabulary FROM documents WHERE id = 'upload'`); v != 1 {
-		t.Errorf("a second migrate overwrote index_vocabulary: %d", v)
-	}
-}
-
 func TestReindexDocument_DatabaseErrors(t *testing.T) {
 	ctx := context.Background()
 	newLegacy := func(t *testing.T) (*sqlrepo.Repository, *sql.DB) {

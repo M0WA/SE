@@ -6,18 +6,13 @@ import (
 )
 
 // TestIsAlreadyExistsError guards against a real production incident:
-// search/admin/crawl all call New() (and so ensureHostIndex/
-// ensureCrawledAtIndex, and every ADD COLUMN migration) concurrently on
-// startup against the same Postgres database. Neither CREATE INDEX IF NOT
-// EXISTS nor a plain ADD COLUMN is atomic across concurrent sessions there
-// -- the losing session gets a unique-violation on the system catalog (for
-// an index) or an "already exists" error (for a column) instead of a clean
-// no-op -- which previously surfaced as a hard startup failure (and a
-// process crash-loop) even though the index/column was, in fact,
-// successfully created by the winner. The crawl_jobs/scheduled_crawls
-// column migrations added for per-crawl overrides hit exactly this the
-// first time all three processes restarted at once against an existing
-// database (see the ADD COLUMN case below).
+// search/admin/crawl all call New() (and so migrate()'s own CreateSchemaSQL
+// loop) concurrently on startup against the same Postgres database.
+// Neither CREATE TABLE/INDEX IF NOT EXISTS is atomic across concurrent
+// sessions there -- the losing session gets a unique-violation on the
+// system catalog instead of a clean no-op -- which previously surfaced as a
+// hard startup failure (and a process crash-loop) even though the
+// table/index was, in fact, successfully created by the winner.
 func TestIsAlreadyExistsError(t *testing.T) {
 	cases := []struct {
 		name string
