@@ -1782,20 +1782,11 @@ func (c *client) checkSandboxPerToolNetworkDisabled() error {
 	if err != nil {
 		return err
 	}
-	key := tool.ServerID + "/" + tool.ToolName
-
-	chat, err := c.findPinnedChat(c.testChatID)
+	cleanup, err := c.disableToolNetwork(c.testChatID, tool)
 	if err != nil {
 		return err
 	}
-	if _, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, map[string]any{
-		key: map[string]any{"enabled": true, "network_enabled": false},
-	}), nil); err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, nil), nil)
-	}()
+	defer cleanup()
 
 	stdout, ok, err := c.sandboxReachResult(chatOptions{chatID: c.testChatID})
 	if err != nil {
@@ -3824,25 +3815,15 @@ func (c *client) checkVisionTool(toolName, filename, question, settingsSubPage, 
 // there's no concurrent access to worry about) and temporarily points
 // c.testChatID at it for checkVisionTool's own duration.
 func (c *client) checkVisionServerFunctionality() error {
-	var out pinnedChatResponse
-	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check-mcp-functionality", "agent_id": "",
-		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-	}, &out); err != nil {
-		return err
-	}
-	if out.ID == "" {
-		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
-	}
-	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + out.ID) }()
+	return c.withThrowawayChat("e2e-check-mcp-functionality", func(chatID string) error {
+		original := c.testChatID
+		c.testChatID = chatID
+		defer func() { c.testChatID = original }()
 
-	original := c.testChatID
-	c.testChatID = out.ID
-	defer func() { c.testChatID = original }()
-
-	return c.checkVisionTool("vision_similarity", "e2e-check-mcp-functionality.png",
-		"Use vision_similarity to find pages related to the image named e2e-check-mcp-functionality.png, and tell me what you find.",
-		similaritySearch, "", 2)
+		return c.checkVisionTool("vision_similarity", "e2e-check-mcp-functionality.png",
+			"Use vision_similarity to find pages related to the image named e2e-check-mcp-functionality.png, and tell me what you find.",
+			similaritySearch, "", 2)
+	})
 }
 
 // checkImageVision exercises cmd/mcp-vision's vision_similarity tool end
@@ -3979,20 +3960,11 @@ func (c *client) checkVisionCaptionNetworkDisabled() error {
 	if err != nil {
 		return err
 	}
-	key := tool.ServerID + "/" + tool.ToolName
-
-	chat, err := c.findPinnedChat(c.testChatID)
+	cleanup, err := c.disableToolNetwork(c.testChatID, tool)
 	if err != nil {
 		return err
 	}
-	if _, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, map[string]any{
-		key: map[string]any{"enabled": true, "network_enabled": false},
-	}), nil); err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, nil), nil)
-	}()
+	defer cleanup()
 
 	png, err := testImagePNG(3)
 	if err != nil {

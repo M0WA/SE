@@ -112,18 +112,9 @@ func (c *client) audioTranscribeInChat(chatID, filename string) error {
 // check has none of, so this pins its own throwaway chat, runs the same
 // transcription check, and deletes the chat again.
 func (c *client) checkAudioServerFunctionality() error {
-	var out pinnedChatResponse
-	if _, err := c.postJSON(pathAccountChats, map[string]any{
-		"title": "e2e-check-mcp-functionality-audio", "agent_id": "",
-		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
-	}, &out); err != nil {
-		return err
-	}
-	if out.ID == "" {
-		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
-	}
-	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + out.ID) }()
-	return c.audioTranscribeInChat(out.ID, "e2e-check-mcp-functionality.wav")
+	return c.withThrowawayChat("e2e-check-mcp-functionality-audio", func(chatID string) error {
+		return c.audioTranscribeInChat(chatID, "e2e-check-mcp-functionality.wav")
+	})
 }
 
 // findTranscribeCatalogEntry fetches GET /chat/mcp-tools and returns the entry for
@@ -157,20 +148,11 @@ func (c *client) checkAudioTranscribeNetworkDisabled() error {
 	if err != nil {
 		return err
 	}
-	key := tool.ServerID + "/" + tool.ToolName
-
-	chat, err := c.findPinnedChat(c.testChatID)
+	cleanup, err := c.disableToolNetwork(c.testChatID, tool)
 	if err != nil {
 		return err
 	}
-	if _, err := c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, map[string]any{
-		key: map[string]any{"enabled": true, "network_enabled": false},
-	}), nil); err != nil {
-		return err
-	}
-	defer func() {
-		_, _ = c.patchJSON(pathAccountChats+"/"+c.testChatID, chatToolSettingsPatchBody(chat, nil), nil)
-	}()
+	defer cleanup()
 
 	const filename = "e2e-check-audio-network-off.wav"
 	if _, err := c.uploadFile(c.testChatID, filename, contentTypeWAV, testAudioWAV()); err != nil {

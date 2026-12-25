@@ -54,6 +54,47 @@ func chatToolSettingsPatchBody(chat *pinnedChatResponse, toolSettings map[string
 	}
 }
 
+// withThrowawayChat pins a new, throwaway chat (title only, never c.testChatID -- so it doesn't
+// disturb any other check's own use of the shared pinned chat), runs fn with its chat id, and
+// deletes the chat again -- shared by every per-server "mcp functionality" check that needs its
+// own scratch chat because it runs earlier in main's own check order than checkChatPin populates
+// c.testChatID.
+func (c *client) withThrowawayChat(title string, fn func(chatID string) error) error {
+	var out pinnedChatResponse
+	if _, err := c.postJSON(pathAccountChats, map[string]any{
+		"title": title, "agent_id": "",
+		"history": []map[string]string{{"role": "user", "content": smokeTestMessage}},
+	}, &out); err != nil {
+		return err
+	}
+	if out.ID == "" {
+		return fmt.Errorf("expected a non-empty chat id, got %+v", out)
+	}
+	defer func() { _, _ = c.deleteRequest(pathAccountChats + "/" + out.ID) }()
+	return fn(out.ID)
+}
+
+// disableToolNetwork sets tool's own network_enabled:false (enabled:true) on chatID's pinned chat
+// -- the shared setup every per-tool Network-off refusal check (sandbox/vision/audio) uses before
+// driving its own tool-specific refusal assertion. Returns a cleanup func, to call via defer, that
+// resets tool_settings back to null so the override doesn't leak into any other check reusing the
+// same pinned chat.
+func (c *client) disableToolNetwork(chatID string, tool chatMCPToolCatalogEntry) (func(), error) {
+	key := tool.ServerID + "/" + tool.ToolName
+	chat, err := c.findPinnedChat(chatID)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := c.patchJSON(pathAccountChats+"/"+chatID, chatToolSettingsPatchBody(chat, map[string]any{
+		key: map[string]any{"enabled": true, "network_enabled": false},
+	}), nil); err != nil {
+		return nil, err
+	}
+	return func() {
+		_, _ = c.patchJSON(pathAccountChats+"/"+chatID, chatToolSettingsPatchBody(chat, nil), nil)
+	}, nil
+}
+
 // checkChatToolSettingDisablesTool proves domain.PersistedChat.ToolSettings
 // actually takes effect on a real chat turn: disabling one tool via PATCH
 // /account/api/chats/{id}'s tool_settings field makes a subsequent turn
