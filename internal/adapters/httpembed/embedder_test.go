@@ -1804,7 +1804,7 @@ func TestEmbedder_EmbedImageStreamDoesNotLeakGoroutineOnContextCancellation(t *t
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if n := runtime.NumGoroutine(); n <= before {
+		if runtime.NumGoroutine() <= before {
 			break
 		}
 		if time.Now().After(deadline) {

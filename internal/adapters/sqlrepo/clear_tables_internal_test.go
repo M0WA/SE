@@ -34,22 +34,7 @@ func TestEveryTableIsClassifiedForClearing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer rows.Close()
-	classified := map[string]string{}
-	for _, tb := range contentTables {
-		classified[tb] = "content"
-	}
-	for _, tb := range settingsTables {
-		if prev, dup := classified[tb]; dup {
-			t.Errorf("%s is listed as both %s and settings", tb, prev)
-		}
-		classified[tb] = "settings"
-	}
-	for tb := range keptTables {
-		if prev, dup := classified[tb]; dup {
-			t.Errorf("%s is listed as both %s and kept", tb, prev)
-		}
-		classified[tb] = "kept"
-	}
+	classified := buildClassifiedTables(t)
 	var unclassified, present []string
 	for rows.Next() {
 		var name string
@@ -68,7 +53,38 @@ func TestEveryTableIsClassifiedForClearing(t *testing.T) {
 	if len(unclassified) > 0 {
 		t.Errorf("tables with no clearing classification (add to contentTables, settingsTables or keptTables): %s", strings.Join(unclassified, ", "))
 	}
-	// Every classified table must really exist, or the lists have rotted.
+	assertClassifiedTablesExist(t, classified, present)
+}
+
+// buildClassifiedTables merges contentTables/settingsTables/keptTables into
+// one name->category map, failing t if any table is listed in more than one
+// of them -- split out of TestEveryTableIsClassifiedForClearing to keep that
+// test's own cognitive complexity down.
+func buildClassifiedTables(t *testing.T) map[string]string {
+	t.Helper()
+	classified := map[string]string{}
+	for _, tb := range contentTables {
+		classified[tb] = "content"
+	}
+	for _, tb := range settingsTables {
+		if prev, dup := classified[tb]; dup {
+			t.Errorf("%s is listed as both %s and settings", tb, prev)
+		}
+		classified[tb] = "settings"
+	}
+	for tb := range keptTables {
+		if prev, dup := classified[tb]; dup {
+			t.Errorf("%s is listed as both %s and kept", tb, prev)
+		}
+		classified[tb] = "kept"
+	}
+	return classified
+}
+
+// assertClassifiedTablesExist fails t for any table named in classified but
+// absent from present -- i.e. the lists have rotted against a schema change.
+func assertClassifiedTablesExist(t *testing.T, classified map[string]string, present []string) {
+	t.Helper()
 	have := map[string]bool{}
 	for _, n := range present {
 		have[n] = true

@@ -113,39 +113,54 @@ func discoverAppSignatures(t *testing.T) appSignatures {
 		for _, decl := range f.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
-				params := paramTypes(d.Type.Params)
-				if d.Recv == nil {
-					sig.funcParams[d.Name.Name] = params
-					if d.Type.Results != nil && len(d.Type.Results.List) > 0 {
-						sig.funcReturn[d.Name.Name] = strings.TrimPrefix(exprTypeString(d.Type.Results.List[0].Type), "*")
-					}
-					continue
-				}
-				recvType := strings.TrimPrefix(exprTypeString(d.Recv.List[0].Type), "*")
-				sig.methodParams[recvType+"."+d.Name.Name] = params
+				recordFuncOrMethodSignature(&sig, d)
 			case *ast.GenDecl:
-				for _, spec := range d.Specs {
-					ts, ok := spec.(*ast.TypeSpec)
-					if !ok {
-						continue
-					}
-					st, ok := ts.Type.(*ast.StructType)
-					if !ok || st.Fields == nil {
-						continue
-					}
-					fields := map[string]string{}
-					for _, field := range st.Fields.List {
-						ft := exprTypeString(field.Type)
-						for _, name := range field.Names {
-							fields[name.Name] = ft
-						}
-					}
-					sig.structFields[ts.Name.Name] = fields
-				}
+				recordStructFields(&sig, d)
 			}
 		}
 	}
 	return sig
+}
+
+// recordFuncOrMethodSignature records one top-level func's or method's
+// parameter types (and, for a free function, its first result type) into
+// sig -- split out of discoverAppSignatures to keep that function's own
+// cognitive complexity down.
+func recordFuncOrMethodSignature(sig *appSignatures, d *ast.FuncDecl) {
+	params := paramTypes(d.Type.Params)
+	if d.Recv == nil {
+		sig.funcParams[d.Name.Name] = params
+		if d.Type.Results != nil && len(d.Type.Results.List) > 0 {
+			sig.funcReturn[d.Name.Name] = strings.TrimPrefix(exprTypeString(d.Type.Results.List[0].Type), "*")
+		}
+		return
+	}
+	recvType := strings.TrimPrefix(exprTypeString(d.Recv.List[0].Type), "*")
+	sig.methodParams[recvType+"."+d.Name.Name] = params
+}
+
+// recordStructFields records every struct type declared in d (e.g.
+// VisionConfig) and its field->type map into sig -- split out of
+// discoverAppSignatures for the same reason as recordFuncOrMethodSignature.
+func recordStructFields(sig *appSignatures, d *ast.GenDecl) {
+	for _, spec := range d.Specs {
+		ts, ok := spec.(*ast.TypeSpec)
+		if !ok {
+			continue
+		}
+		st, ok := ts.Type.(*ast.StructType)
+		if !ok || st.Fields == nil {
+			continue
+		}
+		fields := map[string]string{}
+		for _, field := range st.Fields.List {
+			ft := exprTypeString(field.Type)
+			for _, name := range field.Names {
+				fields[name.Name] = ft
+			}
+		}
+		sig.structFields[ts.Name.Name] = fields
+	}
 }
 
 func paramTypes(fl *ast.FieldList) []string {
@@ -191,37 +206,52 @@ type wiringChecker struct {
 func (c *wiringChecker) recordAssignments(file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
 		as, ok := n.(*ast.AssignStmt)
-		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-			return true
-		}
-		lhs, ok := as.Lhs[0].(*ast.Ident)
 		if !ok {
 			return true
 		}
-		call, ok := as.Rhs[0].(*ast.CallExpr)
+		varName, pkgName, selName, ok := assignmentCallInfo(as)
 		if !ok {
 			return true
 		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		pkg, ok := sel.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		switch pkg.Name {
+		switch pkgName {
 		case "bootstrap":
-			if strings.HasPrefix(sel.Sel.Name, "NewDecrypting") {
-				c.varOrigin[lhs.Name] = sel.Sel.Name
+			if strings.HasPrefix(selName, "NewDecrypting") {
+				c.varOrigin[varName] = selName
 			}
 		case "application":
-			if ret, ok := c.sig.funcReturn[sel.Sel.Name]; ok {
-				c.varType[lhs.Name] = ret
+			if ret, ok := c.sig.funcReturn[selName]; ok {
+				c.varType[varName] = ret
 			}
 		}
 		return true
 	})
+}
+
+// assignmentCallInfo reports the shape `varName := pkgName.selName(...)` for
+// a single-value, single-target assignment statement, or ok=false if as
+// isn't exactly that shape -- split out of recordAssignments to keep that
+// function's own cognitive complexity down.
+func assignmentCallInfo(as *ast.AssignStmt) (varName, pkgName, selName string, ok bool) {
+	if len(as.Lhs) != 1 || len(as.Rhs) != 1 {
+		return "", "", "", false
+	}
+	lhs, ok := as.Lhs[0].(*ast.Ident)
+	if !ok {
+		return "", "", "", false
+	}
+	call, ok := as.Rhs[0].(*ast.CallExpr)
+	if !ok {
+		return "", "", "", false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return "", "", "", false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return "", "", "", false
+	}
+	return lhs.Name, pkg.Name, sel.Sel.Name, true
 }
 
 // checkArg reports a violation unless expr is either an inline call to the
@@ -271,63 +301,84 @@ func (c *wiringChecker) checkArgsAgainstParams(where string, args []ast.Expr, pa
 		}
 		// Not a directly sensitive parameter: check whether it's a config
 		// struct (e.g. VisionConfig) carrying a sensitive field.
-		structName := paramType
-		if idx := strings.LastIndex(structName, "."); idx >= 0 {
-			structName = structName[idx+1:]
+		if fields, ok := c.sig.structFields[structNameOf(paramType)]; ok {
+			c.checkStructFieldArgs(where, arg, fields)
 		}
-		fields, ok := c.sig.structFields[structName]
+	}
+}
+
+// structNameOf strips a qualified type string (e.g. "domain.ChatVisionSettings")
+// down to its bare type name ("ChatVisionSettings"), matching how
+// discoverAppSignatures keys appSignatures.structFields.
+func structNameOf(paramType string) string {
+	if idx := strings.LastIndex(paramType, "."); idx >= 0 {
+		return paramType[idx+1:]
+	}
+	return paramType
+}
+
+// checkStructFieldArgs checks arg (expected to be a struct literal for a
+// config type like VisionConfig) field by field, flagging any field whose
+// type is itself a sensitive port -- split out of checkArgsAgainstParams to
+// keep that function's own cognitive complexity down.
+func (c *wiringChecker) checkStructFieldArgs(where string, arg ast.Expr, fields map[string]string) {
+	lit, ok := arg.(*ast.CompositeLit)
+	if !ok {
+		return
+	}
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
 		if !ok {
 			continue
 		}
-		lit, ok := arg.(*ast.CompositeLit)
+		key, ok := kv.Key.(*ast.Ident)
 		if !ok {
 			continue
 		}
-		for _, elt := range lit.Elts {
-			kv, ok := elt.(*ast.KeyValueExpr)
-			if !ok {
-				continue
-			}
-			key, ok := kv.Key.(*ast.Ident)
-			if !ok {
-				continue
-			}
-			fieldType := fields[key.Name]
-			if wrapper, ok := c.wrappers[fieldType]; ok {
-				c.checkArg(where+" field "+key.Name, kv.Value, wrapper)
-			}
+		fieldType := fields[key.Name]
+		if wrapper, ok := c.wrappers[fieldType]; ok {
+			c.checkArg(where+" field "+key.Name, kv.Value, wrapper)
 		}
 	}
 }
 
 func (c *wiringChecker) walkCalls(file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		xIdent, ok := sel.X.(*ast.Ident)
-		if !ok {
-			return true
-		}
-		switch {
-		case xIdent.Name == "application":
-			if params, ok := c.sig.funcParams[sel.Sel.Name]; ok {
-				c.checkArgsAgainstParams("application."+sel.Sel.Name+"(...)", call.Args, params)
-			}
-		default:
-			if recvType, ok := c.varType[xIdent.Name]; ok {
-				if params, ok := c.sig.methodParams[recvType+"."+sel.Sel.Name]; ok {
-					c.checkArgsAgainstParams(xIdent.Name+"."+sel.Sel.Name+"(...)", call.Args, params)
-				}
-			}
+		if call, ok := n.(*ast.CallExpr); ok {
+			c.checkCallSite(call)
 		}
 		return true
 	})
+}
+
+// checkCallSite is walkCalls's per-call-expression body, split out to keep
+// walkCalls itself (an ast.Inspect closure, already one nesting level deep)
+// under the cognitive complexity limit. Matches either an
+// "application.Func(...)" call or a "<var>.Method(...)" call whose
+// receiver's type was recorded by recordAssignments, and forwards its
+// arguments to checkArgsAgainstParams when a matching signature is known.
+func (c *wiringChecker) checkCallSite(call *ast.CallExpr) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	xIdent, ok := sel.X.(*ast.Ident)
+	if !ok {
+		return
+	}
+	if xIdent.Name == "application" {
+		if params, ok := c.sig.funcParams[sel.Sel.Name]; ok {
+			c.checkArgsAgainstParams("application."+sel.Sel.Name+"(...)", call.Args, params)
+		}
+		return
+	}
+	recvType, ok := c.varType[xIdent.Name]
+	if !ok {
+		return
+	}
+	if params, ok := c.sig.methodParams[recvType+"."+sel.Sel.Name]; ok {
+		c.checkArgsAgainstParams(xIdent.Name+"."+sel.Sel.Name+"(...)", call.Args, params)
+	}
 }
 
 // TestMainWiresDecryptingStoresNotBareRepo is the guard test described in

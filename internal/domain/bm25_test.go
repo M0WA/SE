@@ -99,7 +99,7 @@ func TestBM25TermScores_SumsToBM25ScoreDocument(t *testing.T) {
 // panic from inside the loop (postingsPerTerm longer than terms).
 func TestBM25TermScores_MismatchedLengthsPanics(t *testing.T) {
 	defer func() {
-		if r := recover(); r == nil {
+		if recover() == nil {
 			t.Error("expected a panic for mismatched terms/postingsPerTerm lengths")
 		}
 	}()
