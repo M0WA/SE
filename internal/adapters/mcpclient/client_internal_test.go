@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -11,6 +13,44 @@ import (
 
 	"searchengine/internal/domain"
 )
+
+// TestMinimalStdioEnv_ForwardsTMPDIR is the regression test for a real bug:
+// a stdio MCP server spawned under a ProtectSystem=strict systemd unit
+// inherited no TMPDIR, so a tool like mcp-sandbox that calls os.MkdirTemp("",
+// ...) fell back to Go's hardcoded "/tmp" default -- which that hardening
+// makes read-only -- instead of the deployment's own writable TMPDIR. See
+// packaging/searchengine.env's TMPDIR and this package's connect doc comment.
+func TestMinimalStdioEnv_ForwardsTMPDIR(t *testing.T) {
+	t.Setenv("TMPDIR", "/var/lib/searchengine/tmp")
+
+	env := minimalStdioEnv(map[string]string{"FOO": "bar"})
+
+	if !slices.Contains(env, "TMPDIR=/var/lib/searchengine/tmp") {
+		t.Errorf("expected TMPDIR to be forwarded, got %v", env)
+	}
+}
+
+// TestMinimalStdioEnv_NoTMPDIRSet_OmitsIt covers the branch where the
+// parent process itself has no TMPDIR set (e.g. local dev, CI) -- the
+// spawned process should fall back to Go's own default, not get a bogus
+// "TMPDIR=" entry.
+func TestMinimalStdioEnv_NoTMPDIRSet_OmitsIt(t *testing.T) {
+	orig, hadOrig := os.LookupEnv("TMPDIR")
+	os.Unsetenv("TMPDIR")
+	defer func() {
+		if hadOrig {
+			os.Setenv("TMPDIR", orig)
+		}
+	}()
+
+	env := minimalStdioEnv(nil)
+
+	for _, kv := range env {
+		if len(kv) >= 7 && kv[:7] == "TMPDIR=" {
+			t.Errorf("expected no TMPDIR entry when unset, got %v", env)
+		}
+	}
+}
 
 // TestConnect_HTTPTransport_CallToolNotBoundByConnectTimeout is the
 // regression test for a real bug: connect's "http" branch used to build its
