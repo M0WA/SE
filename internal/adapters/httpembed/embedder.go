@@ -269,17 +269,65 @@ func (e *Embedder) Embed(ctx context.Context, text string) ([]float32, error) {
 		return nil, err
 	}
 	if len(chunks) == 1 {
-		return e.embedChunk(ctx, chunks[0])
+		return e.embedChunkAutoSplit(ctx, chunks[0], 0)
 	}
 	vecs := make([][]float32, len(chunks))
 	for i, c := range chunks {
-		vec, err := e.embedChunk(ctx, c)
+		vec, err := e.embedChunkAutoSplit(ctx, c, 0)
 		if err != nil {
 			return nil, fmt.Errorf("httpembed: embedding chunk %d/%d: %w", i+1, len(chunks), err)
 		}
 		vecs[i] = vec
 	}
 	return combineVectors(vecs), nil
+}
+
+// errContextLengthPattern is the distinctive substring an OpenAI/vLLM-
+// compatible embeddings endpoint's 400 body uses for a too-long prompt
+// (see embedOnce's own error wrapping, which includes the raw body) --
+// used by embedChunkAutoSplit to recognize this one specific failure and
+// recover from it instead of failing the whole Embed call.
+const errContextLengthPattern = "maximum context length"
+
+// embedChunkAutoSplit embeds text, and on an over-long-prompt 400 from the
+// endpoint (errContextLengthPattern), recursively halves it and
+// mean-pools the halves' vectors instead of failing outright. This is a
+// reactive backstop that fires regardless of whether ChunkSizeTokens/
+// TokenizeURL are configured at all: an admin who hasn't set either (or
+// set ChunkSizeTokens close to the model's real limit, since the
+// char-estimate path without TokenizeURL is only approximate and can
+// occasionally land a chunk a few tokens over) still gets a usable
+// embedding for an over-long document instead of a hard crawl failure.
+// Bounded by maxTokenizeSplitDepth, the same backstop fitChunkToTokenBudget
+// uses -- any other error, or a chunk too small to split further, returns
+// immediately.
+func (e *Embedder) embedChunkAutoSplit(ctx context.Context, text string, depth int) ([]float32, error) {
+	vec, err := e.embedChunk(ctx, text)
+	if err == nil {
+		return vec, nil
+	}
+	if depth >= maxTokenizeSplitDepth || !strings.Contains(err.Error(), errContextLengthPattern) {
+		return nil, err
+	}
+	var leftText, rightText string
+	if words := strings.Fields(text); len(words) >= 2 {
+		mid := len(words) / 2
+		leftText, rightText = strings.Join(words[:mid], " "), strings.Join(words[mid:], " ")
+	} else if runes := []rune(text); len(runes) >= 2 {
+		mid := len(runes) / 2
+		leftText, rightText = string(runes[:mid]), string(runes[mid:])
+	} else {
+		return nil, err
+	}
+	leftVec, err := e.embedChunkAutoSplit(ctx, leftText, depth+1)
+	if err != nil {
+		return nil, err
+	}
+	rightVec, err := e.embedChunkAutoSplit(ctx, rightText, depth+1)
+	if err != nil {
+		return nil, err
+	}
+	return combineVectors([][]float32{leftVec, rightVec}), nil
 }
 
 // embedChunk calls the configured embeddings endpoint for one chunk (or

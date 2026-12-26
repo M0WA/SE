@@ -860,6 +860,148 @@ func TestEmbedder_ChunkSizeZeroSendsTextWholeRegardlessOfLength(t *testing.T) {
 	}
 }
 
+// TestEmbedder_AutoSplitsOnContextLengthErrorAndMeanPoolsVectors is the
+// regression test for embedChunkAutoSplit: a real deployment hit this live
+// (ChunkSizeTokens left at 0, no splitting at all, so a crawled page sent
+// as one oversized prompt failed outright with an OpenAI/vLLM-style
+// "maximum context length" 400). Chunking stays disabled here on purpose,
+// to prove the auto-split backstop fires even without any chunking
+// configured at all -- a word-count-over-1 prompt always 400s, forcing a
+// real recursive binary split down to one word per call.
+func TestEmbedder_AutoSplitsOnContextLengthErrorAndMeanPoolsVectors(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body embedInput
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if len(strings.Fields(body.Input)) > 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"This model's maximum context length is 4 tokens. However, your prompt contains at least 5 input tokens, which exceeds this limit even without any output tokens. Please reduce the length of the input prompt. (parameter=input_tokens, value=5)","type":"BadRequestError","param":"input_tokens","code":400}}`))
+			return
+		}
+		calls++
+		n := float32(calls)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{{"embedding": []float32{n, 2 * n}}},
+		})
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, ChunkSizeTokens: 0})
+	vec, err := e.Embed(context.Background(), "aaaa bbbb cccc dddd")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if calls != 4 {
+		t.Fatalf("expected one successful call per word (4), got %d", calls)
+	}
+	// Mean of (1,2), (2,4), (3,6), (4,8) is (2.5, 5).
+	if vec[0] != 2.5 || vec[1] != 5 {
+		t.Errorf("expected the mean-pooled vector (2.5, 5), got %v", vec)
+	}
+}
+
+// TestEmbedder_NonContextLengthErrorNotAutoSplit proves embedChunkAutoSplit
+// only recovers from the specific "maximum context length" pattern -- any
+// other 400 (or any other error) propagates immediately, with no retry/
+// split attempt at all.
+func TestEmbedder_NonContextLengthErrorNotAutoSplit(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"invalid API key","type":"AuthenticationError","code":400}}`))
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, ChunkSizeTokens: 0})
+	_, err := e.Embed(context.Background(), "aaaa bbbb cccc dddd")
+	if err == nil || !strings.Contains(err.Error(), "invalid API key") {
+		t.Fatalf("expected the original error surfaced unchanged, got %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("expected exactly 1 call (no auto-split attempted), got %d", calls)
+	}
+}
+
+// TestEmbedder_AutoSplitGivesUpAtMaxDepth proves a pathological endpoint
+// that ALWAYS returns the context-length error (even for a single word)
+// still terminates -- bounded by maxTokenizeSplitDepth, same backstop
+// fitChunkToTokenBudget uses -- rather than recursing forever.
+func TestEmbedder_AutoSplitGivesUpAtMaxDepth(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"maximum context length exceeded","code":400}}`))
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, ChunkSizeTokens: 0})
+	_, err := e.Embed(context.Background(), "aaaa bbbb cccc dddd")
+	if err == nil || !strings.Contains(err.Error(), "maximum context length") {
+		t.Fatalf("expected the context-length error surfaced after giving up, got %v", err)
+	}
+	if calls == 0 {
+		t.Error("expected at least one call")
+	}
+}
+
+// TestEmbedder_AutoSplitGivesUpOnUnsplittableSingleRune covers the other
+// give-up branch in embedChunkAutoSplit: splitting can run out of material
+// (down to one rune) before maxTokenizeSplitDepth is even reached, not
+// just by hitting that depth cap -- either way, it must return the error
+// rather than recurse on an empty/invalid split.
+func TestEmbedder_AutoSplitGivesUpOnUnsplittableSingleRune(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"message":"maximum context length exceeded","code":400}}`))
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, ChunkSizeTokens: 0})
+	_, err := e.Embed(context.Background(), "a b")
+	if err == nil || !strings.Contains(err.Error(), "maximum context length") {
+		t.Fatalf("expected the context-length error surfaced after giving up, got %v", err)
+	}
+	if calls == 0 || calls > 3 {
+		t.Errorf("expected a small, bounded number of calls ('a b', 'a', 'b'), got %d", calls)
+	}
+}
+
+// TestEmbedder_AutoSplitPropagatesRightHalfErrorAfterLeftHalfSucceeds
+// covers embedChunkAutoSplit's other recursive-propagation branch: the
+// left half can succeed while the right half keeps failing (e.g. one half
+// of a document is fine, the other half is still somehow pathological) --
+// the whole call must still fail, not silently return a vector pooled
+// from only the successful half.
+func TestEmbedder_AutoSplitPropagatesRightHalfErrorAfterLeftHalfSucceeds(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body embedInput
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		// Fails for any input still containing a 'b' rune anywhere, at any
+		// split depth -- not a fixed substring, which a short enough split
+		// would eventually stop matching, letting the "bad" side recover
+		// too and defeating this test's whole point.
+		if strings.ContainsRune(body.Input, 'b') {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":{"message":"maximum context length exceeded","code":400}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"data": []map[string]interface{}{{"embedding": []float32{1, 1}}},
+		})
+	}))
+	defer srv.Close()
+
+	e := httpembed.New(httpembed.Config{BaseURL: srv.URL, Dimensions: 2, ChunkSizeTokens: 0})
+	_, err := e.Embed(context.Background(), "good bad")
+	if err == nil || !strings.Contains(err.Error(), "maximum context length") {
+		t.Fatalf("expected the right half's error surfaced even though the left half succeeded, got %v", err)
+	}
+}
+
 func TestEmbedder_ChunksLongTextAndMeanPoolsVectors(t *testing.T) {
 	var inputs []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
