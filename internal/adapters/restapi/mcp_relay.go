@@ -39,6 +39,13 @@ var relayNextJobTimeout = 45 * time.Second
 // minutes.
 var relayToolCallTimeout = 4 * time.Minute
 
+// relayEnqueueGraceTimeout bounds how long EnqueueJob waits for a
+// host-agent to be blocked in NextJob before giving up with
+// errRelayNoAgentConnected -- see that var's own doc comment for why this
+// can't be zero. A var, not a const, so a test can shrink it instead of
+// actually waiting real seconds.
+var relayEnqueueGraceTimeout = 2 * time.Second
+
 // relayAuthedServer resolves serverID (via findRelayServer, checking both
 // ports.UserMCPServerStore and ports.MCPServerStore -- a relay row can live
 // in either catalog, see domain.MCPServer.Kind) and checks the request's

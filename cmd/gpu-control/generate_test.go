@@ -255,7 +255,7 @@ func TestGenerateResult_PendingWhenAbsentFromHistoryButKnown(t *testing.T) {
 
 	c := newTestControllerForGenerate(t, upstream.URL)
 	c.knownGenerateJobs = map[string]struct{}{"abc-123": {}}
-	status, _, err := c.GenerateResult(context.Background(), "abc-123")
+	status, _, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestGenerateResult_FailedWhenAbsentFromHistoryAndUnknown(t *testing.T) {
 	defer upstream.Close()
 
 	c := newTestControllerForGenerate(t, upstream.URL)
-	status, _, err := c.GenerateResult(context.Background(), "abc-123")
+	status, _, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if status != "failed" || err == nil {
 		t.Fatalf("expected failed status with an error, got status=%q err=%v", status, err)
 	}
@@ -334,7 +334,7 @@ func TestGenerateResult_DoneWithFileOnce(t *testing.T) {
 	defer upstream.Close()
 
 	c := newTestControllerForGenerate(t, upstream.URL)
-	status, file, err := c.GenerateResult(context.Background(), "abc-123")
+	status, file, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -360,7 +360,7 @@ func TestGenerateResult_RealSaveVideoOutputShape(t *testing.T) {
 	defer upstream.Close()
 
 	c := newTestControllerForGenerate(t, upstream.URL)
-	status, file, err := c.GenerateResult(context.Background(), "abc-123")
+	status, file, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -380,7 +380,7 @@ func TestGenerateResult_FailedWhenCompletedWithNoOutput(t *testing.T) {
 	defer upstream.Close()
 
 	c := newTestControllerForGenerate(t, upstream.URL)
-	status, _, err := c.GenerateResult(context.Background(), "abc-123")
+	status, _, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if status != "failed" || err == nil {
 		t.Fatalf("expected failed status with an error, got status=%q err=%v", status, err)
 	}
@@ -697,7 +697,7 @@ func TestGenerateResult_MisconfiguredComfyReadyURLRejected(t *testing.T) {
 	c := newTestControllerForGenerate(t, "http://comfy")
 	c.comfyReadyURL = "://not-a-url"
 
-	if _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
+	if _, _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
 		t.Fatal("expected an error for a malformed comfyReadyURL")
 	}
 }
@@ -705,7 +705,7 @@ func TestGenerateResult_MisconfiguredComfyReadyURLRejected(t *testing.T) {
 func TestGenerateResult_UnreachableComfyUIRejected(t *testing.T) {
 	c := newTestControllerForGenerate(t, "http://127.0.0.1:1/nothing-listens-here")
 
-	if _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
+	if _, _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
 		t.Fatal("expected an error when ComfyUI is unreachable")
 	}
 }
@@ -719,7 +719,7 @@ func TestGenerateResult_MalformedHistoryResponseRejected(t *testing.T) {
 
 	c := newTestControllerForGenerate(t, upstream.URL)
 
-	if _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
+	if _, _, _, err := c.GenerateResult(context.Background(), "abc-123"); err == nil {
 		t.Fatal("expected an error decoding a malformed history response")
 	}
 }
@@ -732,7 +732,7 @@ func TestGenerateResult_StillPendingWhenPresentButNotCompleted(t *testing.T) {
 	defer upstream.Close()
 
 	c := newTestControllerForGenerate(t, upstream.URL)
-	status, _, err := c.GenerateResult(context.Background(), "abc-123")
+	status, _, _, err := c.GenerateResult(context.Background(), "abc-123")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -810,5 +810,177 @@ func TestHandleGenerateResult_FailedStatusIncludesError(t *testing.T) {
 	}
 	if resp.Status != "failed" || resp.Error == "" {
 		t.Fatalf("expected a failed status with an error message, got %+v", resp)
+	}
+}
+
+// TestGenerate_SendsClientIDToComfyUI proves every /prompt submission
+// carries this process's own fixed comfyClientID -- the only thing that
+// makes ComfyUI route a job's own "progress" websocket messages to this
+// process's single persistent /ws connection rather than nowhere (see
+// comfy_progress.go).
+func TestGenerate_SendsClientIDToComfyUI(t *testing.T) {
+	var gotClientID string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req comfyPromptRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		gotClientID = req.ClientID
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(comfyPromptResponse{PromptID: "abc-123"})
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.mode = ModeVision
+	c.comfyClientID = "fixed-test-client-id"
+	if _, err := c.Generate(context.Background(), GenerateParams{Prompt: "a cat"}); err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if gotClientID != "fixed-test-client-id" {
+		t.Fatalf("expected client_id %q, got %q", "fixed-test-client-id", gotClientID)
+	}
+}
+
+// TestGenerateResult_ProgressReturnedWhilePending proves a job whose
+// progress has already been observed by runComfyProgressWatcher (here,
+// injected directly into generateProgressByJob rather than via a real
+// websocket -- that wiring has its own dedicated test in
+// comfy_progress_test.go) is surfaced on a "pending" poll.
+func TestGenerateResult_ProgressReturnedWhilePending(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.knownGenerateJobs = map[string]struct{}{"abc-123": {}}
+	c.generateProgressByJob = map[string]generateProgress{"abc-123": {Value: 3, Max: 20}}
+	status, _, progress, err := c.GenerateResult(context.Background(), "abc-123")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if status != "pending" {
+		t.Fatalf("expected pending, got %q", status)
+	}
+	if progress == nil || progress.Value != 3 || progress.Max != 20 {
+		t.Fatalf("expected progress {3 20}, got %+v", progress)
+	}
+}
+
+// TestGenerateResult_ProgressNilWhenNeverObserved proves a pending job
+// GenerateResult knows about, but that the progress watcher has never
+// reported anything for, comes back with a nil Progress rather than a
+// zero-valued one -- "not known yet" must stay distinguishable from
+// "observed at 0/0".
+func TestGenerateResult_ProgressNilWhenNeverObserved(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.knownGenerateJobs = map[string]struct{}{"abc-123": {}}
+	_, _, progress, err := c.GenerateResult(context.Background(), "abc-123")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if progress != nil {
+		t.Fatalf("expected nil progress, got %+v", progress)
+	}
+}
+
+// TestGenerateResult_ProgressClearedOnDone proves a job's cached
+// progress is deleted from generateProgressByJob the moment
+// GenerateResult reports it "done" -- see clearProgressForJob's own doc
+// comment on why this matters for bounding the map's growth.
+func TestGenerateResult_ProgressClearedOnDone(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"abc-123":{"outputs":{"75":{"videos":[{"filename":"out.mp4","subfolder":"video","type":"output"}]}},"status":{"completed":true}}}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.generateProgressByJob = map[string]generateProgress{"abc-123": {Value: 20, Max: 20}}
+	status, _, progress, err := c.GenerateResult(context.Background(), "abc-123")
+	if err != nil || status != "done" {
+		t.Fatalf("expected done with no error, got status=%q err=%v", status, err)
+	}
+	if progress != nil {
+		t.Fatalf("expected nil progress on a done result, got %+v", progress)
+	}
+	if _, stillThere := c.generateProgressByJob["abc-123"]; stillThere {
+		t.Fatal("expected generateProgressByJob entry to be cleared once the job is done")
+	}
+}
+
+// TestGenerateResult_ProgressClearedOnFailed proves the same cleanup
+// happens for the "job completed with no output" failed path.
+func TestGenerateResult_ProgressClearedOnFailed(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"abc-123":{"outputs":{},"status":{"completed":true,"status_str":"error"}}}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.generateProgressByJob = map[string]generateProgress{"abc-123": {Value: 5, Max: 20}}
+	status, _, progress, err := c.GenerateResult(context.Background(), "abc-123")
+	if status != "failed" || err == nil {
+		t.Fatalf("expected failed with an error, got status=%q err=%v", status, err)
+	}
+	if progress != nil {
+		t.Fatalf("expected nil progress on a failed result, got %+v", progress)
+	}
+	if _, stillThere := c.generateProgressByJob["abc-123"]; stillThere {
+		t.Fatal("expected generateProgressByJob entry to be cleared once the job is failed")
+	}
+}
+
+// TestHandleGenerateResult_IncludesProgressWhenPending proves
+// handleGenerateResult plumbs GenerateResult's 4th return value through
+// into the JSON response's progress field.
+func TestHandleGenerateResult_IncludesProgressWhenPending(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.knownGenerateJobs = map[string]struct{}{"abc-123": {}}
+	c.generateProgressByJob = map[string]generateProgress{"abc-123": {Value: 7, Max: 20}}
+	mux := newMux(c, testToken)
+
+	rec := doRequest(t, mux, http.MethodGet, "/gpu/api/generate/abc-123", testToken, nil)
+	var resp generateResultResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	if resp.Progress == nil || resp.Progress.Value != 7 || resp.Progress.Max != 20 {
+		t.Fatalf("expected progress {7 20} in response, got %+v", resp.Progress)
+	}
+}
+
+// TestHandleGenerateResult_OmitsProgressWhenNil proves the progress
+// field is entirely absent from the JSON (not a null/zero-valued
+// object) when GenerateResult returns no progress -- matters to the
+// frontend, which treats its presence/absence, not a null check, as the
+// "do we have anything to show" signal.
+func TestHandleGenerateResult_OmitsProgressWhenNil(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	c := newTestControllerForGenerate(t, upstream.URL)
+	c.knownGenerateJobs = map[string]struct{}{"abc-123": {}}
+	mux := newMux(c, testToken)
+
+	rec := doRequest(t, mux, http.MethodGet, "/gpu/api/generate/abc-123", testToken, nil)
+	if strings.Contains(rec.Body.String(), "progress") {
+		t.Fatalf("expected no progress key in response, got %s", rec.Body.String())
 	}
 }

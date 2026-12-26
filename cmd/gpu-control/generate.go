@@ -128,6 +128,13 @@ func (c *Controller) generateHTTPClient() *http.Client {
 
 type comfyPromptRequest struct {
 	Prompt map[string]any `json:"prompt"`
+	// ClientID is Controller.comfyClientID, the fixed id this process
+	// uses for every job it ever submits -- it's what makes ComfyUI
+	// route every one of this job's "progress" websocket messages to
+	// this process's own single persistent /ws connection (see
+	// comfy_progress.go), rather than to a random server-minted id
+	// nothing is listening on.
+	ClientID string `json:"client_id"`
 }
 
 type comfyPromptResponse struct {
@@ -220,7 +227,7 @@ func (c *Controller) Generate(ctx context.Context, params GenerateParams) (strin
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(comfyPromptRequest{Prompt: graph})
+	body, err := json.Marshal(comfyPromptRequest{Prompt: graph, ClientID: c.comfyClientID})
 	if err != nil {
 		return "", fmt.Errorf("encoding prompt request: %w", err)
 	}
@@ -312,6 +319,19 @@ func mustMarshal(v any) string {
 	return string(b)
 }
 
+// generateProgress mirrors ComfyUI's own "progress" websocket message's
+// data payload 1:1 (see comfy_progress.go) -- Value/Max are whatever
+// numeric type ComfyUI sent (usually a step count, but its own
+// NodeProgressState types them float, so this decodes either safely).
+// This is GenerateResult's own 3rd return value's element type, and
+// handler.go's generateResultResponse.Progress's element type (reused
+// directly there rather than a separate wire struct, since this package
+// already IS the wire boundary for this field).
+type generateProgress struct {
+	Value float64 `json:"value"`
+	Max   float64 `json:"max"`
+}
+
 // comfyOutputFile is one entry of ComfyUI's own /history response --
 // whatever list key it appears under (images/gifs/videos/... varies by
 // node type), the item shape is always this.
@@ -355,30 +375,30 @@ type comfyHistoryEntry struct {
 // before that would be misreported as failed, since knownGenerateJobs is
 // in-memory only; accepted as a rare, self-limited tradeoff against the
 // alternative of guessing an arbitrary staleness cutoff.
-func (c *Controller) GenerateResult(ctx context.Context, promptID string) (status string, file comfyOutputFile, err error) {
+func (c *Controller) GenerateResult(ctx context.Context, promptID string) (status string, file comfyOutputFile, progress *generateProgress, err error) {
 	origin, err := comfyOrigin(c.comfyReadyURL)
 	if err != nil {
-		return "", comfyOutputFile{}, err
+		return "", comfyOutputFile{}, nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin.String()+"/history/"+url.PathEscape(promptID), nil)
 	if err != nil {
-		return "", comfyOutputFile{}, fmt.Errorf("building request: %w", err)
+		return "", comfyOutputFile{}, nil, fmt.Errorf("building request: %w", err)
 	}
 	resp, err := c.generateHTTPClient().Do(req)
 	if err != nil {
-		return "", comfyOutputFile{}, fmt.Errorf("calling ComfyUI: %w", err)
+		return "", comfyOutputFile{}, nil, fmt.Errorf("calling ComfyUI: %w", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return "", comfyOutputFile{}, fmt.Errorf("reading response: %w", err)
+		return "", comfyOutputFile{}, nil, fmt.Errorf("reading response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", comfyOutputFile{}, fmt.Errorf("ComfyUI returned %d: %s", resp.StatusCode, body)
+		return "", comfyOutputFile{}, nil, fmt.Errorf("ComfyUI returned %d: %s", resp.StatusCode, body)
 	}
 	var history map[string]comfyHistoryEntry
 	if err := json.Unmarshal(body, &history); err != nil {
-		return "", comfyOutputFile{}, fmt.Errorf("decoding history response: %w", err)
+		return "", comfyOutputFile{}, nil, fmt.Errorf("decoding history response: %w", err)
 	}
 	entry, ok := history[promptID]
 	if !ok {
@@ -386,20 +406,64 @@ func (c *Controller) GenerateResult(ctx context.Context, promptID string) (statu
 		_, known := c.knownGenerateJobs[promptID]
 		c.mu.Unlock()
 		if known {
-			return "pending", comfyOutputFile{}, nil
+			return "pending", comfyOutputFile{}, c.progressForJob(promptID), nil
 		}
-		return "failed", comfyOutputFile{}, fmt.Errorf("job not found -- ComfyUI may have restarted since it was submitted")
+		return "failed", comfyOutputFile{}, nil, c.clearAndReturn(promptID, fmt.Errorf("job not found -- ComfyUI may have restarted since it was submitted"))
 	}
 	for _, items := range entry.Outputs[saveVideoNodeID] {
 		for _, item := range items {
 			var f comfyOutputFile
 			if err := json.Unmarshal(item, &f); err == nil && f.Filename != "" {
-				return "done", f, nil
+				c.clearProgressForJob(promptID)
+				return "done", f, nil, nil
 			}
 		}
 	}
 	if entry.Status.Completed {
-		return "failed", comfyOutputFile{}, fmt.Errorf("generation finished without producing a video (status: %s)", entry.Status.StatusStr)
+		return "failed", comfyOutputFile{}, nil, c.clearAndReturn(promptID, fmt.Errorf("generation finished without producing a video (status: %s)", entry.Status.StatusStr))
 	}
-	return "pending", comfyOutputFile{}, nil
+	return "pending", comfyOutputFile{}, c.progressForJob(promptID), nil
+}
+
+// progressForJob copies out promptID's cached progress under c.mu,
+// returning a pointer to that copy rather than one into the map itself
+// -- the map can be rewritten by runComfyProgressWatcher or cleared by
+// clearProgressForJob at any time from another goroutine, so a caller
+// holding a pointer into the map's own storage would be a data race.
+// Returns nil when nothing has been observed for promptID yet (job
+// still queued, or the websocket link has never delivered anything for
+// it) -- a nil Progress is this feature's normal "not known yet" state,
+// never an error.
+func (c *Controller) progressForJob(promptID string) *generateProgress {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.generateProgressByJob[promptID]
+	if !ok {
+		return nil
+	}
+	return &p
+}
+
+// clearProgressForJob deletes promptID's cached progress under c.mu --
+// called once GenerateResult determines a job has reached a terminal
+// status (done/failed), so a finished job's entry doesn't linger in
+// generateProgressByJob until the next ModeVision-switch reset (see
+// that map's own doc comment on controller.go for the overall bounding
+// argument this is one part of).
+func (c *Controller) clearProgressForJob(promptID string) {
+	c.mu.Lock()
+	delete(c.generateProgressByJob, promptID)
+	c.mu.Unlock()
+}
+
+// clearAndReturn is clearProgressForJob plus "return err unchanged" --
+// a small helper so GenerateResult's two "failed" return sites (job
+// vanished from history entirely, and job completed with no output) can
+// each stay one line instead of a clearProgressForJob call followed by
+// a return, which was pushing this function's own cognitive complexity
+// (go:S3776) higher than necessary for what's a purely mechanical
+// cleanup step.
+func (c *Controller) clearAndReturn(promptID string, err error) error {
+	c.clearProgressForJob(promptID)
+	return err
 }

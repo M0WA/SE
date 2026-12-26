@@ -92,10 +92,26 @@ type VisionGenerateOptions struct {
 // cmd/gpu-control) -- set once GPUModeService has saved the finished
 // video into the requesting account's own files, so it survives a page
 // reload/lost job id instead of being reachable only through the
-// in-memory job id a browser tab happened to still have.
+// in-memory job id a browser tab happened to still have. Progress is
+// cmd/gpu-control's own best-effort observation of ComfyUI's live
+// sampling-step progress for this job, sourced from its own websocket
+// connection to ComfyUI (see that package's own comfy_progress.go) --
+// nil whenever nothing has been observed yet (job still queued, already
+// terminal, or the websocket link happens to be down), never an error
+// condition on its own.
 type GPUGenerateResult struct {
-	Status  string
-	ViewURL string
-	Error   string
-	FileID  string
+	Status   string
+	ViewURL  string
+	Error    string
+	FileID   string
+	Progress *GPUGenerateProgress
+}
+
+// GPUGenerateProgress is cmd/gpu-control's own observed ComfyUI
+// sampling-step progress for an in-flight job (Value of Max), sourced
+// from its own websocket connection to ComfyUI -- best-effort, see
+// GPUGenerateResult.Progress's own doc comment.
+type GPUGenerateProgress struct {
+	Value float64
+	Max   float64
 }

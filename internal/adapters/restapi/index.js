@@ -23,6 +23,7 @@
   const visionGenerateBtn = document.getElementById('vision-generate-btn');
   const visionResultEl = document.getElementById('vision-result');
   const visionResultVideo = document.getElementById('vision-result-video');
+  const visionResultProgressEl = document.getElementById('vision-result-progress');
   const visionResultError = document.getElementById('vision-result-error');
   const visionComfyLink = document.getElementById('vision-comfy-link');
   const chatTabList = document.getElementById('chat-tab-list');
@@ -2770,6 +2771,50 @@
     }
   }
 
+  // buildVisionProgressBar draws the same monochrome track/fill pair as
+  // admin_search_index.js's own buildProgressBar -- this file doesn't share
+  // admin.js's bundle, so it keeps its own small copy rather than reaching
+  // across that boundary.
+  function buildVisionProgressBar(pct) {
+    const bar = document.createElement('div');
+    bar.className = 'progress-bar';
+    bar.setAttribute('role', 'progressbar');
+    bar.setAttribute('aria-valuemin', '0');
+    bar.setAttribute('aria-valuemax', '100');
+    bar.setAttribute('aria-valuenow', String(pct));
+    const fill = document.createElement('div');
+    fill.className = 'progress-bar-fill';
+    fill.style.width = pct + '%';
+    bar.appendChild(fill);
+    return bar;
+  }
+
+  // renderVisionResultProgress shows a live sampling-progress bar from the
+  // {value, max} object GET /vision/api/result's own "progress" field
+  // carries while a job is pending and ComfyUI has reported at least one
+  // step -- absent otherwise (job not yet sampling, finished, or
+  // cmd/gpu-control's own websocket link to ComfyUI is down). A malformed
+  // or missing object is never treated as an error: the caller simply
+  // leaves whatever was last shown rather than clearing it on every poll,
+  // so two 3s-apart polls that both happen to lack progress don't flicker
+  // the bar away and back.
+  function renderVisionResultProgress(progress) {
+    if (!progress || typeof progress !== 'object' || !Number.isFinite(progress.max) || progress.max <= 0) return;
+    const pct = Math.max(0, Math.min(100, Math.round((100 * progress.value) / progress.max)));
+    while (visionResultProgressEl.firstChild) visionResultProgressEl.firstChild.remove();
+    visionResultProgressEl.appendChild(buildVisionProgressBar(pct));
+    visionResultProgressEl.hidden = false;
+  }
+
+  // hideVisionResultProgress hides and clears the progress bar -- called
+  // once a job reaches a terminal status, and as part of resetting the
+  // result area for a freshly submitted or freshly resumed job so a stale
+  // bar from a previous job is never shown.
+  function hideVisionResultProgress() {
+    visionResultProgressEl.hidden = true;
+    while (visionResultProgressEl.firstChild) visionResultProgressEl.firstChild.remove();
+  }
+
   // resumeVisionGenerateJob re-arms polling for whatever job id survived
   // a page reload (if any) -- called once Vision mode is confirmed
   // active (see loadVisionMode), same gating the Generate button itself
@@ -2785,6 +2830,7 @@
     if (!jobID || visionGenerateJobID) return;
     visionGenerateJobID = jobID;
     visionResultEl.hidden = false;
+    hideVisionResultProgress();
     visionResultError.textContent = 'Generating — this can take a few minutes…';
     void pollVisionResult();
   }
@@ -2814,9 +2860,11 @@
       }
       const data = await resp.json();
       if (data.status === 'pending') {
+        renderVisionResultProgress(data.progress);
         visionGeneratePollTimer = setTimeout(pollVisionResult, 3000);
         return;
       }
+      hideVisionResultProgress();
       storeVisionGenerateJobID(null);
       // view_url is never assigned to the video element's src as-is (a DOM
       // XSS sink if anything upstream were ever compromised or buggy) --
@@ -2856,6 +2904,7 @@
     visionGenerateBtn.disabled = true;
     visionResultEl.hidden = false;
     visionResultVideo.hidden = true;
+    hideVisionResultProgress();
     visionResultError.textContent = 'Submitting…';
     try {
       const tab = activeTab();
@@ -3211,6 +3260,7 @@
       stopVisionPolling,
       updateVisionGenerateAvailability, requestGenerate, pollVisionResult, stopVisionGeneratePolling,
       storeVisionGenerateJobID, resumeVisionGenerateJob,
+      renderVisionResultProgress, hideVisionResultProgress, buildVisionProgressBar,
       loadChatOptions, applyChatOptions, pollChatJob, stopChatJob, resumeChatJobs, chatJobConfig,
       validateSamplingInputs, buildChatRequestBody, normalizeChatOptions, sanitizeSampling,
       samplingFieldError, wakeChatJobs, formatElapsed,

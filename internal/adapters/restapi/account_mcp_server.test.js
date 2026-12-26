@@ -324,6 +324,19 @@ test('an existing relay server shows a read-only Base URL and a permanently disa
   assert.equal(document.getElementById('server-generate-api-key-btn').hidden, false);
 });
 
+// Regression test: requestBody used to only omit base_url for a brand-new relay row
+// (serverKind === 'relay' && isNew), so saving ANY EDIT to an already-existing relay row
+// (e.g. toggling an unrelated field like require_approval) resent its own loaded base_url --
+// which validateUserMCPServerRequest always 400s for kind "relay", making every edit to an
+// existing relay row fail.
+test('requestBody omits base_url when saving an existing relay server too, not just a new one', async () => {
+  const { requestBody } = loadFixture('my_relay', async () => ({ ok: true, json: async () => baseServer({ id: 'my_relay', kind: 'relay', base_url: 'https://se.mo-sys.de/mcp-relay/my_relay', has_api_key: true }) }));
+  await flush();
+  const body = requestBody();
+  assert.equal(body.kind, 'relay');
+  assert.equal(body.base_url, '');
+});
+
 test('requestBody sends kind and omits base_url for a new relay server', async () => {
   const { requestBody } = loadFixture('new');
   await flush();

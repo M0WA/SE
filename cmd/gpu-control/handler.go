@@ -306,9 +306,10 @@ func (c *Controller) handleGenerate(w http.ResponseWriter, r *http.Request) {
 // running), "done" (ViewURL points at the finished video via
 // GET /gpu/api/view), or "failed" (Error explains why).
 type generateResultResponse struct {
-	Status  string `json:"status"`
-	ViewURL string `json:"view_url,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Status   string            `json:"status"`
+	ViewURL  string            `json:"view_url,omitempty"`
+	Error    string            `json:"error,omitempty"`
+	Progress *generateProgress `json:"progress,omitempty"`
 }
 
 func (c *Controller) handleGenerateResult(w http.ResponseWriter, r *http.Request) {
@@ -317,12 +318,12 @@ func (c *Controller) handleGenerateResult(w http.ResponseWriter, r *http.Request
 		http.Error(w, "missing prompt id", http.StatusBadRequest)
 		return
 	}
-	status, file, err := c.GenerateResult(r.Context(), id)
+	status, file, progress, err := c.GenerateResult(r.Context(), id)
 	if err != nil && status == "" {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	resp := generateResultResponse{Status: status}
+	resp := generateResultResponse{Status: status, Progress: progress}
 	if err != nil {
 		resp.Error = err.Error()
 	}

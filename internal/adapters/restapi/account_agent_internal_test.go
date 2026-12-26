@@ -174,7 +174,7 @@ func TestResolveAgentArg(t *testing.T) {
 		{ID: "a4", Name: "dup", Enabled: true},
 		{ID: "a5", Name: "DUP", Enabled: true},
 	}}}
-	ok := map[string]string{"": "", "  ": "", "a1": "a1", "researcher": "a1", " CODER ": "a2"}
+	ok := map[string]string{"": "", "  ": "", "a1": "a1", "researcher": "a1", " CODER ": "a2", "default": "", "Default": ""}
 	for in, want := range ok {
 		got, err := h.resolveAgentArg(ctx, in)
 		if err != nil || got != want {
@@ -196,6 +196,15 @@ func TestResolveAgentArg(t *testing.T) {
 	boom := &Handler{agents: &stubAgentStore{listErr: errors.New("db down")}}
 	if _, err := boom.resolveAgentArg(ctx, "x"); err == nil || errors.Is(err, errAgentUnknown) {
 		t.Errorf("list error must be a non-unknown error: %v", err)
+	}
+
+	// A real agent actually named "default" must still win by name match --
+	// the "default" sentinel fallback is only reached when no such agent exists.
+	named := &Handler{agents: &stubAgentStore{agents: []domain.Agent{
+		{ID: "a9", Name: "default", Enabled: true},
+	}}}
+	if got, err := named.resolveAgentArg(ctx, "default"); err != nil || got != "a9" {
+		t.Errorf("real agent named %q must take priority over the sentinel: got %q, %v", "default", got, err)
 	}
 }
 

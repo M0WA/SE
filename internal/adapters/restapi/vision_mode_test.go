@@ -509,6 +509,49 @@ func TestHandleVisionResult_PendingHasNoViewURL(t *testing.T) {
 	}
 }
 
+// TestHandleVisionResult_IncludesProgressWhenObserved proves a
+// GPUGenerateResult.Progress set by the controller is round-tripped into
+// the JSON response's progress field -- the only new wire contract this
+// change adds.
+func TestHandleVisionResult_IncludesProgressWhenObserved(t *testing.T) {
+	svc := newGPUModeServiceForTest(&fakeGPUModeStore{settings: domain.GPUModeSettings{Enabled: true}},
+		&fakeGPUModeController{generateResult: domain.GPUGenerateResult{
+			Status:   "pending",
+			Progress: &domain.GPUGenerateProgress{Value: 7, Max: 20},
+		}})
+	h, cookie := gpuModeAuthedHandler(t, svc, nil)
+	rec := doVisionRequest(t, h, cookie, http.MethodGet, "/vision/api/result?job_id=abc-123", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding response: %v", err)
+	}
+	progress, ok := resp["progress"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected a progress object, got %v", resp)
+	}
+	if progress["value"] != 7.0 || progress["max"] != 20.0 {
+		t.Errorf("expected progress {7 20}, got %v", progress)
+	}
+}
+
+// TestHandleVisionResult_OmitsProgressWhenNotObserved proves the
+// progress key is absent entirely (not a null) when the controller
+// result has none -- including on an otherwise-pending result, matching
+// the wire contract's "present only once a sampling update has been
+// observed" rule.
+func TestHandleVisionResult_OmitsProgressWhenNotObserved(t *testing.T) {
+	svc := newGPUModeServiceForTest(&fakeGPUModeStore{settings: domain.GPUModeSettings{Enabled: true}},
+		&fakeGPUModeController{generateResult: domain.GPUGenerateResult{Status: "pending"}})
+	h, cookie := gpuModeAuthedHandler(t, svc, nil)
+	rec := doVisionRequest(t, h, cookie, http.MethodGet, "/vision/api/result?job_id=abc-123", nil)
+	if strings.Contains(rec.Body.String(), "progress") {
+		t.Fatalf("expected no progress key in response, got %s", rec.Body.String())
+	}
+}
+
 func TestHandleVisionResult_DoneRewritesViewURLThroughSearchServer(t *testing.T) {
 	svc := newGPUModeServiceForTest(&fakeGPUModeStore{settings: domain.GPUModeSettings{Enabled: true}},
 		&fakeGPUModeController{generateResult: domain.GPUGenerateResult{Status: "done", ViewURL: "/gpu/api/view?filename=out.mp4"}})

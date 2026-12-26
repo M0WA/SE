@@ -161,7 +161,7 @@ func main() {
 
 type askAgentArgs struct {
 	Task  string `json:"task" jsonschema:"complete, self-contained instructions for the sub-agent"`
-	Agent string `json:"agent,omitempty" jsonschema:"optional: id or name of an admin-configured agent to run the task as"`
+	Agent string `json:"agent,omitempty" jsonschema:"optional: id or name of an admin-configured agent to run the task as -- omit this field entirely for the default agent, never pass the literal word \"default\""`
 }
 
 type askAgentsArgs struct {

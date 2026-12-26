@@ -161,6 +161,47 @@ func TestGenerateResult_Success(t *testing.T) {
 	}
 }
 
+// TestGenerateResult_DecodesProgress proves a progress object in
+// cmd/gpu-control's own JSON response decodes into
+// domain.GPUGenerateResult.Progress.
+func TestGenerateResult_DecodesProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"pending","progress":{"value":7,"max":20}}`))
+	}))
+	defer srv.Close()
+
+	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	result, err := c.GenerateResult(context.Background(), cfgFor(srv.URL), "abc-123")
+	if err != nil {
+		t.Fatalf("GenerateResult: %v", err)
+	}
+	if result.Progress == nil || result.Progress.Value != 7 || result.Progress.Max != 20 {
+		t.Fatalf("expected progress {7 20}, got %+v", result.Progress)
+	}
+}
+
+// TestGenerateResult_AbsentProgressLeavesNil proves a response with no
+// progress field leaves domain.GPUGenerateResult.Progress nil rather
+// than a zero-valued struct -- "not known yet" must stay distinguishable
+// from "observed at 0/0".
+func TestGenerateResult_AbsentProgressLeavesNil(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"pending"}`))
+	}))
+	defer srv.Close()
+
+	c := &httpgpumode.Client{HTTPClient: srv.Client()}
+	result, err := c.GenerateResult(context.Background(), cfgFor(srv.URL), "abc-123")
+	if err != nil {
+		t.Fatalf("GenerateResult: %v", err)
+	}
+	if result.Progress != nil {
+		t.Fatalf("expected nil progress, got %+v", result.Progress)
+	}
+}
+
 func TestGenerateResult_ServerErrorIsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "boom", http.StatusInternalServerError)

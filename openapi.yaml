@@ -4981,6 +4981,18 @@ components:
             Only present once status is "done" and a chat_id was given
             at submit time -- the account file (GET
             /account/api/files/{id}) the finished video was saved into.
+        progress:
+          type: object
+          description: >-
+            Only present while status is "pending" and cmd/gpu-control has
+            observed at least one ComfyUI sampling-progress update for this
+            job over its own websocket connection to ComfyUI -- absent
+            otherwise (job not yet sampling, already finished, or that
+            websocket link is currently down). Never required for
+            correctness; purely an optional UI enhancement on top of status.
+          properties:
+            value: { type: number, description: Current sampling step. }
+            max: { type: number, description: Total sampling steps for this job. }
 
     VisionSimilarityRequest:
       type: object

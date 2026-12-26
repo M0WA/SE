@@ -221,6 +221,15 @@ func (h *Handler) resolveAgentArg(ctx context.Context, arg string) (string, erro
 	if len(byName) == 1 {
 		return byName[0], nil
 	}
+	// A model calling ask_agent/ask_agents routinely fills its optional "agent"
+	// argument with the literal string "default" instead of omitting it (a very
+	// common LLM habit for an optional field it has no real preference for) --
+	// treat that exactly like "" (use the token's own configured agent) UNLESS
+	// an admin has actually named a real agent "default", in which case the
+	// name match above already returned it and this is never reached.
+	if strings.EqualFold(arg, "default") {
+		return "", nil
+	}
 	return "", agentUnknownError(arg, enabled, len(byName) > 1)
 }
 

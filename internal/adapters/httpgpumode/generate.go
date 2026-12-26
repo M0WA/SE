@@ -74,9 +74,31 @@ func (c *Client) Generate(ctx context.Context, cfg domain.GPUModeSettings, opts 
 }
 
 type generateResultResponse struct {
-	Status  string `json:"status"`
-	ViewURL string `json:"view_url,omitempty"`
-	Error   string `json:"error,omitempty"`
+	Status   string                `json:"status"`
+	ViewURL  string                `json:"view_url,omitempty"`
+	Error    string                `json:"error,omitempty"`
+	Progress *wireGenerateProgress `json:"progress,omitempty"`
+}
+
+// wireGenerateProgress mirrors cmd/gpu-control's own generateProgress
+// wire shape 1:1 -- see domain.GPUGenerateResult.Progress's own doc
+// comment for what it means and when it's absent.
+type wireGenerateProgress struct {
+	Value float64 `json:"value"`
+	Max   float64 `json:"max"`
+}
+
+// toDomainProgress maps a possibly-nil wire progress value into the
+// domain type -- nil in, nil out, so GenerateResult never has to
+// special-case "no progress known yet" separately from "the field
+// decoded to an explicit zero value" (the two are indistinguishable on
+// the wire anyway, since a pointer field is the only way omitempty can
+// mean "absent" for a struct).
+func toDomainProgress(p *wireGenerateProgress) *domain.GPUGenerateProgress {
+	if p == nil {
+		return nil
+	}
+	return &domain.GPUGenerateProgress{Value: p.Value, Max: p.Max}
 }
 
 // GenerateResult GETs /gpu/api/generate/{jobID}.
@@ -108,7 +130,12 @@ func (c *Client) GenerateResult(ctx context.Context, cfg domain.GPUModeSettings,
 	if err := json.Unmarshal(body, &parsed); err != nil {
 		return domain.GPUGenerateResult{}, fmt.Errorf("httpgpumode: decoding response: %w", err)
 	}
-	return domain.GPUGenerateResult{Status: parsed.Status, ViewURL: parsed.ViewURL, Error: parsed.Error}, nil
+	return domain.GPUGenerateResult{
+		Status:   parsed.Status,
+		ViewURL:  parsed.ViewURL,
+		Error:    parsed.Error,
+		Progress: toDomainProgress(parsed.Progress),
+	}, nil
 }
 
 // comfyViewURLPrefix is the only prefix ViewAsset ever accepts for

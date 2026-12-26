@@ -7,9 +7,17 @@ import (
 )
 
 func TestRelayBroker_EnqueueJob_NoAgentConnectedFailsFast(t *testing.T) {
+	orig := relayEnqueueGraceTimeout
+	relayEnqueueGraceTimeout = 5 * time.Millisecond
+	defer func() { relayEnqueueGraceTimeout = orig }()
+
 	b := newRelayBroker()
+	start := time.Now()
 	if _, err := b.EnqueueJob("srv1", "run_shell", `{}`); err != errRelayNoAgentConnected {
 		t.Errorf("expected errRelayNoAgentConnected, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed < relayEnqueueGraceTimeout {
+		t.Errorf("expected EnqueueJob to wait out the grace period, only took %s", elapsed)
 	}
 }
 
