@@ -240,7 +240,11 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 // an operator's own machine, polling se.mo-sys.de over HTTPS, never as a
 // child process of this backend.
 func minimalStdioEnv(env map[string]string) []string {
-	result := make([]string, 0, len(env)+2)
+	// No capacity hint: len(env)+2 previously triggered CodeQL's
+	// allocation-size-overflow check on the addition, even though env (a
+	// handful of per-chat tool settings) can never realistically approach
+	// an overflow-relevant size -- append grows the slice fine on its own.
+	var result []string
 	if path, ok := os.LookupEnv("PATH"); ok {
 		result = append(result, "PATH="+path)
 	}
