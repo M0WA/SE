@@ -3286,6 +3286,7 @@
 
   void loadSession();
   restoreTheme();
+  document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
 
   // Mirrors admin.js's wireSignOut -- this page doesn't load admin.js (it's the public site), so
   // the same few lines are inlined rather than pulling in the whole script for one function.
