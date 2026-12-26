@@ -2799,9 +2799,9 @@
   // so two 3s-apart polls that both happen to lack progress don't flicker
   // the bar away and back.
   function renderVisionResultProgress(progress) {
-    if (!progress || typeof progress !== 'object' || !(progress.max > 0)) return;
+    if (!progress || typeof progress !== 'object' || !Number.isFinite(progress.max) || progress.max <= 0) return;
     const pct = Math.max(0, Math.min(100, Math.round((100 * progress.value) / progress.max)));
-    while (visionResultProgressEl.firstChild) visionResultProgressEl.removeChild(visionResultProgressEl.firstChild);
+    while (visionResultProgressEl.firstChild) visionResultProgressEl.firstChild.remove();
     visionResultProgressEl.appendChild(buildVisionProgressBar(pct));
     visionResultProgressEl.hidden = false;
   }
@@ -2812,7 +2812,7 @@
   // bar from a previous job is never shown.
   function hideVisionResultProgress() {
     visionResultProgressEl.hidden = true;
-    while (visionResultProgressEl.firstChild) visionResultProgressEl.removeChild(visionResultProgressEl.firstChild);
+    while (visionResultProgressEl.firstChild) visionResultProgressEl.firstChild.remove();
   }
 
   // resumeVisionGenerateJob re-arms polling for whatever job id survived
