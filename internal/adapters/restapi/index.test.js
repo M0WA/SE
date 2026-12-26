@@ -2892,6 +2892,155 @@ test('pollVisionResult shows a generic message when the status fetch throws', as
   assert.match(document.getElementById('vision-result-error').textContent, /Could not reach the server/);
 });
 
+test('pollVisionResult renders a progress bar while pending with a well-formed progress object', async () => {
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    return { ok: true, json: async () => ({ status: 'pending', progress: { value: 4, max: 20 } }) };
+  };
+  const { requestGenerate } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  const progressEl = document.getElementById('vision-result-progress');
+  assert.equal(progressEl.hidden, false);
+  const fill = progressEl.querySelector('.progress-bar-fill');
+  assert.ok(fill);
+  assert.equal(fill.style.width, '20%');
+  assert.equal(progressEl.querySelector('.progress-bar').getAttribute('aria-valuenow'), '20');
+});
+
+test('pollVisionResult updates the progress bar on a subsequent poll', async () => {
+  let resultCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    if (!url.startsWith('/vision/api/result')) return { ok: true, status: 200, json: async () => ({}) };
+    resultCalls += 1;
+    if (resultCalls === 1) return { ok: true, json: async () => ({ status: 'pending', progress: { value: 2, max: 10 } }) };
+    return { ok: true, json: async () => ({ status: 'pending', progress: { value: 8, max: 10 } }) };
+  };
+  const { requestGenerate, pollVisionResult } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  const progressEl = document.getElementById('vision-result-progress');
+  assert.equal(progressEl.querySelector('.progress-bar-fill').style.width, '20%');
+  await pollVisionResult();
+  assert.equal(progressEl.querySelector('.progress-bar-fill').style.width, '80%');
+});
+
+test('pollVisionResult leaves a previously shown progress bar alone when a later poll lacks progress', async () => {
+  let resultCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    if (!url.startsWith('/vision/api/result')) return { ok: true, status: 200, json: async () => ({}) };
+    resultCalls += 1;
+    if (resultCalls === 1) return { ok: true, json: async () => ({ status: 'pending', progress: { value: 5, max: 10 } }) };
+    return { ok: true, json: async () => ({ status: 'pending' }) };
+  };
+  const { requestGenerate, pollVisionResult } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  const progressEl = document.getElementById('vision-result-progress');
+  assert.equal(progressEl.hidden, false);
+  assert.equal(progressEl.querySelector('.progress-bar-fill').style.width, '50%');
+  await pollVisionResult();
+  assert.equal(progressEl.hidden, false);
+  assert.equal(progressEl.querySelector('.progress-bar-fill').style.width, '50%');
+});
+
+test('pollVisionResult never shows a progress bar when progress is absent throughout', async () => {
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    return { ok: true, json: async () => ({ status: 'pending' }) };
+  };
+  const { requestGenerate } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  assert.equal(document.getElementById('vision-result-progress').hidden, true);
+});
+
+test('pollVisionResult ignores a malformed progress object (max 0 or missing)', async () => {
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    return { ok: true, json: async () => ({ status: 'pending', progress: { value: 5, max: 0 } }) };
+  };
+  const { requestGenerate } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  assert.equal(document.getElementById('vision-result-progress').hidden, true);
+});
+
+test('pollVisionResult hides and clears the progress bar once status becomes done', async () => {
+  let resultCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    if (!url.startsWith('/vision/api/result')) return { ok: true, status: 200, json: async () => ({}) };
+    resultCalls += 1;
+    if (resultCalls === 1) return { ok: true, json: async () => ({ status: 'pending', progress: { value: 5, max: 10 } }) };
+    return { ok: true, json: async () => ({ status: 'done', view_url: '/vision/api/asset?job_id=abc-123' }) };
+  };
+  const { requestGenerate, pollVisionResult } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  const progressEl = document.getElementById('vision-result-progress');
+  assert.equal(progressEl.hidden, false);
+  await pollVisionResult();
+  assert.equal(progressEl.hidden, true);
+  assert.equal(progressEl.childElementCount, 0);
+});
+
+test('pollVisionResult hides the progress bar once status becomes failed', async () => {
+  let resultCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    if (!url.startsWith('/vision/api/result')) return { ok: true, status: 200, json: async () => ({}) };
+    resultCalls += 1;
+    if (resultCalls === 1) return { ok: true, json: async () => ({ status: 'pending', progress: { value: 5, max: 10 } }) };
+    return { ok: true, json: async () => ({ status: 'failed', error: 'boom' }) };
+  };
+  const { requestGenerate, pollVisionResult } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  await pollVisionResult();
+  assert.equal(document.getElementById('vision-result-progress').hidden, true);
+});
+
+test('requestGenerate clears a stale progress bar from a previous job', async () => {
+  let resultCalls = 0;
+  global.fetch = async (url) => {
+    if (url === '/vision/api/generate') return { ok: true, json: async () => ({ job_id: 'abc-123' }) };
+    if (!url.startsWith('/vision/api/result')) return { ok: true, status: 200, json: async () => ({}) };
+    resultCalls += 1;
+    if (resultCalls === 1) return { ok: true, json: async () => ({ status: 'pending', progress: { value: 5, max: 10 } }) };
+    return { ok: true, json: async () => ({ status: 'pending' }) };
+  };
+  const { requestGenerate } = loadFixture();
+  document.getElementById('vision-prompt').value = 'a cat';
+  await requestGenerate();
+  const progressEl = document.getElementById('vision-result-progress');
+  assert.equal(progressEl.hidden, false);
+  document.getElementById('vision-prompt').value = 'a dog';
+  await requestGenerate();
+  assert.equal(progressEl.hidden, true);
+  assert.equal(progressEl.childElementCount, 0);
+});
+
+test('resumeVisionGenerateJob clears any stale progress bar before resuming', async () => {
+  global.fetch = async () => ({ ok: true, json: async () => ({ status: 'pending' }) });
+  const { resumeVisionGenerateJob } = loadFixture();
+  const progressEl = document.getElementById('vision-result-progress');
+  progressEl.hidden = false;
+  progressEl.appendChild(document.createElement('div'));
+  window.localStorage.setItem('se-vision-job-id', 'abc-123');
+  resumeVisionGenerateJob();
+  assert.equal(progressEl.hidden, true);
+  assert.equal(progressEl.childElementCount, 0);
+});
+
+test('renderVisionResultProgress ignores a non-object progress value', () => {
+  const { renderVisionResultProgress } = loadFixture();
+  assert.doesNotThrow(() => renderVisionResultProgress('nope'));
+  assert.equal(document.getElementById('vision-result-progress').hidden, true);
+});
+
 test('stopVisionGeneratePolling is a no-op when nothing is scheduled', () => {
   const { stopVisionGeneratePolling } = loadFixture();
   assert.doesNotThrow(() => stopVisionGeneratePolling());

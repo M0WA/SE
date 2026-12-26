@@ -226,6 +226,27 @@ type Controller struct {
 	// (this package's own process restarting independently of ComfyUI).
 	knownGenerateJobs map[string]struct{}
 
+	// comfyClientID is a fixed, random id generated once in NewController
+	// and reused for every /prompt submission this process ever makes
+	// (see Generate) and for the one persistent GET /ws?clientId=...
+	// connection runComfyProgressWatcher holds open to ComfyUI (see
+	// comfy_progress.go) -- never security-sensitive, only a demux key
+	// between this process and its own local ComfyUI, so ComfyUI routes
+	// every one of this process's own jobs' "progress" messages to that
+	// one socket, keyed apart from each other by each message's own
+	// prompt_id field.
+	comfyClientID string
+	// generateProgressByJob is cmd/gpu-control's own in-memory cache of
+	// the latest observed ComfyUI sampling-step progress per promptID,
+	// guarded by mu (the same lock knownGenerateJobs already uses, not a
+	// second one -- see comfy_progress.go's own doc comment for the
+	// concurrency/cleanup argument). Reset wholesale alongside
+	// knownGenerateJobs on every successful switch into ModeVision (see
+	// runSwitch), and per-entry once GenerateResult observes a job reach
+	// a terminal status -- both bound its growth the same way
+	// knownGenerateJobs' own growth is already bounded.
+	generateProgressByJob map[string]generateProgress
+
 	units unitRunner
 	ready readinessChecker
 	now   func() time.Time
@@ -257,21 +278,33 @@ type Controller struct {
 // a Controller literal directly so they can inject fakes.
 func NewController(cfg ControllerConfig) *Controller {
 	c := &Controller{
-		mode:          ModeUnknown,
-		units:         &realUnitRunner{},
-		ready:         httpReadinessChecker{client: &http.Client{Timeout: 5 * time.Second}},
-		now:           time.Now,
-		chatUnit:      cfg.ChatUnit,
-		chatModels:    cfg.ChatModels,
-		state:         cfg.State,
-		comfyUnit:     cfg.ComfyUnit,
-		comfyReadyURL: cfg.ComfyReadyURL,
-		vllmReadyURL:  cfg.VLLMReadyURL,
-		vllmAPIKey:    cfg.VLLMAPIKey,
-		switchTimeout: cfg.SwitchTimeout,
-		pollInterval:  cfg.PollInterval,
+		mode:                  ModeUnknown,
+		units:                 &realUnitRunner{},
+		ready:                 httpReadinessChecker{client: &http.Client{Timeout: 5 * time.Second}},
+		now:                   time.Now,
+		chatUnit:              cfg.ChatUnit,
+		chatModels:            cfg.ChatModels,
+		state:                 cfg.State,
+		comfyUnit:             cfg.ComfyUnit,
+		comfyReadyURL:         cfg.ComfyReadyURL,
+		vllmReadyURL:          cfg.VLLMReadyURL,
+		vllmAPIKey:            cfg.VLLMAPIKey,
+		switchTimeout:         cfg.SwitchTimeout,
+		pollInterval:          cfg.PollInterval,
+		comfyClientID:         newComfyClientID(),
+		generateProgressByJob: make(map[string]generateProgress),
 	}
 	c.loadSelection()
+	// runComfyProgressWatcher is only ever started here, for a real,
+	// NewController-built Controller -- never for a test-built Controller{}
+	// literal (this file's own stated test convention), so a unit test
+	// constructing one directly never accidentally opens a real network
+	// connection. It's a genuine fire-and-forget background goroutine
+	// (this codebase's own documented pattern): it must outlive any
+	// individual request, reconnecting for as long as the process runs,
+	// so it's handed context.Background() rather than any
+	// request-scoped context.
+	go c.runComfyProgressWatcher(context.Background())
 	return c
 }
 
@@ -488,6 +521,7 @@ func (c *Controller) runSwitch(target Mode) {
 		c.detail = ""
 		if target == ModeVision {
 			c.knownGenerateJobs = make(map[string]struct{})
+			c.generateProgressByJob = make(map[string]generateProgress)
 		}
 	}
 	c.mu.Unlock()

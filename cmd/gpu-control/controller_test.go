@@ -483,6 +483,46 @@ func TestNewController_UsesRealDependencies(t *testing.T) {
 	if _, ok := c.ready.(httpReadinessChecker); !ok {
 		t.Fatal("expected NewController to wire httpReadinessChecker")
 	}
+	if c.comfyClientID == "" {
+		t.Fatal("expected NewController to generate a non-empty comfyClientID")
+	}
+	if c.generateProgressByJob == nil {
+		t.Fatal("expected NewController to initialize generateProgressByJob")
+	}
+}
+
+// TestNewController_ComfyClientIDUniquePerInstance proves two
+// Controllers never accidentally share one comfyClientID (which would
+// make ComfyUI deliver one's progress messages to the other's own
+// websocket reader) -- not a security property, just correctness.
+func TestNewController_ComfyClientIDUniquePerInstance(t *testing.T) {
+	a := NewController(ControllerConfig{ChatUnit: "a.service", ComfyUnit: "b.service"})
+	b := NewController(ControllerConfig{ChatUnit: "a.service", ComfyUnit: "b.service"})
+	if a.comfyClientID == b.comfyClientID {
+		t.Fatalf("expected distinct comfyClientID per Controller, both got %q", a.comfyClientID)
+	}
+}
+
+// TestRunSwitch_EnteringVisionResetsGenerateProgressByJob proves
+// generateProgressByJob is reset the same way knownGenerateJobs already
+// is (see TestRunSwitch_EnteringVisionResetsKnownGenerateJobs in
+// generate_test.go) -- a fresh ComfyUI process means fresh progress
+// bookkeeping too, since a stale entry would otherwise outlive the job
+// id it was keyed by.
+func TestRunSwitch_EnteringVisionResetsGenerateProgressByJob(t *testing.T) {
+	units := newFakeUnits()
+	ready := newFakeReady()
+	ready.callsUntilReady["http://comfy/ready"] = 0
+	c := newTestController(units, ready)
+	c.pollInterval = time.Millisecond
+	c.generateProgressByJob = map[string]generateProgress{"stale-job": {Value: 1, Max: 2}}
+	c.runSwitch(ModeVision)
+	if c.mode != ModeVision {
+		t.Fatalf("expected the switch to succeed, got mode=%v detail=%q", c.mode, c.detail)
+	}
+	if _, known := c.generateProgressByJob["stale-job"]; known {
+		t.Fatal("expected generateProgressByJob to be reset once a switch into ModeVision completes")
+	}
 }
 
 // writeFakeSystemctl installs a fake "systemctl" executable earlier on

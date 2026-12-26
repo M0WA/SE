@@ -234,10 +234,33 @@ func (h *Handler) handleVisionGenerate(w http.ResponseWriter, r *http.Request) {
 // account file (GET /account/api/files/{id}) the finished video was
 // saved into -- see GPUModeService.saveGeneratedFileOnce.
 type visionResultResponse struct {
-	Status  string `json:"status"`
-	ViewURL string `json:"view_url,omitempty"`
-	Error   string `json:"error,omitempty"`
-	FileID  string `json:"file_id,omitempty"`
+	Status   string                `json:"status"`
+	ViewURL  string                `json:"view_url,omitempty"`
+	Error    string                `json:"error,omitempty"`
+	FileID   string                `json:"file_id,omitempty"`
+	Progress *visionResultProgress `json:"progress,omitempty"`
+}
+
+// visionResultProgress mirrors domain.GPUGenerateProgress for the wire
+// -- a plain struct copy (see visionProgressResponse) rather than
+// reusing the domain type directly, matching this file's existing
+// convention of never putting a domain/application-layer type straight
+// into a JSON response struct.
+type visionResultProgress struct {
+	Value float64 `json:"value"`
+	Max   float64 `json:"max"`
+}
+
+// visionProgressResponse maps a possibly-nil domain.GPUGenerateProgress
+// into the wire shape -- nil-safe the same way the ViewURL conditional
+// just below its own call site is, so an unobserved/terminal/offline
+// progress state is simply omitted from the response rather than
+// serialized as an explicit zero value.
+func visionProgressResponse(p *domain.GPUGenerateProgress) *visionResultProgress {
+	if p == nil {
+		return nil
+	}
+	return &visionResultProgress{Value: p.Value, Max: p.Max}
 }
 
 // handleVisionResult is GET /vision/api/result?job_id=... -- polls a
@@ -268,7 +291,7 @@ func (h *Handler) handleVisionResult(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusBadGateway)
 	default:
-		resp := visionResultResponse{Status: result.Status, Error: result.Error, FileID: result.FileID}
+		resp := visionResultResponse{Status: result.Status, Error: result.Error, FileID: result.FileID, Progress: visionProgressResponse(result.Progress)}
 		if result.ViewURL != "" {
 			resp.ViewURL = "/vision/api/asset?job_id=" + url.QueryEscape(jobID)
 		}

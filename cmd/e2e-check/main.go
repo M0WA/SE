@@ -1534,14 +1534,27 @@ func (c *client) checkVisionGenerateRealRoundTripAndIsolation(testUser, testUser
 
 		deadline := time.Now().Add(5 * time.Minute)
 		var result struct {
-			Status  string `json:"status"`
-			ViewURL string `json:"view_url"`
-			FileID  string `json:"file_id"`
-			Error   string `json:"error"`
+			Status   string `json:"status"`
+			ViewURL  string `json:"view_url"`
+			FileID   string `json:"file_id"`
+			Error    string `json:"error"`
+			Progress *struct {
+				Value float64 `json:"value"`
+				Max   float64 `json:"max"`
+			} `json:"progress"`
 		}
 		for {
 			if _, err := c.getJSON("/vision/api/result?job_id="+gen.JobID, &result); err != nil {
 				return err
+			}
+			// progress is best-effort (see openapi.yaml's own doc comment on
+			// GPUGenerateResult.progress) -- only its shape is asserted here,
+			// never that it must appear, since real ComfyUI timing relative to
+			// this loop's own 2s poll cadence is not under test control.
+			if result.Progress != nil {
+				if result.Progress.Max <= 0 || result.Progress.Value < 0 || result.Progress.Value > result.Progress.Max {
+					return fmt.Errorf("implausible progress %+v for job %s", result.Progress, gen.JobID)
+				}
 			}
 			if result.Status == "done" || result.Status == "failed" {
 				break
