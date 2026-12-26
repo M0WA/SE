@@ -1,5 +1,17 @@
 # Changelog
 
+## v4.13.146 - 2026-12-26
+
+<!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## What's Changed
+### Other Changes
+* feat vision generate progress by @M0WA in https://github.com/M0WA/SE/pull/528
+
+
+**Full Changelog**: https://github.com/M0WA/SE/compare/v4.13.145...v4.13.146
+
+
 ## v4.13.145 - 2026-12-26
 
 <!-- Release notes generated using configuration in .github/release.yml at main -->
