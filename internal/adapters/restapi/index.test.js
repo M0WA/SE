@@ -5317,3 +5317,79 @@ test('pollChatJobOnce leaves job.partial exactly as before when there is no pend
   await pollChatJobOnce(activeTab(), job);
   assert.deepEqual(job.partial, { tool_results: [], thinking: [{ round: 1, text: 'x' }] });
 });
+
+test('applyTheme sets data-theme and aria-pressed when switching to carrier', () => {
+  const { applyTheme } = loadFixture();
+  applyTheme('carrier');
+  assert.equal(document.documentElement.getAttribute('data-theme'), 'carrier');
+  assert.equal(document.getElementById('theme-toggle').getAttribute('aria-pressed'), 'true');
+});
+
+test('applyTheme removes data-theme and clears aria-pressed for any non-carrier value', () => {
+  const { applyTheme } = loadFixture();
+  applyTheme('carrier');
+  applyTheme('');
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+  assert.equal(document.getElementById('theme-toggle').getAttribute('aria-pressed'), 'false');
+
+  applyTheme('carrier');
+  applyTheme(null);
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+  assert.equal(document.getElementById('theme-toggle').getAttribute('aria-pressed'), 'false');
+});
+
+test('toggleTheme turns carrier on and persists it, then turns it back off', () => {
+  const { toggleTheme } = loadFixture();
+  toggleTheme();
+  assert.equal(document.documentElement.getAttribute('data-theme'), 'carrier');
+  assert.equal(window.localStorage.getItem('se-public-theme'), 'carrier');
+
+  toggleTheme();
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+  assert.equal(window.localStorage.getItem('se-public-theme'), null);
+});
+
+test('toggleTheme swallows a blocked localStorage write and still flips the DOM', () => {
+  const { toggleTheme } = loadFixture();
+  const original = window.localStorage.setItem;
+  window.localStorage.setItem = () => { throw new Error('blocked'); };
+  try {
+    assert.doesNotThrow(() => toggleTheme());
+  } finally {
+    window.localStorage.setItem = original;
+  }
+  assert.equal(document.documentElement.getAttribute('data-theme'), 'carrier');
+});
+
+test('restoreTheme leaves the default look when nothing was saved', () => {
+  const { restoreTheme } = loadFixture();
+  restoreTheme();
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+});
+
+test('restoreTheme re-applies carrier when it was saved on a previous visit', () => {
+  const { restoreTheme } = loadFixture();
+  window.localStorage.setItem('se-public-theme', 'carrier');
+  restoreTheme();
+  assert.equal(document.documentElement.getAttribute('data-theme'), 'carrier');
+  assert.equal(document.getElementById('theme-toggle').getAttribute('aria-pressed'), 'true');
+});
+
+test('restoreTheme falls back to the default look for a stale/unknown saved value', () => {
+  const { restoreTheme } = loadFixture();
+  window.localStorage.setItem('se-public-theme', 'xyz');
+  restoreTheme();
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+});
+
+test('restoreTheme swallows a blocked localStorage read and falls back to the default look', () => {
+  const { restoreTheme } = loadFixture();
+  const original = window.localStorage.getItem;
+  window.localStorage.getItem = () => { throw new Error('blocked'); };
+  try {
+    assert.doesNotThrow(() => restoreTheme());
+  } finally {
+    window.localStorage.getItem = original;
+  }
+  assert.equal(document.documentElement.hasAttribute('data-theme'), false);
+});

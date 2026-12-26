@@ -140,6 +140,8 @@ The small ring next to the Web checkbox tracks how much of the model's context w
 
 The header's top-right icons adapt to who's signed in: an admin sees a gear icon linking to /admin, a regular user sees a person icon linking to /account (file uploads, personal MCP servers). The sign-out button (both) ends the session and returns you here logged out; sign back in via /login to search or chat again, since the page requires an authenticated session to load.
 
+A theme toggle next to Help switches this page only to an alternate "Carrier" look (and back) -- purely cosmetic, remembered on this browser only, with no effect on /admin or /account.
+
 > **Worth knowing:**
 > - Combine search operators freely in one query, e.g. cats +shelter -kitten site:example.com -- there's no separate advanced-search form.
 > - Signed in, a new chat tab is pinned (and attachable) automatically -- unpin it if you'd rather it stayed session-only; an unpinned tab is discarded on reload or close, so export it first if you might want it later.

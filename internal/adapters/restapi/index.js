@@ -3225,7 +3225,67 @@
     }
   }
 
+  // --- Public-page opt-in alternate theme ("Carrier // Dot-Matrix BBS") ---
+  // Purely cosmetic and page-local: applies/clears <html>'s data-theme
+  // attribute, which index.html's own [data-theme="carrier"] CSS (inline,
+  // not style.css) hooks to re-map this page's existing --paper/--ink/...
+  // tokens. Opt-in and per-browser only (localStorage, never synced to the
+  // account), so a visitor who never clicks the toggle sees today's look
+  // unchanged, same as a fresh reload with nothing in storage yet.
+  const THEME_STORAGE_KEY = 'se-public-theme';
+  const THEME_CARRIER = 'carrier';
+
+  // applyTheme sets (theme === THEME_CARRIER) or clears (anything else,
+  // including '' or null) the data-theme attribute that drives the themed
+  // CSS, and mirrors the choice onto #theme-toggle's aria-pressed for
+  // screen readers. Takes no action on localStorage itself -- callers
+  // (toggleTheme/restoreTheme) own persistence -- so it's safe to call from
+  // either without a double-write.
+  function applyTheme(theme) {
+    if (theme === THEME_CARRIER) {
+      document.documentElement.setAttribute('data-theme', THEME_CARRIER);
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    const toggle = document.getElementById('theme-toggle');
+    if (toggle) toggle.setAttribute('aria-pressed', theme === THEME_CARRIER ? 'true' : 'false');
+  }
+
+  // toggleTheme flips between the default look and Carrier and persists the
+  // new choice. Swallows a blocked/full localStorage write (private
+  // browsing, quota) the same way storeVisionGenerateJobID does -- a failed
+  // save should never stop the toggle from working for this page view, it
+  // just won't survive a reload.
+  function toggleTheme() {
+    const next = document.documentElement.getAttribute('data-theme') === THEME_CARRIER ? '' : THEME_CARRIER;
+    applyTheme(next);
+    try {
+      if (next) {
+        window.localStorage.setItem(THEME_STORAGE_KEY, next);
+      } else {
+        window.localStorage.removeItem(THEME_STORAGE_KEY);
+      }
+    } catch (err) {
+      // Non-critical: see comment above.
+    }
+  }
+
+  // restoreTheme re-applies whatever theme a previous visit on this browser
+  // saved. Called once at page load (see loadSession's call site). Swallows
+  // a blocked/unavailable localStorage read the same way
+  // resumeVisionGenerateJob does -- falls through to the default look.
+  function restoreTheme() {
+    let saved = null;
+    try {
+      saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    } catch (err) {
+      // Non-critical: see comment above.
+    }
+    applyTheme(saved === THEME_CARRIER ? THEME_CARRIER : '');
+  }
+
   void loadSession();
+  restoreTheme();
 
   // Mirrors admin.js's wireSignOut -- this page doesn't load admin.js (it's the public site), so
   // the same few lines are inlined rather than pulling in the whole script for one function.
@@ -3266,5 +3326,6 @@
       samplingFieldError, wakeChatJobs, formatElapsed,
       toolSettingKey, sanitizeToolSettings, hasToolSettings, toolSettingValue, setToolSetting,
       loadMCPTools, renderToolSettingsInputs, renderToolSettingsRows, buildToolSettingRow,
+      applyTheme, toggleTheme, restoreTheme,
     };
   }
