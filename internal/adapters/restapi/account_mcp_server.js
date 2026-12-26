@@ -166,10 +166,11 @@
       name: nameEl.value,
       transport: 'http',
       kind: serverKind,
-      // A "relay" row's base_url is computed server-side and must not be sent at all on create
-      // (validateUserMCPServerRequest rejects a non-empty one); on an existing relay row the
-      // field is read-only anyway, so resending its own displayed value is harmless.
-      base_url: serverKind === 'relay' && isNew ? '' : baseURLEl.value,
+      // A "relay" row's base_url is computed server-side and must never be sent, on create OR
+      // edit -- validateUserMCPServerRequest rejects ANY non-empty base_url for kind "relay"
+      // unconditionally, so resending an existing relay row's own displayed value back on save
+      // 400s every time, not just on create.
+      base_url: serverKind === 'relay' ? '' : baseURLEl.value,
       api_key: apiKeyEl.value,
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,

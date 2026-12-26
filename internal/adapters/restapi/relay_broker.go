@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 // relayBroker bridges mcp-relay's two sides: the chat-service/mcpclient-
@@ -21,11 +22,16 @@ type relayBroker struct {
 }
 
 // relayServerState is one serverID's broker state. queue is UNBUFFERED on
-// purpose (see EnqueueJob): a send only succeeds when a host-agent is, at
-// that exact moment, blocked inside NextJob waiting for one -- "is a host
-// currently connected" and "hand it the job" collapse into one atomic
-// channel operation, so there is never a job queued-but-abandoned for a
-// host that isn't actually there right now.
+// purpose (see EnqueueJob): a send only succeeds once a host-agent is
+// blocked inside NextJob waiting for one -- there is never a job
+// queued-but-abandoned for a host that isn't actually there. EnqueueJob
+// waits up to relayEnqueueGraceTimeout for that handoff rather than
+// requiring it at the exact instant the call arrives: the host-agent's own
+// poll loop (cmd/local-mcp-agent) re-issues NextJob immediately after each
+// 204, but that re-issue is still a real HTTP round trip, not an
+// instantaneous one -- a tool call landing in that ordinary gap used to
+// fail outright with errRelayNoAgentConnected even though the agent was,
+// in every practical sense, still connected.
 type relayServerState struct {
 	queue    chan *relayJob
 	inFlight map[string]*relayJob
@@ -57,16 +63,18 @@ func (b *relayBroker) stateFor(serverID string) *relayServerState {
 	return st
 }
 
-// errRelayNoAgentConnected is EnqueueJob's "fail fast" error: no host is
-// currently long-polling NextJob for this serverID, so there's no point
-// waiting the full tool-call timeout out before reporting that.
+// errRelayNoAgentConnected is EnqueueJob's "no host showed up within the
+// grace period" error: no host was long-polling NextJob for this serverID
+// by the time relayEnqueueGraceTimeout elapsed, so there's no point waiting
+// the full tool-call timeout out before reporting that.
 var errRelayNoAgentConnected = errors.New("no agent is currently connected for this server")
 
-// EnqueueJob queues one tool call for serverID's host-agent. Succeeds only
-// if a host is ACTIVELY blocked in NextJob at this instant (see
-// relayServerState.queue's own doc comment); otherwise returns
-// errRelayNoAgentConnected immediately rather than queuing something
-// nobody may ever pick up.
+// EnqueueJob queues one tool call for serverID's host-agent. Succeeds as
+// soon as a host is blocked in NextJob (see relayServerState.queue's own
+// doc comment on why this isn't required to be the exact instant this is
+// called); otherwise returns errRelayNoAgentConnected once
+// relayEnqueueGraceTimeout elapses with nobody listening, rather than
+// queuing something that may never be picked up.
 func (b *relayBroker) EnqueueJob(serverID, toolName, argumentsJSON string) (*relayJob, error) {
 	st := b.stateFor(serverID)
 	job := &relayJob{id: randomToken(), serverID: serverID, toolName: toolName, argumentsJSON: argumentsJSON, resultCh: make(chan relayJobResult, 1)}
@@ -76,7 +84,7 @@ func (b *relayBroker) EnqueueJob(serverID, toolName, argumentsJSON string) (*rel
 		st.inFlight[job.id] = job
 		b.mu.Unlock()
 		return job, nil
-	default:
+	case <-time.After(relayEnqueueGraceTimeout):
 		return nil, errRelayNoAgentConnected
 	}
 }

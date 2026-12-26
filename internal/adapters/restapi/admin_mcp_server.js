@@ -135,10 +135,11 @@
       kind: serverKind,
       command: serverKind === 'relay' ? '' : commandEl.value,
       args: serverKind === 'relay' ? [] : argsEl.value.split('\n').map((a) => a.trim()).filter((a) => a !== ''),
-      // A "relay" row's base_url is computed server-side and must not be sent at all on create
-      // (validateMCPServerRequest rejects a non-empty one); on an existing relay row the field is
-      // read-only anyway, so resending its own displayed value is harmless.
-      base_url: serverKind === 'relay' && isNew ? '' : baseURLEl.value,
+      // A "relay" row's base_url is computed server-side and must never be sent, on create OR
+      // edit -- validateMCPServerRequest rejects ANY non-empty base_url for kind "relay"
+      // unconditionally (admin.go's own validateMCPServerRequest), so resending an existing
+      // relay row's own displayed value back on save 400s every time, not just on create.
+      base_url: serverKind === 'relay' ? '' : baseURLEl.value,
       api_key: apiKeyEl.value,
       clear_api_key: clearAPIKeyEl.checked,
       prompt: promptEl.value,

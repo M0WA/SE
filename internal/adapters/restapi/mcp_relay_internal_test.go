@@ -269,6 +269,10 @@ func TestHandleMCPRelay_Unauthorized(t *testing.T) {
 // round trip (TestHandleMCPRelay_FullRoundTrip) only ever exercises its
 // happy path.
 func TestRunRelayTool_NoAgentConnected(t *testing.T) {
+	old := relayEnqueueGraceTimeout
+	relayEnqueueGraceTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { relayEnqueueGraceTimeout = old })
+
 	h := relayTestHandler()
 	res, err := h.runRelayTool(context.Background(), "srv1", "run_shell", runShellArgs{Command: "ls"})
 	if err != nil {
@@ -354,12 +358,17 @@ func TestHandleMCPRelayResult_InvalidJSONIs400(t *testing.T) {
 }
 
 func TestHandleMCPRelayResult_DeliversToWaitingCall(t *testing.T) {
+	old := relayEnqueueGraceTimeout
+	relayEnqueueGraceTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { relayEnqueueGraceTimeout = old })
+
 	h := relayTestHandler()
 	job, err := h.relayBroker.EnqueueJob("srv1", "run_shell", `{}`)
-	// No poller is waiting, so EnqueueJob itself fails fast here -- reach
-	// into the broker directly instead to set up an in-flight job the way
-	// a real tools/call would (see TestHandleMCPRelay_FullRoundTrip for the
-	// real end-to-end path exercising EnqueueJob's own success branch too).
+	// No poller is waiting, so EnqueueJob itself fails once the (shrunk)
+	// grace period elapses -- reach into the broker directly instead to set
+	// up an in-flight job the way a real tools/call would (see
+	// TestHandleMCPRelay_FullRoundTrip for the real end-to-end path
+	// exercising EnqueueJob's own success branch too).
 	if err == errRelayNoAgentConnected {
 		st := h.relayBroker.stateFor("srv1")
 		job = &relayJob{id: randomToken(), serverID: "srv1", resultCh: make(chan relayJobResult, 1)}
