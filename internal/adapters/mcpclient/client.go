@@ -240,9 +240,17 @@ func connect(ctx context.Context, s domain.MCPServer, env map[string]string) (*s
 // an operator's own machine, polling se.mo-sys.de over HTTPS, never as a
 // child process of this backend.
 func minimalStdioEnv(env map[string]string) []string {
-	result := make([]string, 0, len(env)+1)
+	result := make([]string, 0, len(env)+2)
 	if path, ok := os.LookupEnv("PATH"); ok {
 		result = append(result, "PATH="+path)
+	}
+	// TMPDIR: forwarded for the same reason packaging/searchengine.env sets
+	// it for crawl-server's Playwright driver -- ProtectSystem=strict makes
+	// the real /tmp read-only, and a stdio MCP server (e.g. mcp-sandbox's
+	// os.MkdirTemp-based workdir) needs the admin-configured writable
+	// alternative, not Go's hardcoded "/tmp" default.
+	if tmpdir, ok := os.LookupEnv("TMPDIR"); ok {
+		result = append(result, "TMPDIR="+tmpdir)
 	}
 	for k, v := range env {
 		result = append(result, k+"="+v)
