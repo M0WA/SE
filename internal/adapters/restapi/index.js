@@ -358,6 +358,24 @@
     while (el.firstChild) el.firstChild.remove();
   }
 
+  // captureDetailsOpenStates/restoreDetailsOpenStates preserve a user's manual fold/unfold of
+  // thinking/tool-result <details> across a full rebuild-from-state render -- the carrier
+  // (Theme-2) buffer rebuilds its <details> elements from scratch on every history/live-progress
+  // update (see renderChatBufferEditorStyle/renderLiveTurnProgressEditorStyle) rather than
+  // Theme 1's tail-diffed DOM reuse, so without this, every poll tick or new message silently
+  // re-closed anything the user had opened. Matched by position in document order: good enough
+  // since a rebuild only ever tail-appends new blocks, never reorders or removes earlier ones.
+  function captureDetailsOpenStates(container) {
+    return Array.from(container.querySelectorAll('details')).map((d) => d.open);
+  }
+
+  function restoreDetailsOpenStates(container, states) {
+    const nodes = container.querySelectorAll('details');
+    for (let i = 0; i < nodes.length && i < states.length; i++) {
+      if (states[i]) nodes[i].open = true;
+    }
+  }
+
   function scoreRow(label, value) {
     const row = document.createElement('div');
     row.className = 'score-row';
@@ -1069,6 +1087,7 @@
   // no duplicated markdown/math/fold logic. Also mirrors the agent picker's value. Additive only
   // -- called right alongside renderActiveTab(), never replacing it.
   function renderChatBufferEditorStyle() {
+    const openStates = captureDetailsOpenStates(carrierBuffer);
     clear(carrierBuffer);
     const tab = activeTab();
     if (!tab) return;
@@ -1115,6 +1134,7 @@
       row.appendChild(content);
       carrierBuffer.appendChild(row);
     }
+    restoreDetailsOpenStates(carrierBuffer, openStates);
     carrierAgentSelect.value = chatAgentSelect.value;
   }
 
@@ -2527,12 +2547,14 @@
       carrierBuffer.appendChild(job.carrierLiveRow);
     }
     const content = job.carrierLiveRow.querySelector('.carrier-buf-content');
+    const openStates = captureDetailsOpenStates(content);
     clear(content);
 
     const items = thinking.map((t) => ({ round: t.round, build: () => buildThinkingBlock(t, thinking.length) }));
     for (const tr of toolResults) items.push({ round: tr.round, build: () => buildToolResultBlocks([tr])[0] });
     items.sort((a, b) => a.round - b.round);
     for (const it of items) content.appendChild(it.build());
+    restoreDetailsOpenStates(content, openStates);
 
     if (pendingApproval) content.appendChild(buildApprovalPrompt(job, pendingApproval));
   }

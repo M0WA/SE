@@ -5477,6 +5477,25 @@ test('renderChatBufferEditorStyle mirrors user+assistant history, including an e
   assert.ok(rows[1].querySelector('.chat-context-note'));
 });
 
+test('renderChatBufferEditorStyle preserves a manually-opened thinking/tool fold across a full rebuild', () => {
+  const { activeTab, renderActiveTab } = loadFixture();
+  activeTab().history.push({
+    role: 'assistant',
+    content: 'done',
+    thinking: [{ round: 1, text: 'pondering' }],
+    tool_results: [{ tool_name: 'web_search', output: 'x', round: 1 }],
+  });
+  renderActiveTab();
+  const folds = document.getElementById('carrier-buffer').querySelectorAll('details');
+  assert.equal(folds.length, 2);
+  folds[0].open = true;
+
+  renderActiveTab();
+  const foldsAfter = document.getElementById('carrier-buffer').querySelectorAll('details');
+  assert.equal(foldsAfter[0].open, true);
+  assert.equal(foldsAfter[1].open, false);
+});
+
 test('renderLiveTurnProgressEditorStyle mirrors thinking-only live progress', () => {
   const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
   const job = newChatJob({ partial: { thinking: [{ round: 1, text: 'pondering' }], tool_results: [] } });
@@ -5484,6 +5503,20 @@ test('renderLiveTurnProgressEditorStyle mirrors thinking-only live progress', ()
   const row = document.querySelector('#carrier-buffer .carrier-buf-row.live');
   assert.ok(row);
   assert.equal(row.querySelector('.chat-thinking pre').textContent, 'pondering');
+});
+
+test('renderLiveTurnProgressEditorStyle preserves a manually-opened fold across the next poll tick', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: { thinking: [{ round: 1, text: 'pondering' }], tool_results: [] } });
+  renderLiveTurnProgress(activeTab(), job);
+  document.querySelector('#carrier-buffer .carrier-buf-row.live .chat-thinking').open = true;
+
+  job.partial = { thinking: [{ round: 1, text: 'pondering, more of it now' }], tool_results: [] };
+  renderLiveTurnProgress(activeTab(), job);
+
+  const details = document.querySelector('#carrier-buffer .carrier-buf-row.live .chat-thinking');
+  assert.equal(details.open, true);
+  assert.equal(details.querySelector('pre').textContent, 'pondering, more of it now');
 });
 
 test('renderLiveTurnProgressEditorStyle mirrors tool-result-only live progress', () => {
