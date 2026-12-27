@@ -5394,6 +5394,46 @@ test('restoreTheme swallows a blocked localStorage read and falls back to the de
   assert.equal(document.documentElement.hasAttribute('data-theme'), false);
 });
 
+test('toggleCarrierFold collapses and re-expands the explorer column', () => {
+  const { toggleCarrierFold } = loadFixture();
+  const explorer = document.getElementById('carrier-explorer');
+  const panel = document.getElementById('chat-panel-carrier');
+  const btn = document.getElementById('carrier-explorer-fold');
+
+  toggleCarrierFold('explorer');
+  assert.equal(explorer.classList.contains('collapsed'), true);
+  assert.equal(panel.classList.contains('carrier-explorer-collapsed'), true);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.equal(btn.title, 'Expand sessions panel');
+  assert.equal(btn.getAttribute('aria-label'), 'Expand sessions panel');
+
+  toggleCarrierFold('explorer');
+  assert.equal(explorer.classList.contains('collapsed'), false);
+  assert.equal(panel.classList.contains('carrier-explorer-collapsed'), false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
+  assert.equal(btn.title, 'Collapse sessions panel');
+});
+
+test('toggleCarrierFold collapses and re-expands the properties column independently of the explorer', () => {
+  const { toggleCarrierFold } = loadFixture();
+  const properties = document.getElementById('carrier-properties');
+  const explorer = document.getElementById('carrier-explorer');
+  const panel = document.getElementById('chat-panel-carrier');
+  const btn = document.getElementById('carrier-properties-fold');
+
+  toggleCarrierFold('properties');
+  assert.equal(properties.classList.contains('collapsed'), true);
+  assert.equal(panel.classList.contains('carrier-properties-collapsed'), true);
+  assert.equal(explorer.classList.contains('collapsed'), false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.equal(btn.title, 'Expand properties panel');
+
+  toggleCarrierFold('properties');
+  assert.equal(properties.classList.contains('collapsed'), false);
+  assert.equal(panel.classList.contains('carrier-properties-collapsed'), false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'true');
+});
+
 // --- Carrier (Theme-2) editor-style chat rebuild ------------------------------------------
 // These exercise the renderXEditorStyle()/forwarding functions added alongside every existing
 // Theme-1 render/wiring call -- see the "Carrier editor-style Theme-2" comments in index.js.

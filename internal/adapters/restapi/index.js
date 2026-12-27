@@ -99,6 +99,10 @@
   const carrierSamplingError = document.getElementById('carrier-sampling-error');
   const carrierToolSettings = document.getElementById('carrier-tool-settings');
   const carrierAgentSelect = document.getElementById('carrier-agent-select');
+  const carrierExplorer = document.getElementById('carrier-explorer');
+  const carrierProperties = document.getElementById('carrier-properties');
+  const carrierExplorerFoldBtn = document.getElementById('carrier-explorer-fold');
+  const carrierPropertiesFoldBtn = document.getElementById('carrier-properties-fold');
 
   // tabs holds every open conversation this session -- forking deep-copies history into an
   // independent tab. Session-only in-memory (Export/Import is the escape hatch to keep one).
@@ -3642,9 +3646,29 @@
     applyTheme(saved === THEME_CARRIER ? THEME_CARRIER : '');
   }
 
+  // toggleCarrierFold collapses/expands one of the editor-style panel's two
+  // side columns (explorer or properties) -- mirrors console-editor-
+  // hybrid.html's own toggleFold, wired via addEventListener (not an inline
+  // onclick) since this page's CSP has no script-src 'unsafe-inline' (see
+  // the theme-toggle CSP fix above this one in git history). Which modifier
+  // class to flip on #chat-panel-carrier is derived from which, rather than
+  // hardcoded per button, so both fold buttons share one function.
+  function toggleCarrierFold(which) {
+    const panel = which === 'explorer' ? carrierExplorer : carrierProperties;
+    const btn = which === 'explorer' ? carrierExplorerFoldBtn : carrierPropertiesFoldBtn;
+    const collapsed = panel.classList.toggle('collapsed');
+    chatPanelCarrier.classList.toggle('carrier-' + which + '-collapsed', collapsed);
+    btn.setAttribute('aria-expanded', String(!collapsed));
+    const label = (collapsed ? 'Expand ' : 'Collapse ') + (which === 'explorer' ? 'sessions panel' : 'properties panel');
+    btn.title = label;
+    btn.setAttribute('aria-label', label);
+  }
+
   void loadSession();
   restoreTheme();
   document.getElementById('theme-toggle').addEventListener('click', toggleTheme);
+  carrierExplorerFoldBtn.addEventListener('click', () => toggleCarrierFold('explorer'));
+  carrierPropertiesFoldBtn.addEventListener('click', () => toggleCarrierFold('properties'));
 
   // Mirrors admin.js's wireSignOut -- this page doesn't load admin.js (it's the public site), so
   // the same few lines are inlined rather than pulling in the whole script for one function.
@@ -3691,5 +3715,6 @@
       renderThinkingControlEditorStyle, renderSamplingInputsEditorStyle,
       renderToolSettingsRowsEditorStyle, renderChatFilesEditorStyle,
       renderAgentSelectOptionsEditorStyle,
+      toggleCarrierFold,
     };
   }

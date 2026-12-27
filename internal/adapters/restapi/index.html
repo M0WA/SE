@@ -59,10 +59,20 @@
 
   html[data-theme="carrier"] body {
     background-color: #1c150e;
+    display: flex;
+    flex-direction: column;
+    min-height: 100vh;
   }
 
+  /* So the editor-style panel can flex:1 down to the real bottom of the
+     viewport instead of a fixed vh box -- scoped to carrier only, Theme
+     1's own main{} rule (unscoped, just above) is untouched. */
   html[data-theme="carrier"] main {
     background: rgba(28, 21, 14, 0.82);
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
   }
 
   body {
@@ -110,6 +120,7 @@
     --editor-gutter-ink: #8f7c56;
     --editor-text-faint: #7d715a;
     --editor-statusbar-fg: #f5ead0;
+    --editor-statusbar-bg: #8a5a26;
   }
 
   /* #chat-panel-carrier is the Theme-2 sibling of #chat-panel (see the markup
@@ -129,28 +140,66 @@
     display: none !important;
   }
 
+  /* Grid, not flex: matches console-editor-hybrid.html's own #chat-panel
+     layout, and lets the two side columns fold by changing just the
+     track sizes below rather than each child's own width. flex:1 on the
+     panel (plus the carrier-only body/main flex-column rules further
+     down) makes it stretch to the real bottom of the viewport instead of
+     a fixed vh box. */
   html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
-    display: flex;
-    gap: 0;
-    height: 70vh;
+    display: grid;
+    grid-template-columns: 230px 1fr 290px;
+    transition: grid-template-columns 0.16s ease;
+    flex: 1;
     min-height: 420px;
     font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
     font-size: 13px;
     color: var(--ink);
-    background: var(--editor-sunken);
+    background: var(--paper);
     border: 1px solid var(--editor-line);
     border-radius: 8px;
     overflow: hidden;
   }
 
+  html[data-theme="carrier"] #chat-panel-carrier.carrier-explorer-collapsed {
+    grid-template-columns: 36px 1fr 290px;
+  }
+
+  html[data-theme="carrier"] #chat-panel-carrier.carrier-properties-collapsed {
+    grid-template-columns: 230px 1fr 36px;
+  }
+
+  html[data-theme="carrier"] #chat-panel-carrier.carrier-explorer-collapsed.carrier-properties-collapsed {
+    grid-template-columns: 36px 1fr 36px;
+  }
+
   html[data-theme="carrier"] .carrier-explorer {
-    flex: none;
-    width: 220px;
     display: flex;
     flex-direction: column;
+    min-height: 0;
     background: var(--rule);
     border-right: 1px solid var(--editor-line);
     overflow-y: auto;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-explorer-title,
+  html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-explorer-actions > button:not(.carrier-fold-toggle),
+  html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-session-list {
+    display: none;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-explorer-toolbar {
+    justify-content: center;
+    padding: 0.5rem 0.25rem;
+  }
+
+  html[data-theme="carrier"] .carrier-fold-toggle svg {
+    transition: transform 0.16s ease;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-fold-toggle svg,
+  html[data-theme="carrier"] .carrier-properties.collapsed .carrier-fold-toggle svg {
+    transform: rotate(180deg);
   }
 
   html[data-theme="carrier"] .carrier-explorer-toolbar {
@@ -242,10 +291,10 @@
   }
 
   html[data-theme="carrier"] .carrier-editor-col {
-    flex: 1;
     display: flex;
     flex-direction: column;
     min-width: 0;
+    min-height: 0;
   }
 
   html[data-theme="carrier"] .carrier-tabbar {
@@ -254,7 +303,7 @@
     align-items: center;
     gap: 0.25rem;
     padding: 0.4rem 0.75rem;
-    background: var(--rule-strong);
+    background: var(--editor-sunken);
     border-bottom: 1px solid var(--editor-line);
     font-size: 12px;
     color: var(--editor-text-faint);
@@ -270,6 +319,7 @@
 
   html[data-theme="carrier"] .carrier-buffer {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
     padding: 0.5rem 0;
     counter-reset: bufline;
@@ -341,7 +391,7 @@
   html[data-theme="carrier"] .carrier-status-line {
     flex: none;
     padding: 0.3rem 0.75rem;
-    background: var(--rule-strong);
+    background: var(--editor-statusbar-bg);
     border-top: 1px solid var(--editor-line);
     color: var(--editor-statusbar-fg);
     font-size: 12px;
@@ -378,10 +428,9 @@
   }
 
   html[data-theme="carrier"] .carrier-properties {
-    flex: none;
-    width: 240px;
     display: flex;
     flex-direction: column;
+    min-height: 0;
     gap: 0.4rem;
     background: var(--rule);
     border-left: 1px solid var(--editor-line);
@@ -389,7 +438,22 @@
     overflow-y: auto;
   }
 
+  html[data-theme="carrier"] .carrier-properties.collapsed > :not(.carrier-properties-head) {
+    display: none;
+  }
+
+  html[data-theme="carrier"] .carrier-properties.collapsed .carrier-properties-head {
+    justify-content: center;
+  }
+
+  html[data-theme="carrier"] .carrier-properties.collapsed .carrier-properties-head span {
+    display: none;
+  }
+
   html[data-theme="carrier"] .carrier-properties-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     color: var(--editor-text-faint);
     text-transform: lowercase;
     letter-spacing: 0.02em;
@@ -458,6 +522,10 @@
     html[data-theme="carrier"] .carrier-explorer,
     html[data-theme="carrier"] .carrier-properties {
       display: none;
+    }
+
+    html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
+      grid-template-columns: 1fr !important;
     }
   }
 </style>
@@ -601,6 +669,9 @@
           <button type="button" id="carrier-attach" class="carrier-icon-btn" title="Attach a file for the model to inspect" aria-label="Attach a file for the model to inspect">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </button>
+          <button type="button" id="carrier-explorer-fold" class="carrier-icon-btn carrier-fold-toggle" title="Collapse sessions panel" aria-label="Collapse sessions panel" aria-expanded="true">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
         </div>
       </div>
       <ul id="carrier-session-list" class="carrier-session-list" role="tablist" aria-label="Chat tabs"></ul>
@@ -621,7 +692,12 @@
       </div>
     </div>
     <aside id="carrier-properties" class="carrier-properties">
-      <div class="carrier-properties-head">properties</div>
+      <div class="carrier-properties-head">
+        <span>properties</span>
+        <button type="button" id="carrier-properties-fold" class="carrier-icon-btn carrier-fold-toggle" title="Collapse properties panel" aria-label="Collapse properties panel" aria-expanded="true">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
+        </button>
+      </div>
       <details id="carrier-thinking-group" class="carrier-panel-group" hidden open>
         <summary>thinking</summary>
         <div class="carrier-pg-body">
