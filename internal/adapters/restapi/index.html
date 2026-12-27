@@ -173,7 +173,14 @@
      a fixed vh box. */
   html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
     display: grid;
-    grid-template-columns: 230px 1fr 290px;
+    /* clamp(), not a fixed px, so a side column only truncates a session
+       title / field label when the window is genuinely narrow -- the
+       mockup's own 230px/290px were sized for its fixed demo frame, but
+       the real panel now spans the full browser window (see the
+       full-width fix above), so a fixed track left that extra space
+       unused in the middle column while still ellipsizing titles on wide
+       screens. */
+    grid-template-columns: clamp(230px, 16vw, 340px) 1fr clamp(290px, 20vw, 380px);
     transition: grid-template-columns 0.16s ease;
     flex: 1;
     min-height: 420px;
@@ -187,11 +194,11 @@
   }
 
   html[data-theme="carrier"] #chat-panel-carrier.carrier-explorer-collapsed {
-    grid-template-columns: 36px 1fr 290px;
+    grid-template-columns: 36px 1fr clamp(290px, 20vw, 380px);
   }
 
   html[data-theme="carrier"] #chat-panel-carrier.carrier-properties-collapsed {
-    grid-template-columns: 230px 1fr 36px;
+    grid-template-columns: clamp(230px, 16vw, 340px) 1fr 36px;
   }
 
   html[data-theme="carrier"] #chat-panel-carrier.carrier-explorer-collapsed.carrier-properties-collapsed {
