@@ -73,6 +73,13 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    /* style.css's shared main{max-width:min(820px,88vw); margin:0 auto}
+       centers a narrow column for the default search/chat look -- the
+       editor-style rebuild wants the full window width instead, resizing
+       with it, same as a real editor. Carrier-only override. */
+    max-width: none;
+    width: 100%;
+    margin: 0;
   }
 
   body {
