@@ -569,14 +569,40 @@
      full-width main override above), that same number against the
      actual viewport hid both side columns on perfectly ordinary desktop
      window sizes. True phone-width only. */
+  /* display:none (the old rule) hid the whole aside -- its toolbar included,
+     so the fold button, "new session"/fork/export/import/attach and the
+     properties actions all vanished with no way back. Both columns now
+     stay as their existing 36px "collapsed" strip (toolbar + fold button
+     visible, same look as the desktop collapse state); an expanded one
+     overlays the editor as a full-height drawer instead of taking a grid
+     track. toggleCarrierFold needs no mobile-specific code -- it is the
+     same .collapsed class either way. */
   @media (max-width: 640px) {
-    html[data-theme="carrier"] .carrier-explorer,
-    html[data-theme="carrier"] .carrier-properties {
-      display: none;
+    html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
+      grid-template-columns: 36px 1fr 36px !important;
     }
 
-    html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
-      grid-template-columns: 1fr !important;
+    html[data-theme="carrier"] .carrier-explorer,
+    html[data-theme="carrier"] .carrier-properties {
+      position: relative;
+    }
+
+    html[data-theme="carrier"] .carrier-explorer:not(.collapsed),
+    html[data-theme="carrier"] .carrier-properties:not(.collapsed) {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: min(85vw, 320px);
+      z-index: 5;
+      box-shadow: 2px 0 10px rgba(0, 0, 0, 0.45);
+    }
+
+    html[data-theme="carrier"] .carrier-explorer:not(.collapsed) {
+      left: 0;
+    }
+
+    html[data-theme="carrier"] .carrier-properties:not(.collapsed) {
+      right: 0;
     }
   }
 </style>
