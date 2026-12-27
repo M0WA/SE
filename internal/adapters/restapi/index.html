@@ -28,33 +28,35 @@
     --accent-soft: rgba(217, 138, 155, 0.16);
   }
 
-  /* Carrier // Dot-Matrix BBS -- opt-in alternate theme for this page only.
-     Additive and scoped under [data-theme="carrier"] (set on <html> by
-     index.js's applyTheme/toggleTheme/restoreTheme, toggled via
-     #theme-toggle) so the default look (no attribute set) is byte-for-byte
-     unchanged. Same palette as the console-editor-hybrid.html redesign
-     mockup, reused here for identity continuity between the real app and
-     the mockup. Maps straight onto this page's own token names -- no new
-     tokens invented -- plus themed overrides for the two background-art
+  /* Carrier -- opt-in alternate theme for this page only. Additive and
+     scoped under [data-theme="carrier"] (set on <html> by index.js's
+     applyTheme/toggleTheme/restoreTheme, toggled via #theme-toggle) so
+     the default look (no attribute set) is byte-for-byte unchanged. Same
+     palette as the console-editor-hybrid.html redesign mockup's own
+     default (no-toggle) view -- a VS-Code-dark-style blue/gray scheme,
+     not that mockup's separate amber "bbs-carrier" alt-theme -- reused
+     here for identity continuity between the real app and the mockup.
+     Maps straight onto this page's own token names -- no new tokens
+     invented -- plus themed overrides for the two background-art
      literals below (body's solid fallback color behind the art, and
      main's translucent legibility backdrop over it), the same two
      hardcoded-color declarations the comment at the top of this block
      already calls out as page-only and deliberately not in style.css. */
   :root[data-theme="carrier"] {
-    --paper: #241c14;
-    --ink: #e8dcc0;
-    --ink-muted: #b3a481;
-    --rule: #332819;
-    --rule-strong: #3d2f1d;
-    --accent: #d98a3d;
-    --accent-soft: rgba(217, 138, 61, 0.16);
-    --danger: #b5503f;
-    --danger-soft: rgba(181, 80, 63, 0.16);
-    --chart-1: #4fa39a;
-    --chart-2: #c9935a;
-    --chart-3: #e0c468;
-    --chart-4: #2d5852;
-    --chart-5: #8a5a26;
+    --paper: #1e1e1e;
+    --ink: #d4d4d4;
+    --ink-muted: #9d9d9d;
+    --rule: #252526;
+    --rule-strong: #2d2d30;
+    --accent: #4fa6e0;
+    --accent-soft: rgba(79, 166, 224, 0.16);
+    --danger: #f14c4c;
+    --danger-soft: rgba(241, 76, 76, 0.16);
+    --chart-1: #89d185;
+    --chart-2: #ce9178;
+    --chart-3: #dcdcaa;
+    --chart-4: #2d5a7a;
+    --chart-5: #7a5240;
   }
 
   /* Theme 1's body{} below paints a moody portrait/landscape photo behind
@@ -63,7 +65,7 @@
      carrier turns it off instead of just changing the solid fallback
      color underneath it. */
   html[data-theme="carrier"] body {
-    background-color: #1c150e;
+    background-color: #181818;
     background-image: none;
     display: flex;
     flex-direction: column;
@@ -128,20 +130,22 @@
     main { padding: 1.5rem 1.25rem 2rem; border-radius: 10px; }
   }
 
-  /* Carrier // Dot-Matrix BBS, editor-style chat rebuild -- additive only.
-     This repeats the [data-theme="carrier"] selector above (never edits the
-     existing rule's body) to add 7 new custom properties that have no
-     existing equivalent token, taken straight from the
-     console-editor-hybrid.html mockup's own `bbs-carrier` token block. */
+  /* Carrier, editor-style chat rebuild -- additive only. This repeats the
+     [data-theme="carrier"] selector above (never edits the existing
+     rule's body) to add 7 new custom properties that have no existing
+     equivalent token, taken straight from the console-editor-hybrid.html
+     mockup's own default (:root, no toggle) token block -- --line/
+     --line-bright/--gutter-ink/--statusbar-fg have no equivalent among
+     this page's own shared tokens. */
   :root[data-theme="carrier"] {
-    --editor-sunken: #1c150e;
-    --editor-active-line: #3a2d1a;
-    --editor-line: #4a3a24;
-    --editor-line-bright: #6b5636;
-    --editor-gutter-ink: #8f7c56;
-    --editor-text-faint: #7d715a;
-    --editor-statusbar-fg: #f5ead0;
-    --editor-statusbar-bg: #8a5a26;
+    --editor-sunken: #181818;
+    --editor-active-line: #2a2d2e;
+    --editor-line: #3c3c3c;
+    --editor-line-bright: #5a5a5a;
+    --editor-gutter-ink: #6e7681;
+    --editor-text-faint: #6a6a6a;
+    --editor-statusbar-fg: #dce9f2;
+    --editor-statusbar-bg: #2d5a7a;
   }
 
   /* #chat-panel-carrier is the Theme-2 sibling of #chat-panel (see the markup
@@ -577,7 +581,7 @@
     <div class="header-actions">
       <a id="admin-link" class="header-icon-button" href="/admin" hidden title="Admin" aria-label="Admin">⚙</a>
       <a id="help-link" class="header-icon-button" href="https://m0wa.github.io/SE/manual/" target="_blank" rel="noopener noreferrer" title="Help" aria-label="Help">?</a>
-      <button id="theme-toggle" class="header-icon-button" type="button" title="Carrier theme (dot-matrix BBS look)" aria-label="Toggle Carrier theme" aria-pressed="false"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" stroke="none"/></svg></button>
+      <button id="theme-toggle" class="header-icon-button" type="button" title="Carrier theme (editor console look)" aria-label="Toggle Carrier theme" aria-pressed="false"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a10 10 0 0 1 0 20z" fill="currentColor" stroke="none"/></svg></button>
       <a id="account-link" class="header-icon-button" href="/account" hidden title="Account" aria-label="Account"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></a>
       <button id="sign-out" class="header-icon-button" type="button" title="Sign out" aria-label="Sign out"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg></button>
     </div>

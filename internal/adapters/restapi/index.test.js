@@ -5611,6 +5611,7 @@ test('typing in #carrier-chat-input and clicking #carrier-chat-send sends the ty
   document.getElementById('carrier-chat-send').dispatchEvent(new window.Event('click'));
   await until(() => mock.posts.length === 1);
   assert.deepEqual(mock.posts[0].messages, [{ role: 'user', content: 'hello from carrier' }]);
+  assert.equal(document.getElementById('carrier-chat-input').value, '');
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 });

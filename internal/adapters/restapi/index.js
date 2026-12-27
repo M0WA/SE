@@ -3502,6 +3502,10 @@
       return;
     }
     chatInput.value = '';
+    // Carrier (Theme-2) mirror -- the composer send path above only ever cleared #chat-input;
+    // a send from the carrier textarea (which copies into #chat-input, see carrierChatSend's
+    // own click handler below) left its own value sitting there, stale, after sending.
+    carrierChatInput.value = '';
     void sendChatMessage(content);
   });
 
