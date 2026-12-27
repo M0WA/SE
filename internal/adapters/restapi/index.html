@@ -57,8 +57,14 @@
     --chart-5: #8a5a26;
   }
 
+  /* Theme 1's body{} below paints a moody portrait/landscape photo behind
+     everything (background-image, deliberately kept since that's this
+     page's own default look) -- wrong backdrop for a flat editor UI, so
+     carrier turns it off instead of just changing the solid fallback
+     color underneath it. */
   html[data-theme="carrier"] body {
     background-color: #1c150e;
+    background-image: none;
     display: flex;
     flex-direction: column;
     min-height: 100vh;
@@ -66,9 +72,17 @@
 
   /* So the editor-style panel can flex:1 down to the real bottom of the
      viewport instead of a fixed vh box -- scoped to carrier only, Theme
-     1's own main{} rule (unscoped, just above) is untouched. */
+     1's own main{} rule (unscoped, just above) is untouched. Also drops
+     Theme 1's floating-card chrome (centered narrow column, rounded
+     corners, blur/shadow over the photo backdrop) in favor of a flush,
+     full-bleed editor surface now that the photo backdrop above is gone. */
   html[data-theme="carrier"] main {
-    background: rgba(28, 21, 14, 0.82);
+    background: var(--paper);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 0;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -183,10 +197,12 @@
   html[data-theme="carrier"] .carrier-explorer {
     display: flex;
     flex-direction: column;
+    min-width: 0;
     min-height: 0;
     background: var(--rule);
     border-right: 1px solid var(--editor-line);
     overflow-y: auto;
+    overflow-x: hidden;
   }
 
   html[data-theme="carrier"] .carrier-explorer.collapsed .carrier-explorer-title,
@@ -257,7 +273,7 @@
     padding: 0.3rem 0.6rem;
     cursor: pointer;
     color: var(--ink-muted);
-    white-space: nowrap;
+    min-width: 0;
   }
 
   html[data-theme="carrier"] .carrier-session-row:hover {
@@ -276,8 +292,10 @@
 
   html[data-theme="carrier"] .carrier-session-label {
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
+    white-space: nowrap;
     background: none;
     border: none;
     color: inherit;
