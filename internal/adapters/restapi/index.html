@@ -225,11 +225,15 @@
     transform: rotate(180deg);
   }
 
+  /* column, not a single cramped row: 6 icon buttons plus the fold toggle
+     don't fit next to the "sessions/" label on one line at the 230px
+     column width -- they used to overflow sideways (the scrollbar the
+     overflow-x:hidden fix above then clipped instead of scrolling). Title
+     on its own line, actions wrapping below it, avoids both. */
   html[data-theme="carrier"] .carrier-explorer-toolbar {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.4rem;
+    flex-direction: column;
+    gap: 0.3rem;
     padding: 0.5rem 0.6rem;
     border-bottom: 1px solid var(--editor-line);
   }
@@ -242,6 +246,7 @@
 
   html[data-theme="carrier"] .carrier-explorer-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.15rem;
   }
 
@@ -429,6 +434,7 @@
     flex-wrap: wrap;
     gap: 0.3rem;
     padding: 0.3rem 0.75rem;
+    background: var(--editor-sunken);
     border-top: 1px solid var(--editor-line);
   }
 
@@ -437,13 +443,16 @@
     display: flex;
     gap: 0.4rem;
     padding: 0.5rem 0.75rem;
-    background: var(--editor-sunken);
+    background: var(--rule);
     border-top: 1px solid var(--editor-line);
   }
 
+  /* Matches the mockup's global form-field rule (bg-raised, not
+     bg-panel/bg-sunken) -- same fix applies to .carrier-field and
+     .carrier-agent-select below. */
   html[data-theme="carrier"] .carrier-input {
     flex: 1;
-    background: var(--rule);
+    background: var(--rule-strong);
     color: var(--ink);
     border: 1px solid var(--editor-line);
     border-radius: 4px;
@@ -506,7 +515,7 @@
   }
 
   html[data-theme="carrier"] .carrier-field {
-    background: var(--editor-sunken);
+    background: var(--rule-strong);
     color: var(--ink);
     border: 1px solid var(--editor-line);
     border-radius: 3px;
@@ -535,7 +544,7 @@
   }
 
   html[data-theme="carrier"] .carrier-agent-select {
-    background: var(--editor-sunken);
+    background: var(--rule-strong);
     color: var(--ink);
     border: 1px solid var(--editor-line);
     border-radius: 3px;
