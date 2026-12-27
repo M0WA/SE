@@ -5414,7 +5414,21 @@ test('toggleCarrierFold collapses and re-expands the explorer column', () => {
   assert.equal(btn.title, 'Collapse sessions panel');
 });
 
-test('toggleCarrierFold collapses and re-expands the properties column independently of the explorer', () => {
+test('properties column starts collapsed by default, independent of the explorer', () => {
+  loadFixture();
+  const properties = document.getElementById('carrier-properties');
+  const explorer = document.getElementById('carrier-explorer');
+  const panel = document.getElementById('chat-panel-carrier');
+  const btn = document.getElementById('carrier-properties-fold');
+
+  assert.equal(properties.classList.contains('collapsed'), true);
+  assert.equal(panel.classList.contains('carrier-properties-collapsed'), true);
+  assert.equal(explorer.classList.contains('collapsed'), false);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
+  assert.equal(btn.title, 'Expand properties panel');
+});
+
+test('toggleCarrierFold expands and re-collapses the properties column independently of the explorer', () => {
   const { toggleCarrierFold } = loadFixture();
   const properties = document.getElementById('carrier-properties');
   const explorer = document.getElementById('carrier-explorer');
@@ -5422,16 +5436,16 @@ test('toggleCarrierFold collapses and re-expands the properties column independe
   const btn = document.getElementById('carrier-properties-fold');
 
   toggleCarrierFold('properties');
-  assert.equal(properties.classList.contains('collapsed'), true);
-  assert.equal(panel.classList.contains('carrier-properties-collapsed'), true);
-  assert.equal(explorer.classList.contains('collapsed'), false);
-  assert.equal(btn.getAttribute('aria-expanded'), 'false');
-  assert.equal(btn.title, 'Expand properties panel');
-
-  toggleCarrierFold('properties');
   assert.equal(properties.classList.contains('collapsed'), false);
   assert.equal(panel.classList.contains('carrier-properties-collapsed'), false);
+  assert.equal(explorer.classList.contains('collapsed'), false);
   assert.equal(btn.getAttribute('aria-expanded'), 'true');
+  assert.equal(btn.title, 'Collapse properties panel');
+
+  toggleCarrierFold('properties');
+  assert.equal(properties.classList.contains('collapsed'), true);
+  assert.equal(panel.classList.contains('carrier-properties-collapsed'), true);
+  assert.equal(btn.getAttribute('aria-expanded'), 'false');
 });
 
 // --- Carrier (Theme-2) editor-style chat rebuild ------------------------------------------

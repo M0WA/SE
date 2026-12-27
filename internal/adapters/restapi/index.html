@@ -701,7 +701,7 @@
        #chat-panel is controlled purely by CSS under [data-theme="carrier"]
        (see the <style> block), never by JS conditionally building markup --
        so #chat-panel's own structure/behavior is never touched by this. -->
-  <div id="chat-panel-carrier" class="carrier-chat" hidden>
+  <div id="chat-panel-carrier" class="carrier-chat carrier-properties-collapsed" hidden>
     <aside id="carrier-explorer" class="carrier-explorer">
       <div class="carrier-explorer-toolbar">
         <span class="carrier-explorer-title">sessions/</span>
@@ -735,10 +735,10 @@
         </button>
       </div>
     </div>
-    <aside id="carrier-properties" class="carrier-properties">
+    <aside id="carrier-properties" class="carrier-properties collapsed">
       <div class="carrier-properties-head">
         <span>properties</span>
-        <button type="button" id="carrier-properties-fold" class="carrier-icon-btn carrier-fold-toggle" title="Collapse properties panel" aria-label="Collapse properties panel" aria-expanded="true">
+        <button type="button" id="carrier-properties-fold" class="carrier-icon-btn carrier-fold-toggle" title="Expand properties panel" aria-label="Expand properties panel" aria-expanded="false">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>
         </button>
       </div>
