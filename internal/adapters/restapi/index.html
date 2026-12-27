@@ -552,7 +552,13 @@
     padding: 0.2rem 0.3rem;
   }
 
-  @media (max-width: 820px) {
+  /* The mockup's own 820px breakpoint reacted to its demo device-frame's
+     width, often narrowed by a phone-preview toggle -- not the real
+     viewport. Now that the panel spans the real window (see the
+     full-width main override above), that same number against the
+     actual viewport hid both side columns on perfectly ordinary desktop
+     window sizes. True phone-width only. */
+  @media (max-width: 640px) {
     html[data-theme="carrier"] .carrier-explorer,
     html[data-theme="carrier"] .carrier-properties {
       display: none;
