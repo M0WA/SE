@@ -5393,3 +5393,201 @@ test('restoreTheme swallows a blocked localStorage read and falls back to the de
   }
   assert.equal(document.documentElement.hasAttribute('data-theme'), false);
 });
+
+// --- Carrier (Theme-2) editor-style chat rebuild ------------------------------------------
+// These exercise the renderXEditorStyle()/forwarding functions added alongside every existing
+// Theme-1 render/wiring call -- see the "Carrier editor-style Theme-2" comments in index.js.
+// #chat-panel-carrier's own markup/CSS visibility is covered by the setMode test below; these
+// focus on state ending up in the right place in the DOM, same as the Theme-1 tests above.
+
+test('renderTabsEditorStyle mirrors the tab strip as file-tree rows: active class, tabbar title, and the close button only once there are 2+ tabs', () => {
+  const { newChatTab, activeTab } = loadFixture();
+  let rows = document.querySelectorAll('#carrier-session-list .carrier-session-row');
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].classList.contains('active'));
+  assert.equal(Array.from(rows[0].querySelectorAll('.carrier-icon-btn')).some((b) => b.title.startsWith('Close')), false);
+  assert.equal(document.getElementById('carrier-tabbar-title').textContent, activeTab().title);
+
+  const created = newChatTab();
+  rows = document.querySelectorAll('#carrier-session-list .carrier-session-row');
+  assert.equal(rows.length, 2);
+  assert.equal(document.querySelectorAll('#carrier-session-list .carrier-icon-btn[title^="Close"]').length, 2);
+  const activeRow = Array.from(rows).find((r) => r.classList.contains('active'));
+  assert.ok(activeRow.querySelector('.carrier-session-label').textContent === created.title);
+  assert.equal(document.getElementById('carrier-tabbar-title').textContent, created.title);
+});
+
+test('renderChatBufferEditorStyle mirrors an empty history as an empty buffer', () => {
+  loadFixture();
+  assert.equal(document.getElementById('carrier-buffer').children.length, 0);
+});
+
+test('renderChatBufferEditorStyle mirrors user+assistant history, including an empty-answer notice and a context-trimmed note', async () => {
+  mockChatJobFetch({ result: { answer: '', empty_answer: true } });
+  const { sendChatMessage, activeTab, renderActiveTab } = loadFixture();
+  await sendChatMessage('hello');
+  let rows = document.getElementById('carrier-buffer').querySelectorAll('.carrier-buf-row');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].querySelector('.chat-msg-bubble').textContent, 'hello');
+  assert.equal(rows[1].querySelector('.chat-msg-notice').textContent, EMPTY_ANSWER_NOTICE);
+
+  activeTab().history[1].context_trimmed = true;
+  renderActiveTab();
+  rows = document.getElementById('carrier-buffer').querySelectorAll('.carrier-buf-row');
+  assert.ok(rows[1].querySelector('.chat-context-note'));
+});
+
+test('renderLiveTurnProgressEditorStyle mirrors thinking-only live progress', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: { thinking: [{ round: 1, text: 'pondering' }], tool_results: [] } });
+  renderLiveTurnProgress(activeTab(), job);
+  const row = document.querySelector('#carrier-buffer .carrier-buf-row.live');
+  assert.ok(row);
+  assert.equal(row.querySelector('.chat-thinking pre').textContent, 'pondering');
+});
+
+test('renderLiveTurnProgressEditorStyle mirrors tool-result-only live progress', () => {
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const job = newChatJob({ partial: { thinking: [], tool_results: [{ tool_name: 'web_search', output: 'x', round: 1 }] } });
+  renderLiveTurnProgress(activeTab(), job);
+  const row = document.querySelector('#carrier-buffer .carrier-buf-row.live');
+  assert.ok(row);
+  assert.equal(row.querySelectorAll('.chat-hook-result:not(.chat-thinking)').length, 1);
+});
+
+test('renderLiveTurnProgressEditorStyle renders its own independently-wired approval box, and Approve POSTs the same endpoint', async () => {
+  // loadFixture() first (same ordering as the buildApprovalPrompt tests above), so the page's own
+  // on-load /session call doesn't get captured by the mock installed right after.
+  const { renderLiveTurnProgress, activeTab, newChatJob } = loadFixture();
+  const calls = [];
+  global.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return { ok: true, status: 200, json: async () => ({}), text: async () => '' };
+  };
+  const job = newChatJob({
+    id: 'job1',
+    partial: { thinking: [], tool_results: [], pending_approval: { server_name: 's', tool_name: 't', description: 'd' } },
+  });
+  renderLiveTurnProgress(activeTab(), job);
+  const row = document.querySelector('#carrier-buffer .carrier-buf-row.live');
+  assert.ok(row);
+  const buttons = row.querySelectorAll('.chat-approval-prompt button');
+  assert.equal(buttons.length, 2);
+  buttons[0].dispatchEvent(new window.Event('click'));
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/chat/jobs/job1/approve');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { approved: true });
+});
+
+test('renderJobStatusEditorStyle/updateJobControlsEditorStyle mirror a running job, and the reverse once it ends', async () => {
+  mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage } = loadFixture();
+  const done = sendChatMessage('q');
+  await until(() => document.getElementById('carrier-chat-stop').hidden === false);
+  assert.match(document.getElementById('carrier-chat-status').textContent, /Thinking/);
+  assert.equal(document.getElementById('carrier-chat-send').disabled, true);
+  document.getElementById('chat-stop').dispatchEvent(new window.Event('click'));
+  await done;
+  assert.equal(document.getElementById('carrier-chat-stop').hidden, true);
+  assert.equal(document.getElementById('carrier-chat-send').disabled, false);
+});
+
+test('renderTokenUsageEditorStyle mirrors a text-only summary into the carrier status line', () => {
+  const { renderTokenUsage } = loadFixture();
+  renderTokenUsage(null);
+  assert.equal(document.getElementById('carrier-chat-status').textContent, '0 tokens');
+  renderTokenUsage({
+    global_prompt_tokens: 100, tool_prompt_tokens: 0, tool_definition_tokens: 0,
+    user_prompt_tokens: 0, agent_prompt_tokens: 0, history_tokens: 1134, max_context_tokens: 8192,
+  });
+  assert.equal(document.getElementById('carrier-chat-status').textContent, '1,234 / 8,192 tokens');
+});
+
+test('carrier sampling/thinking/tool inputs reflect tab overrides, and forwarding an edit mutates real tab state via the real handler', async () => {
+  mockChatJobFetch({
+    options: { thinking: { supported: true, default: false }, sampling: {} },
+    other: (url) => {
+      if (url === '/session') return jsonResponse({ role: 'user' });
+      if (url === '/account/api/chats') return jsonResponse([]);
+      if (url === '/chat/mcp-tools') {
+        return jsonResponse([{ server_id: 's1', server_name: 'Sandbox', tool_name: 'run_python', network_relevant: true }]);
+      }
+      return undefined;
+    },
+  });
+  const { loadSession, activeTab, chatJobConfig, renderActiveTab } = loadFixture();
+  chatJobConfig.settingsSyncMs = 1;
+  activeTab().sampling = { temperature: 0.4 };
+  renderActiveTab();
+  await loadSession();
+  await until(() => document.getElementById('carrier-tool-settings').children.length === 1);
+
+  assert.equal(document.getElementById('carrier-temperature').value, '0.4');
+
+  const carrierTemp = document.getElementById('carrier-temperature');
+  carrierTemp.value = '0.9';
+  carrierTemp.dispatchEvent(new window.Event('input'));
+  assert.equal(activeTab().sampling.temperature, 0.9);
+
+  const carrierThinking = document.getElementById('carrier-chat-thinking');
+  carrierThinking.checked = true;
+  carrierThinking.dispatchEvent(new window.Event('change'));
+  assert.equal(activeTab().thinking, true);
+
+  const toolCheckbox = document.getElementById('carrier-tool-settings').querySelector('input[type="checkbox"]');
+  toolCheckbox.checked = false;
+  toolCheckbox.dispatchEvent(new window.Event('change'));
+  assert.equal(activeTab().toolSettings['s1/run_python'].enabled, false);
+});
+
+test('renderChatFilesEditorStyle mirrors a file chip strip, hidden when empty', () => {
+  const { renderChatFiles } = loadFixture();
+  renderChatFiles([baseChatFile()]);
+  const carrierFiles = document.getElementById('carrier-chat-files');
+  assert.equal(carrierFiles.hidden, false);
+  assert.equal(carrierFiles.querySelector('.chat-file-box a').textContent, 'notes.txt');
+  renderChatFiles([]);
+  assert.equal(carrierFiles.hidden, true);
+  assert.equal(carrierFiles.children.length, 0);
+});
+
+test('setMode mirrors #chat-panel-carrier.hidden with #chat-panel.hidden in every mode', () => {
+  const { setMode } = loadFixture();
+  const chatPanel = document.getElementById('chat-panel');
+  const chatPanelCarrier = document.getElementById('chat-panel-carrier');
+  for (const mode of ['search', 'vision', 'chat']) {
+    setMode(mode);
+    assert.equal(chatPanelCarrier.hidden, chatPanel.hidden);
+  }
+});
+
+test('typing in #carrier-chat-input and clicking #carrier-chat-send sends the typed content', async () => {
+  const mock = mockChatJobFetch({ result: { answer: 'ok' } });
+  loadFixture();
+  document.getElementById('carrier-chat-input').value = 'hello from carrier';
+  document.getElementById('carrier-chat-send').dispatchEvent(new window.Event('click'));
+  await until(() => mock.posts.length === 1);
+  assert.deepEqual(mock.posts[0].messages, [{ role: 'user', content: 'hello from carrier' }]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+});
+
+test('#carrier-chat-stop click fires the same Stop path as #chat-stop', async () => {
+  const mock = mockChatJobFetch({ runningPolls: 1000 });
+  const { sendChatMessage } = loadFixture();
+  const done = sendChatMessage('q');
+  await until(() => document.getElementById('carrier-chat-stop').hidden === false);
+  document.getElementById('carrier-chat-stop').dispatchEvent(new window.Event('click'));
+  await done;
+  assert.deepEqual(mock.deletes, ['job1']);
+});
+
+test('applyTheme syncs #carrier-chat-input from #chat-input when switching to carrier', () => {
+  const { applyTheme } = loadFixture();
+  document.getElementById('chat-input').value = 'draft text';
+  applyTheme('carrier');
+  assert.equal(document.getElementById('carrier-chat-input').value, 'draft text');
+});

@@ -11,6 +11,11 @@
   const modeSwitchVisionOption = document.getElementById('mode-switch-vision');
   const chatOptions = document.getElementById('chat-options');
   const chatPanel = document.getElementById('chat-panel');
+  // chatPanelCarrier is the editor-style Theme-2 sibling of chatPanel (see
+  // index.html) -- its own .hidden is mirrored from chatPanel's everywhere
+  // setMode touches chatPanel.hidden, additive only, never replacing those
+  // calls (see setMode below).
+  const chatPanelCarrier = document.getElementById('chat-panel-carrier');
   const visionPanel = document.getElementById('vision-panel');
   const visionStatusEl = document.getElementById('vision-status');
   const visionGenerateSection = document.getElementById('vision-generate');
@@ -65,6 +70,35 @@
   const filePreviewTitle = document.getElementById('file-preview-title');
   const filePreviewBody = document.getElementById('file-preview-body');
   const filePreviewClose = document.getElementById('file-preview-close');
+
+  // --- Carrier editor-style Theme-2 chat elements (index.html's #chat-panel-carrier) ---
+  // Mirrors of the #chat-* elements above -- additive, never replacing their
+  // own Theme-1 handling (see the renderXEditorStyle()/forwarding functions below).
+  const carrierSessionList = document.getElementById('carrier-session-list');
+  const carrierTabbarTitle = document.getElementById('carrier-tabbar-title');
+  const carrierTabNewBtn = document.getElementById('carrier-tab-new');
+  const carrierTabForkBtn = document.getElementById('carrier-tab-fork');
+  const carrierTabExportBtn = document.getElementById('carrier-tab-export');
+  const carrierTabImportBtn = document.getElementById('carrier-tab-import');
+  const carrierAttachBtn = document.getElementById('carrier-attach');
+  const carrierBuffer = document.getElementById('carrier-buffer');
+  const carrierChatStatus = document.getElementById('carrier-chat-status');
+  const carrierChatFiles = document.getElementById('carrier-chat-files');
+  const carrierChatInput = document.getElementById('carrier-chat-input');
+  const carrierChatSend = document.getElementById('carrier-chat-send');
+  const carrierChatStop = document.getElementById('carrier-chat-stop');
+  const carrierChatThinking = document.getElementById('carrier-chat-thinking');
+  const carrierThinkingGroup = document.getElementById('carrier-thinking-group');
+  const carrierSamplingInputs = {
+    temperature: document.getElementById('carrier-temperature'),
+    top_p: document.getElementById('carrier-top-p'),
+    top_k: document.getElementById('carrier-top-k'),
+    max_tokens: document.getElementById('carrier-max-tokens'),
+  };
+  const carrierSamplingReset = document.getElementById('carrier-sampling-reset');
+  const carrierSamplingError = document.getElementById('carrier-sampling-error');
+  const carrierToolSettings = document.getElementById('carrier-tool-settings');
+  const carrierAgentSelect = document.getElementById('carrier-agent-select');
 
   // tabs holds every open conversation this session -- forking deep-copies history into an
   // independent tab. Session-only in-memory (Export/Import is the escape hatch to keep one).
@@ -124,6 +158,19 @@
       opt.value = a.id;
       opt.textContent = a.name;
       chatAgentSelect.appendChild(opt);
+    }
+    renderAgentSelectOptionsEditorStyle(agents);
+  }
+
+  // renderAgentSelectOptionsEditorStyle is the Carrier (Theme-2) mirror of
+  // renderAgentSelectOptions() above -- additive only, called right alongside it.
+  function renderAgentSelectOptionsEditorStyle(agents) {
+    while (carrierAgentSelect.options.length > 1) carrierAgentSelect.remove(1);
+    for (const a of agents) {
+      const opt = document.createElement('option');
+      opt.value = a.id;
+      opt.textContent = a.name;
+      carrierAgentSelect.appendChild(opt);
     }
   }
 
@@ -273,6 +320,18 @@
       : undefined;
     chatTokenUsageDonut.appendChild(buildDonutSVG(segments, donutOpts));
     chatTokenUsageDonut.appendChild(buildDonutLegend(segments));
+    renderTokenUsageEditorStyle(tokenUsage);
+  }
+
+  // renderTokenUsageEditorStyle is the Carrier (Theme-2) mirror of renderTokenUsage() above --
+  // text-only summary (no duplicated donut SVG, a deliberate simplification) into the
+  // editor-style status line. Additive only -- called right alongside renderTokenUsage().
+  function renderTokenUsageEditorStyle(tokenUsage) {
+    const u = tokenUsage || {};
+    const total = (u.global_prompt_tokens || 0) + (u.tool_prompt_tokens || 0) + (u.tool_definition_tokens || 0) +
+      (u.user_prompt_tokens || 0) + (u.agent_prompt_tokens || 0) + (u.history_tokens || 0);
+    carrierChatStatus.textContent = total.toLocaleString() +
+      (u.max_context_tokens ? ' / ' + u.max_context_tokens.toLocaleString() : '') + ' tokens';
   }
 
   // renderCorrectionNote shows a quiet note when search fuzzy-corrected a misspelled term
@@ -996,6 +1055,63 @@
     renderToolSettingsInputs();
     if (tab.job) renderJobStatus(tab);
     updateJobControls();
+    renderChatBufferEditorStyle();
+  }
+
+  // renderChatBufferEditorStyle is the Carrier (Theme-2) mirror of renderActiveTab()'s own
+  // #chat-messages rebuild: rebuilds #carrier-buffer as one .carrier-buf-row per history entry
+  // (gutter line number via the CSS `bufline` counter), reusing the exact same
+  // buildInterleavedProgressBlocks/renderMarkdown/buildEmptyAnswerNotice helpers Theme 1 uses --
+  // no duplicated markdown/math/fold logic. Also mirrors the agent picker's value. Additive only
+  // -- called right alongside renderActiveTab(), never replacing it.
+  function renderChatBufferEditorStyle() {
+    clear(carrierBuffer);
+    const tab = activeTab();
+    if (!tab) return;
+    for (const m of tab.history) {
+      if (m.role !== 'user' && m.role !== 'assistant') continue;
+      const row = document.createElement('div');
+      row.className = 'carrier-buf-row';
+      const gutter = document.createElement('div');
+      gutter.className = 'carrier-buf-gutter';
+      row.appendChild(gutter);
+
+      const content = document.createElement('div');
+      content.className = 'carrier-buf-content';
+
+      const roleLabel = document.createElement('span');
+      roleLabel.className = 'carrier-buf-role';
+      roleLabel.textContent = m.role === 'user' ? '>' : '#';
+      content.appendChild(roleLabel);
+
+      if (m.role === 'assistant' && ((Array.isArray(m.thinking) && m.thinking.length > 0) || (m.tool_results && m.tool_results.length > 0))) {
+        for (const node of buildInterleavedProgressBlocks(m.thinking || [], m.tool_results || [])) content.appendChild(node);
+      }
+
+      if (m.role === 'assistant' && m.empty_answer === true) {
+        content.appendChild(buildEmptyAnswerNotice());
+      } else {
+        const bubble = document.createElement('span');
+        bubble.className = 'chat-msg-bubble';
+        if (m.role === 'assistant') {
+          bubble.innerHTML = renderMarkdown(m.content);
+        } else {
+          bubble.textContent = m.content;
+        }
+        content.appendChild(bubble);
+      }
+
+      if (m.role === 'assistant' && m.context_trimmed) {
+        const note = document.createElement('div');
+        note.className = 'chat-context-note';
+        note.textContent = 'Older messages were dropped from context to fit the model’s limit.';
+        content.appendChild(note);
+      }
+
+      row.appendChild(content);
+      carrierBuffer.appendChild(row);
+    }
+    carrierAgentSelect.value = chatAgentSelect.value;
   }
 
   // renderTabs rebuilds the tab strip from `tabs` -- called after any change to the list or
@@ -1046,6 +1162,79 @@
       }
       chatTabList.appendChild(item);
     }
+    renderTabsEditorStyle();
+  }
+
+  // renderTabsEditorStyle is the Carrier (Theme-2) mirror of renderTabs() above: rebuilds
+  // #carrier-session-list as file-tree-style rows instead of a tab strip. Additive only -- called
+  // right alongside renderTabs(), never replacing it, so Theme 1's own #chat-tab-list is never
+  // touched by this. Reuses pinIconSVG/togglePinTab/renameTab/closeTab/switchTab directly rather
+  // than duplicating their logic.
+  function renderTabsEditorStyle() {
+    clear(carrierSessionList);
+    for (const tab of tabs) {
+      const row = document.createElement('li');
+      row.className = 'carrier-session-row' + (tab.id === activeTabId ? ' active' : '');
+      row.setAttribute('role', 'tab');
+      row.setAttribute('aria-selected', String(tab.id === activeTabId));
+
+      const glyph = document.createElement('span');
+      glyph.className = 'carrier-session-glyph';
+      glyph.setAttribute('aria-hidden', 'true');
+      glyph.textContent = tab.id === activeTabId ? '●' : '▫';
+      row.appendChild(glyph);
+
+      const label = document.createElement('button');
+      label.type = 'button';
+      label.className = 'carrier-session-label';
+      label.textContent = tab.title;
+      label.title = tab.id === activeTabId ? 'Rename "' + tab.title + '"' : tab.title;
+      label.addEventListener('click', () => {
+        if (tab.id === activeTabId) {
+          renameTab(tab.id);
+        } else {
+          switchTab(tab.id);
+        }
+      });
+      row.appendChild(label);
+
+      const actions = document.createElement('span');
+      actions.className = 'carrier-session-actions';
+
+      const pinBtn = document.createElement('button');
+      pinBtn.type = 'button';
+      pinBtn.className = 'carrier-icon-btn';
+      pinBtn.title = tab.persisted ? 'Unpin (this chat and its files will be deleted)' : 'Pin to save this chat and allow file attachments';
+      pinBtn.setAttribute('aria-label', pinBtn.title);
+      pinBtn.innerHTML = pinIconSVG(tab.persisted);
+      pinBtn.addEventListener('click', () => togglePinTab(tab.id));
+      actions.appendChild(pinBtn);
+
+      const renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'carrier-icon-btn';
+      renameBtn.title = 'Rename "' + tab.title + '"';
+      renameBtn.setAttribute('aria-label', renameBtn.title);
+      renameBtn.textContent = '✎';
+      renameBtn.addEventListener('click', () => renameTab(tab.id));
+      actions.appendChild(renameBtn);
+
+      if (tabs.length > 1) {
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'carrier-icon-btn';
+        closeBtn.textContent = '×';
+        closeBtn.title = 'Close ' + tab.title;
+        closeBtn.setAttribute('aria-label', 'Close ' + tab.title);
+        closeBtn.addEventListener('click', () => closeTab(tab.id));
+        actions.appendChild(closeBtn);
+      }
+
+      row.appendChild(actions);
+      carrierSessionList.appendChild(row);
+    }
+    const active = activeTab();
+    carrierTabbarTitle.textContent = active ? active.title : '';
   }
 
   function switchTab(id) {
@@ -1297,6 +1486,12 @@
   chatTabForkBtn.addEventListener('click', forkActiveTab);
   chatTabExportBtn.addEventListener('click', exportActiveTab);
   chatTabImportBtn.addEventListener('click', () => chatTabImportInput.click());
+  // Carrier (Theme-2) mirror of the four buttons above -- real file inputs (chatTabImportInput/
+  // chatAttachInput below) are not duplicated, these just forward into them.
+  carrierTabNewBtn.addEventListener('click', newChatTab);
+  carrierTabForkBtn.addEventListener('click', forkActiveTab);
+  carrierTabExportBtn.addEventListener('click', exportActiveTab);
+  carrierTabImportBtn.addEventListener('click', () => chatTabImportInput.click());
   chatTabImportInput.addEventListener('change', async () => {
     const file = chatTabImportInput.files[0];
     chatTabImportInput.value = '';
@@ -1324,6 +1519,8 @@
   }
 
   chatAttachBtn.addEventListener('click', () => chatAttachInput.click());
+  // Carrier (Theme-2) mirror -- forwards into the same real hidden file input.
+  carrierAttachBtn.addEventListener('click', () => chatAttachInput.click());
   chatAttachInput.addEventListener('change', async () => {
     const file = chatAttachInput.files[0];
     chatAttachInput.value = '';
@@ -1442,6 +1639,16 @@
     clear(chatFiles);
     files.forEach((f) => chatFiles.appendChild(renderChatFileBox(f)));
     chatFiles.hidden = files.length === 0;
+    renderChatFilesEditorStyle(files);
+  }
+
+  // renderChatFilesEditorStyle is the Carrier (Theme-2) mirror of renderChatFiles() above --
+  // reuses renderChatFileBox a second time (a DOM node can't be shared between two parents).
+  // Additive only -- called right alongside renderChatFiles().
+  function renderChatFilesEditorStyle(files) {
+    clear(carrierChatFiles);
+    files.forEach((f) => carrierChatFiles.appendChild(renderChatFileBox(f)));
+    carrierChatFiles.hidden = files.length === 0;
   }
 
   // loadChatFiles is best-effort and silent on failure (like loadSession) -- an admin session or
@@ -1743,6 +1950,15 @@
     const tab = activeTab();
     if (!tab) return;
     chatThinking.checked = tab.thinking !== null ? tab.thinking : !!chatModelOptions?.thinking.default;
+    renderThinkingControlEditorStyle();
+  }
+
+  // renderThinkingControlEditorStyle is the Carrier (Theme-2) mirror of renderThinkingControl()
+  // above -- additive only, called right alongside it.
+  function renderThinkingControlEditorStyle() {
+    const tab = activeTab();
+    if (!tab) return;
+    carrierChatThinking.checked = tab.thinking !== null ? tab.thinking : !!chatModelOptions?.thinking.default;
   }
 
   function renderSamplingInputs() {
@@ -1752,6 +1968,18 @@
       chatSamplingInputs[key].value = tab.sampling[key] === undefined ? '' : String(tab.sampling[key]);
     }
     chatSamplingError.textContent = '';
+    renderSamplingInputsEditorStyle();
+  }
+
+  // renderSamplingInputsEditorStyle is the Carrier (Theme-2) mirror of renderSamplingInputs()
+  // above -- additive only, called right alongside it.
+  function renderSamplingInputsEditorStyle() {
+    const tab = activeTab();
+    if (!tab) return;
+    for (const key of SAMPLING_KEYS) {
+      carrierSamplingInputs[key].value = tab.sampling[key] === undefined ? '' : String(tab.sampling[key]);
+    }
+    carrierSamplingError.textContent = '';
   }
 
   // mcpToolsCache/mcpToolsPromise cache GET /chat/mcp-tools' catalog for the whole page load --
@@ -1828,9 +2056,29 @@
       empty.className = 'chat-tool-settings-empty';
       empty.textContent = 'No MCP tools are available to this chat.';
       chatToolSettings.appendChild(empty);
+      renderToolSettingsRowsEditorStyle(tools);
       return;
     }
     for (const tool of tools) chatToolSettings.appendChild(buildToolSettingRow(tab, tool));
+    renderToolSettingsRowsEditorStyle(tools);
+  }
+
+  // renderToolSettingsRowsEditorStyle is the Carrier (Theme-2) mirror of renderToolSettingsRows()
+  // above -- reuses buildToolSettingRow a second time (a DOM node can't be shared between two
+  // parents). Additive only -- called right alongside renderToolSettingsRows(), from both of its
+  // own branches (empty catalog / real rows).
+  function renderToolSettingsRowsEditorStyle(tools) {
+    const tab = activeTab();
+    if (!tab) return;
+    clear(carrierToolSettings);
+    if (tools.length === 0) {
+      const empty = document.createElement('span');
+      empty.className = 'chat-tool-settings-empty';
+      empty.textContent = 'No MCP tools are available to this chat.';
+      carrierToolSettings.appendChild(empty);
+      return;
+    }
+    for (const tool of tools) carrierToolSettings.appendChild(buildToolSettingRow(tab, tool));
   }
 
   // renderToolSettingsInputs is called at the same point renderThinkingControl/
@@ -1920,6 +2168,24 @@
     const tab = activeTab();
     tab.thinking = chatThinking.checked;
     scheduleSettingsSync(tab);
+  });
+  // Carrier (Theme-2) forwarding wiring below -- each carrier input forwards its value/event into
+  // the real Theme-1 control and dispatches its native event, so the one real handler above
+  // (scheduleSettingsSync/tab mutation) runs exactly once, never duplicated.
+  for (const key of SAMPLING_KEYS) {
+    carrierSamplingInputs[key].addEventListener('input', () => {
+      chatSamplingInputs[key].value = carrierSamplingInputs[key].value;
+      chatSamplingInputs[key].dispatchEvent(new window.Event('input'));
+    });
+  }
+  carrierSamplingReset.addEventListener('click', () => chatSamplingReset.click());
+  carrierChatThinking.addEventListener('change', () => {
+    chatThinking.checked = carrierChatThinking.checked;
+    chatThinking.dispatchEvent(new window.Event('change'));
+  });
+  carrierAgentSelect.addEventListener('change', () => {
+    chatAgentSelect.value = carrierAgentSelect.value;
+    chatAgentSelect.dispatchEvent(new window.Event('change'));
   });
   // buildChatRequestBody is the POST /chat body for tab's current state. thinking goes out only
   // as an explicit choice for a model that has the switch; sampling only with the keys set.
@@ -2054,6 +2320,14 @@
   // renderJobStatus shows tab's running-turn status -- only when it is the visible tab.
   function renderJobStatus(tab) {
     if (tab.id === activeTabId && tab.job) chatStatus.textContent = jobStatusText(tab.job);
+    renderJobStatusEditorStyle(tab);
+  }
+
+  // renderJobStatusEditorStyle is the Carrier (Theme-2) mirror of renderJobStatus() above --
+  // same activeTabId guard duplicated inside, so it's a no-op when tab isn't the visible one.
+  // Additive only -- called right alongside renderJobStatus().
+  function renderJobStatusEditorStyle(tab) {
+    if (tab.id === activeTabId && tab.job) carrierChatStatus.textContent = jobStatusText(tab.job);
   }
 
   // buildApprovalPrompt builds the inline Approve/Deny control shown while a RequireApproval
@@ -2219,6 +2493,44 @@
       msg.appendChild(job.liveApprovalEl);
     }
     if (isNew) msg.scrollIntoView({ block: 'start' });
+    renderLiveTurnProgressEditorStyle(tab, job);
+  }
+
+  // renderLiveTurnProgressEditorStyle is the Carrier (Theme-2) mirror of renderLiveTurnProgress()
+  // above -- a deliberately simplified, full-rebuild-per-poll equivalent (not tail-diffed: that
+  // diffing exists purely to preserve DOM focus/scroll state across polls in Theme 1, a
+  // nice-to-have, not a correctness requirement). Reuses buildThinkingBlock/buildToolResultBlocks,
+  // and calls buildApprovalPrompt a second time (a fresh, independently-wired approval box -- same
+  // function, called twice, since a DOM node can't be shared between two parents). Additive only
+  // -- called right alongside renderLiveTurnProgress().
+  function renderLiveTurnProgressEditorStyle(tab, job) {
+    if (tab.id !== activeTabId) return;
+    const partial = job.partial;
+    const thinking = normalizeThinking(partial?.thinking);
+    const toolResults = normalizeToolResults(partial?.tool_results);
+    const pendingApproval = partial?.pending_approval || null;
+    if (!partial || (thinking.length === 0 && toolResults.length === 0 && !pendingApproval)) return;
+
+    if (!job.carrierLiveRow) {
+      job.carrierLiveRow = document.createElement('div');
+      job.carrierLiveRow.className = 'carrier-buf-row live';
+      const gutter = document.createElement('div');
+      gutter.className = 'carrier-buf-gutter';
+      job.carrierLiveRow.appendChild(gutter);
+      const content = document.createElement('div');
+      content.className = 'carrier-buf-content';
+      job.carrierLiveRow.appendChild(content);
+      carrierBuffer.appendChild(job.carrierLiveRow);
+    }
+    const content = job.carrierLiveRow.querySelector('.carrier-buf-content');
+    clear(content);
+
+    const items = thinking.map((t) => ({ round: t.round, build: () => buildThinkingBlock(t, thinking.length) }));
+    for (const tr of toolResults) items.push({ round: tr.round, build: () => buildToolResultBlocks([tr])[0] });
+    items.sort((a, b) => a.round - b.round);
+    for (const it of items) content.appendChild(it.build());
+
+    if (pendingApproval) content.appendChild(buildApprovalPrompt(job, pendingApproval));
   }
 
   // updateJobControls reflects the active tab's job in the compose row: Stop appears once the
@@ -2227,6 +2539,18 @@
     const job = activeTab()?.job;
     chatStop.hidden = !(job?.id && job.phase === 'polling');
     updateChatAvailability();
+    updateJobControlsEditorStyle();
+  }
+
+  // updateJobControlsEditorStyle is the Carrier (Theme-2) mirror of updateJobControls() above --
+  // mirrors the same job-derived Stop visibility, and the Send/Input disabled state
+  // updateChatAvailability() just computed onto chatSend/chatInput. Additive only -- called
+  // right alongside updateJobControls().
+  function updateJobControlsEditorStyle() {
+    const job = activeTab()?.job;
+    carrierChatStop.hidden = !(job?.id && job.phase === 'polling');
+    carrierChatSend.disabled = chatSend.disabled;
+    carrierChatInput.disabled = chatInput.disabled;
   }
 
   function startJobTicker(tab, job) {
@@ -2241,6 +2565,11 @@
     if (job.liveEl) {
       job.liveEl.remove();
       job.liveEl = null;
+    }
+    // Carrier (Theme-2) mirror of the liveEl cleanup above -- additive only.
+    if (job.carrierLiveRow) {
+      job.carrierLiveRow.remove();
+      job.carrierLiveRow = null;
     }
     if (job.ticker) clearInterval(job.ticker);
     job.ticker = null;
@@ -2308,6 +2637,9 @@
     if (tab.id === activeTabId) {
       if (appended) {
         renderChatMessage('assistant', message.content, message.context_trimmed, message.tool_results, message.thinking, message.empty_answer);
+        // Carrier (Theme-2) mirror of the direct renderChatMessage() call above -- see the same
+        // comment at sendChatMessage's own user-turn call site.
+        renderChatBufferEditorStyle();
         renderTokenUsage(tab.tokenUsage);
       } else {
         renderActiveTab();
@@ -2544,6 +2876,10 @@
     tab.history.push({ role: 'user', content });
     if (tab.history.length === 1) tab.title = deriveTabTitle(content);
     renderChatMessage('user', content);
+    // Carrier (Theme-2) mirror of the direct renderChatMessage() call above -- a full rebuild of
+    // #carrier-buffer from tab.history (same renderChatBufferEditorStyle() renderActiveTab()
+    // itself uses), so the new user turn shows up there too without waiting for a tab switch.
+    renderChatBufferEditorStyle();
     renderTabs();
     const job = newChatJob({ base: tab.history.length });
     tab.job = job;
@@ -2668,6 +3004,8 @@
   });
   window.addEventListener('online', wakeChatJobs);
   chatStop.addEventListener('click', () => { void stopChatJob(activeTab()); });
+  // Carrier (Theme-2) mirror -- forwards into the real Stop button's own click handler.
+  carrierChatStop.addEventListener('click', () => chatStop.click());
 
   // --- GPU mode (Vision) --------------------------------------------------
   // visionEnabled is set once loadVisionMode()'s first GET /vision/api/mode
@@ -3100,6 +3438,7 @@
       correctionNote.hidden = correctionNoteHiddenBeforeChat;
       results.hidden = false;
       chatPanel.hidden = true;
+      chatPanelCarrier.hidden = true;
       visionPanel.hidden = true;
       chatOptions.hidden = true;
     } else {
@@ -3116,6 +3455,7 @@
       results.hidden = true;
       chatOptions.hidden = mode !== 'chat';
       chatPanel.hidden = mode !== 'chat';
+      chatPanelCarrier.hidden = mode !== 'chat';
       visionPanel.hidden = mode !== 'vision';
     }
 
@@ -3168,6 +3508,20 @@
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       chatForm.requestSubmit();
+    }
+  });
+
+  // Carrier (Theme-2) composer mirror -- Send copies the typed text into the real #chat-input
+  // and submits the real #chat-form (so every existing validation/sendChatMessage path above
+  // runs unchanged); Enter-to-send mirrors the same convention onto the carrier textarea.
+  carrierChatSend.addEventListener('click', () => {
+    chatInput.value = carrierChatInput.value;
+    chatForm.requestSubmit();
+  });
+  carrierChatInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      carrierChatSend.click();
     }
   });
 
@@ -3249,6 +3603,10 @@
     }
     const toggle = document.getElementById('theme-toggle');
     if (toggle) toggle.setAttribute('aria-pressed', theme === THEME_CARRIER ? 'true' : 'false');
+    // Keeps the two composer textareas' content in sync at the moment of a theme switch --
+    // the only two-way sync point needed, since the rest of Theme 2 is one-directional
+    // state->DOM (see the renderXEditorStyle functions above).
+    carrierChatInput.value = chatInput.value;
   }
 
   // toggleTheme flips between the default look and Carrier and persists the
@@ -3328,5 +3686,10 @@
       toolSettingKey, sanitizeToolSettings, hasToolSettings, toolSettingValue, setToolSetting,
       loadMCPTools, renderToolSettingsInputs, renderToolSettingsRows, buildToolSettingRow,
       applyTheme, toggleTheme, restoreTheme,
+      renderTabsEditorStyle, renderChatBufferEditorStyle, renderLiveTurnProgressEditorStyle,
+      renderJobStatusEditorStyle, updateJobControlsEditorStyle, renderTokenUsageEditorStyle,
+      renderThinkingControlEditorStyle, renderSamplingInputsEditorStyle,
+      renderToolSettingsRowsEditorStyle, renderChatFilesEditorStyle,
+      renderAgentSelectOptionsEditorStyle,
     };
   }

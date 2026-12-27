@@ -96,6 +96,370 @@
   @media (max-width: 480px) {
     main { padding: 1.5rem 1.25rem 2rem; border-radius: 10px; }
   }
+
+  /* Carrier // Dot-Matrix BBS, editor-style chat rebuild -- additive only.
+     This repeats the [data-theme="carrier"] selector above (never edits the
+     existing rule's body) to add 7 new custom properties that have no
+     existing equivalent token, taken straight from the
+     console-editor-hybrid.html mockup's own `bbs-carrier` token block. */
+  :root[data-theme="carrier"] {
+    --editor-sunken: #1c150e;
+    --editor-active-line: #3a2d1a;
+    --editor-line: #4a3a24;
+    --editor-line-bright: #6b5636;
+    --editor-gutter-ink: #8f7c56;
+    --editor-text-faint: #7d715a;
+    --editor-statusbar-fg: #f5ead0;
+  }
+
+  /* #chat-panel-carrier is the Theme-2 sibling of #chat-panel (see the markup
+     right after #chat-panel's own closing tag): both exist in the DOM at all
+     times, and only CSS (never JS) decides which one is visible, so Theme 1's
+     own markup/behavior is never touched by this rebuild. Hidden by default
+     (Theme 1 is the default look). */
+  #chat-panel-carrier {
+    display: none;
+  }
+
+  /* The ONE new rule that touches an existing id -- additive-only (a brand
+     new selector, no existing rule's body edited), and only takes effect
+     under [data-theme="carrier"]: hides Theme 1's own chat structure so its
+     editor-style sibling below can take over the same screen region. */
+  html[data-theme="carrier"] #chat-panel {
+    display: none !important;
+  }
+
+  html[data-theme="carrier"] #chat-panel-carrier:not([hidden]) {
+    display: flex;
+    gap: 0;
+    height: 70vh;
+    min-height: 420px;
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--editor-sunken);
+    border: 1px solid var(--editor-line);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer {
+    flex: none;
+    width: 220px;
+    display: flex;
+    flex-direction: column;
+    background: var(--rule);
+    border-right: 1px solid var(--editor-line);
+    overflow-y: auto;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.5rem 0.6rem;
+    border-bottom: 1px solid var(--editor-line);
+  }
+
+  html[data-theme="carrier"] .carrier-explorer-title {
+    color: var(--editor-text-faint);
+    text-transform: lowercase;
+    letter-spacing: 0.02em;
+  }
+
+  html[data-theme="carrier"] .carrier-explorer-actions {
+    display: flex;
+    gap: 0.15rem;
+  }
+
+  html[data-theme="carrier"] .carrier-icon-btn {
+    background: none;
+    border: none;
+    color: var(--ink-muted);
+    cursor: pointer;
+    padding: 0.15rem 0.3rem;
+    border-radius: 4px;
+    line-height: 1;
+  }
+
+  html[data-theme="carrier"] .carrier-icon-btn:hover {
+    color: var(--ink);
+    background: var(--editor-active-line);
+  }
+
+  html[data-theme="carrier"] .carrier-session-list {
+    list-style: none;
+    margin: 0;
+    padding: 0.25rem 0;
+  }
+
+  html[data-theme="carrier"] .carrier-session-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.6rem;
+    cursor: pointer;
+    color: var(--ink-muted);
+    white-space: nowrap;
+  }
+
+  html[data-theme="carrier"] .carrier-session-row:hover {
+    background: var(--editor-active-line);
+  }
+
+  html[data-theme="carrier"] .carrier-session-row.active {
+    background: var(--editor-active-line);
+    color: var(--ink);
+  }
+
+  html[data-theme="carrier"] .carrier-session-glyph {
+    color: var(--chart-1);
+    flex: none;
+  }
+
+  html[data-theme="carrier"] .carrier-session-label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  html[data-theme="carrier"] .carrier-session-actions {
+    display: none;
+    flex: none;
+    gap: 0.1rem;
+  }
+
+  html[data-theme="carrier"] .carrier-session-row:hover .carrier-session-actions {
+    display: flex;
+  }
+
+  html[data-theme="carrier"] .carrier-editor-col {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  html[data-theme="carrier"] .carrier-tabbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    padding: 0.4rem 0.75rem;
+    background: var(--rule-strong);
+    border-bottom: 1px solid var(--editor-line);
+    font-size: 12px;
+    color: var(--editor-text-faint);
+  }
+
+  html[data-theme="carrier"] .carrier-path-sep {
+    color: var(--editor-line-bright);
+  }
+
+  html[data-theme="carrier"] .carrier-path-cur {
+    color: var(--ink);
+  }
+
+  html[data-theme="carrier"] .carrier-buffer {
+    flex: 1;
+    overflow-y: auto;
+    padding: 0.5rem 0;
+    counter-reset: bufline;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-row {
+    display: flex;
+    gap: 0.75rem;
+    padding: 0.15rem 0.75rem;
+    counter-increment: bufline;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-row.live {
+    background: var(--editor-active-line);
+  }
+
+  html[data-theme="carrier"] .carrier-buf-gutter {
+    flex: none;
+    width: 40px;
+    text-align: right;
+    color: var(--editor-gutter-ink);
+    user-select: none;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-gutter::before {
+    content: counter(bufline);
+  }
+
+  html[data-theme="carrier"] .carrier-buf-content {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: break-word;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-content .chat-msg-bubble {
+    white-space: pre-wrap;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-role {
+    color: var(--chart-2);
+    margin-right: 0.4rem;
+  }
+
+  /* Fold regions (thinking/tool-call) styled as code regions, left
+     accent-colored border -- reuses the existing .chat-hook-result/
+     .chat-thinking <details> structure the real renderer already builds
+     (see buildThinkingBlock/buildToolResultBlocks), just re-skinned here. */
+  html[data-theme="carrier"] .carrier-buf-content details.chat-hook-result,
+  html[data-theme="carrier"] .carrier-buf-content details.chat-thinking {
+    border-left: 2px solid var(--chart-1);
+    padding-left: 0.5rem;
+    margin: 0.2rem 0;
+    background: var(--rule);
+    font-family: inherit;
+  }
+
+  html[data-theme="carrier"] .carrier-buf-content details.chat-thinking {
+    border-left-color: var(--chart-2);
+  }
+
+  html[data-theme="carrier"] .carrier-approval-box {
+    border: 1px solid var(--accent);
+    background: var(--accent-soft);
+    padding: 0.5rem 0.75rem;
+    margin: 0.3rem 0.75rem;
+    border-radius: 4px;
+  }
+
+  html[data-theme="carrier"] .carrier-status-line {
+    flex: none;
+    padding: 0.3rem 0.75rem;
+    background: var(--rule-strong);
+    border-top: 1px solid var(--editor-line);
+    color: var(--editor-statusbar-fg);
+    font-size: 12px;
+    min-height: 1.4em;
+  }
+
+  html[data-theme="carrier"] .carrier-files {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    padding: 0.3rem 0.75rem;
+    border-top: 1px solid var(--editor-line);
+  }
+
+  html[data-theme="carrier"] .carrier-composer {
+    flex: none;
+    display: flex;
+    gap: 0.4rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--editor-sunken);
+    border-top: 1px solid var(--editor-line);
+  }
+
+  html[data-theme="carrier"] .carrier-input {
+    flex: 1;
+    background: var(--rule);
+    color: var(--ink);
+    border: 1px solid var(--editor-line);
+    border-radius: 4px;
+    font: inherit;
+    padding: 0.4rem 0.5rem;
+    resize: vertical;
+  }
+
+  html[data-theme="carrier"] .carrier-properties {
+    flex: none;
+    width: 240px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    background: var(--rule);
+    border-left: 1px solid var(--editor-line);
+    padding: 0.5rem;
+    overflow-y: auto;
+  }
+
+  html[data-theme="carrier"] .carrier-properties-head {
+    color: var(--editor-text-faint);
+    text-transform: lowercase;
+    letter-spacing: 0.02em;
+    padding-bottom: 0.25rem;
+    border-bottom: 1px solid var(--editor-line);
+  }
+
+  html[data-theme="carrier"] .carrier-panel-group summary {
+    cursor: pointer;
+    color: var(--chart-2);
+  }
+
+  html[data-theme="carrier"] .carrier-pg-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.35rem 0 0.1rem;
+  }
+
+  html[data-theme="carrier"] .carrier-sampling-grid {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 0.25rem 0.4rem;
+    align-items: center;
+  }
+
+  html[data-theme="carrier"] .carrier-field {
+    background: var(--editor-sunken);
+    color: var(--ink);
+    border: 1px solid var(--editor-line);
+    border-radius: 3px;
+    font: inherit;
+    padding: 0.15rem 0.3rem;
+    width: 100%;
+  }
+
+  html[data-theme="carrier"] .carrier-check-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  html[data-theme="carrier"] .carrier-error-text {
+    color: var(--danger);
+    font-size: 12px;
+  }
+
+  html[data-theme="carrier"] .carrier-agent-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 12px;
+    color: var(--editor-text-faint);
+  }
+
+  html[data-theme="carrier"] .carrier-agent-select {
+    background: var(--editor-sunken);
+    color: var(--ink);
+    border: 1px solid var(--editor-line);
+    border-radius: 3px;
+    font: inherit;
+    padding: 0.2rem 0.3rem;
+  }
+
+  @media (max-width: 820px) {
+    html[data-theme="carrier"] .carrier-explorer,
+    html[data-theme="carrier"] .carrier-properties {
+      display: none;
+    }
+  }
 </style>
 </head>
 <body>
@@ -218,6 +582,74 @@
       </div>
     </details>
     <div id="chat-files" class="chat-files" hidden></div>
+  </div>
+
+  <!-- #chat-panel-carrier is the editor-style Theme-2 rebuild of #chat-panel
+       above. It is always present in the DOM; visibility between it and
+       #chat-panel is controlled purely by CSS under [data-theme="carrier"]
+       (see the <style> block), never by JS conditionally building markup --
+       so #chat-panel's own structure/behavior is never touched by this. -->
+  <div id="chat-panel-carrier" class="carrier-chat" hidden>
+    <aside id="carrier-explorer" class="carrier-explorer">
+      <div class="carrier-explorer-toolbar">
+        <span class="carrier-explorer-title">sessions/</span>
+        <div class="carrier-explorer-actions">
+          <button type="button" id="carrier-tab-new" class="carrier-icon-btn" title="Start a new chat" aria-label="Start a new chat">＋</button>
+          <button type="button" id="carrier-tab-fork" class="carrier-icon-btn" title="Fork this chat into a new tab" aria-label="Fork this chat into a new tab">⎇</button>
+          <button type="button" id="carrier-tab-export" class="carrier-icon-btn" title="Download this chat as JSON" aria-label="Download this chat as JSON">⬇</button>
+          <button type="button" id="carrier-tab-import" class="carrier-icon-btn" title="Load a chat from a JSON file" aria-label="Load a chat from a JSON file">⬆</button>
+          <button type="button" id="carrier-attach" class="carrier-icon-btn" title="Attach a file for the model to inspect" aria-label="Attach a file for the model to inspect">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+        </div>
+      </div>
+      <ul id="carrier-session-list" class="carrier-session-list" role="tablist" aria-label="Chat tabs"></ul>
+    </aside>
+    <div class="carrier-editor-col">
+      <div id="carrier-tabbar" class="carrier-tabbar">
+        <span>sessions</span><span class="carrier-path-sep">/</span><span id="carrier-tabbar-title" class="carrier-path-cur"></span>
+      </div>
+      <div id="carrier-buffer" class="carrier-buffer"></div>
+      <div id="carrier-chat-status" class="carrier-status-line"></div>
+      <div id="carrier-chat-files" class="carrier-files" hidden></div>
+      <div class="carrier-composer">
+        <textarea id="carrier-chat-input" class="carrier-input" rows="2" placeholder="Enter to send, Shift+Enter for a new line" aria-label="Chat message"></textarea>
+        <button id="carrier-chat-send" type="button" title="Send" aria-label="Send">▶</button>
+        <button id="carrier-chat-stop" type="button" title="Stop" aria-label="Stop" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>
+        </button>
+      </div>
+    </div>
+    <aside id="carrier-properties" class="carrier-properties">
+      <div class="carrier-properties-head">properties</div>
+      <details id="carrier-thinking-group" class="carrier-panel-group" hidden open>
+        <summary>thinking</summary>
+        <div class="carrier-pg-body">
+          <label class="carrier-check-row" for="carrier-chat-thinking"><input id="carrier-chat-thinking" type="checkbox"> Thinking</label>
+        </div>
+      </details>
+      <details class="carrier-panel-group" open>
+        <summary>sampling</summary>
+        <div class="carrier-pg-body">
+          <div class="carrier-sampling-grid">
+            <label for="carrier-temperature">temperature</label><input id="carrier-temperature" class="carrier-field" type="number" inputmode="decimal" step="any" placeholder="model default">
+            <label for="carrier-top-p">top_p</label><input id="carrier-top-p" class="carrier-field" type="number" inputmode="decimal" step="any" placeholder="model default">
+            <label for="carrier-top-k">top_k</label><input id="carrier-top-k" class="carrier-field" type="number" inputmode="numeric" step="1" placeholder="model default">
+            <label for="carrier-max-tokens">max_tokens</label><input id="carrier-max-tokens" class="carrier-field" type="number" inputmode="numeric" step="1" placeholder="model default">
+          </div>
+          <button type="button" id="carrier-sampling-reset">reset to model defaults</button>
+          <output id="carrier-sampling-error" class="carrier-error-text" aria-live="polite"></output>
+        </div>
+      </details>
+      <details class="carrier-panel-group" open>
+        <summary>tools</summary>
+        <div class="carrier-pg-body" id="carrier-tool-settings"></div>
+      </details>
+      <div class="carrier-agent-row">
+        <label for="carrier-agent-select">agent</label>
+        <select id="carrier-agent-select" class="carrier-agent-select"><option value="">Default agent</option></select>
+      </div>
+    </aside>
   </div>
 
   <div id="vision-panel" hidden>

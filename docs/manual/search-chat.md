@@ -140,7 +140,7 @@ The small ring next to the Web checkbox tracks how much of the model's context w
 
 The header's top-right icons adapt to who's signed in: an admin sees a gear icon linking to /admin, a regular user sees a person icon linking to /account (file uploads, personal MCP servers). The sign-out button (both) ends the session and returns you here logged out; sign back in via /login to search or chat again, since the page requires an authenticated session to load.
 
-A theme toggle next to Help switches this page only to an alternate "Carrier" look (and back) -- purely cosmetic, remembered on this browser only, with no effect on /admin or /account.
+A theme toggle next to Help switches this page only to an alternate "Carrier" look (and back) -- purely cosmetic, remembered on this browser only, with no effect on /admin or /account. The Carrier theme now also restructures the chat UI itself into an editor-style layout -- a file-tree session sidebar, a breadcrumb tabbar, a line-numbered transcript buffer, and foldable thinking/tool-call regions -- while the default theme's chat layout is unchanged.
 
 > **Worth knowing:**
 > - Combine search operators freely in one query, e.g. cats +shelter -kitten site:example.com -- there's no separate advanced-search form.
